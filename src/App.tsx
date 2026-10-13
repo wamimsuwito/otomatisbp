@@ -376,6 +376,12 @@ const ScadaDiagram = ({
   klaksonActive = false,
   admixInActive = false,
   admixOutActive = false,
+  joggingPasir1 = false,
+  joggingPasir2 = false,
+  joggingBatu1 = false,
+  joggingBatu2 = false,
+  joggingSemen = false,
+  joggingAir = false,
   onManualDeviceToggle,
   airPressure = 0,
   setAirPressure
@@ -428,6 +434,12 @@ const ScadaDiagram = ({
   klaksonActive?: boolean;
   admixInActive?: boolean;
   admixOutActive?: boolean;
+  joggingPasir1?: boolean;
+  joggingPasir2?: boolean;
+  joggingBatu1?: boolean;
+  joggingBatu2?: boolean;
+  joggingSemen?: boolean;
+  joggingAir?: boolean;
   mixerDoorPercent?: number;
   mixerDoorStateText?: string;
   concreteDischargeActive?: boolean;
@@ -814,16 +826,16 @@ const ScadaDiagram = ({
 
   const isPasirActive = isAuto
     ? (isRunning && !isPaused ? (gatePasirSiloOpen || currentStep === 'pasir') : false)
-    : (gatePasir1SiloOpen || gatePasir2SiloOpen);
+    : (gatePasir1SiloOpen || gatePasir2SiloOpen || !!joggingPasir1 || !!joggingPasir2);
   const isBatuActive = isAuto
     ? (isRunning && !isPaused ? (gateBatuSiloOpen || currentStep === 'batu') : false)
-    : (gateBatu1SiloOpen || gateBatu2SiloOpen);
+    : (gateBatu1SiloOpen || gateBatu2SiloOpen || !!joggingBatu1 || !!joggingBatu2);
   const isSemen = isAuto
     ? (isRunning && !isPaused ? (screwSemenActive || currentStep === 'semen') : false)
-    : screwSemenActive;
+    : (screwSemenActive || !!joggingSemen);
   const isAir = isAuto
     ? (isRunning && !isPaused ? (valveWaterActive || currentStep === 'air') : false)
-    : valveWaterActive;
+    : (valveWaterActive || !!joggingAir);
   const isAggregat = isAuto
     ? (isRunning && !isPaused ? (conveyorBottomActive || conveyorUpperActive || isPasirActive || isBatuActive) : false)
     : (conveyorBottomActive || conveyorUpperActive || isPasirActive || isBatuActive);
@@ -1892,21 +1904,68 @@ const ScadaDiagram = ({
           
           {/* Cement Level Filling Animation */}
           {(() => {
-            // Sesuai prinsip loadcell, visual filling dihitung mutlak dari kapasitas maksimal timbangan semen
-            const r = Math.min(1, Math.max(0, scales.semen.actual / scaleCapacities.semen));
-            const rectH = r * 72;
+            const semenCap = scaleCapacities.semen || 800;
+            const semenTarget = scales.semen.target > 0 ? scales.semen.target : semenCap;
+            const fillRatio = Math.min(1, Math.max(0, scales.semen.actual / semenTarget));
+            const rectH = fillRatio * 70;
             return (
-              <rect 
-                x="620" 
-                y={292 - rectH} 
-                width="110" 
-                height={rectH} 
-                fill="#808080" 
-                clipPath="url(#semen-clip)" 
-                opacity="0.8" 
-              />
+              <>
+                <rect 
+                  x="620" 
+                  y={292 - rectH} 
+                  width="110" 
+                  height={rectH} 
+                  fill="#94a3b8" 
+                  clipPath="url(#semen-clip)" 
+                  opacity="0.88" 
+                />
+                {rectH > 1.5 && (
+                  <line 
+                    x1="622" 
+                    y1={292 - rectH} 
+                    x2="723" 
+                    y2={292 - rectH} 
+                    stroke="#f1f5f9" 
+                    strokeWidth="1.5" 
+                    clipPath="url(#semen-clip)" 
+                    opacity="0.95" 
+                  />
+                )}
+              </>
             );
           })()}
+
+          {/* Incoming Cement Pouring Flow Stream when screw conveyor or jog is active */}
+          {(screwSemenActive || isSemen || !!joggingSemen) && (
+            <g>
+              {[...Array(6)].map((_, idx) => (
+                <motion.circle
+                  key={`semen-flow-in-${idx}`}
+                  cx={672.5 + (Math.sin(idx * 2) * 5)}
+                  cy={220}
+                  r={1.2 + (idx % 2) * 0.8}
+                  fill="#e2e8f0"
+                  animate={{ cy: [220, 275], opacity: [1, 0.8, 0] }}
+                  transition={{ 
+                    duration: 0.3 + Math.random() * 0.15, 
+                    repeat: Infinity, 
+                    delay: idx * 0.04, 
+                    ease: "linear" 
+                  }}
+                />
+              ))}
+              <motion.ellipse
+                cx="672.5"
+                cy="232"
+                rx="14"
+                ry="5"
+                fill="#cbd5e1"
+                opacity={0.35}
+                animate={{ scale: [0.85, 1.15, 0.85], opacity: [0.2, 0.45, 0.2] }}
+                transition={{ duration: 1.0, repeat: Infinity, ease: "easeInOut" }}
+              />
+            </g>
+          )}
 
           {/* Re-render Outline so it borders the fill beautifully */}
           <path 
@@ -1919,21 +1978,28 @@ const ScadaDiagram = ({
           />
           <line x1="655" y1="270" x2="690" y2="270" stroke={theme.outline} strokeWidth="1" opacity="0.3" strokeLinecap="round" />
           
-          <text x="672.5" y="243" textAnchor="middle" fill={theme.outline} fontSize="7" fontWeight="black" letterSpacing="0.5">TIMBANGAN</text>
-          <text x="672.5" y="253" textAnchor="middle" fill={theme.outline} fontSize="7" fontWeight="black" letterSpacing="0.5">SEMEN</text>
+          <text x="672.5" y="238" textAnchor="middle" fill="#00e5ff" fontSize="7" fontWeight="black" letterSpacing="0.5" className="select-none">TIMBANGAN SEMEN</text>
+          <text x="672.5" y="254" textAnchor="middle" fill={scales.semen.actual > 0 ? "#fbbf24" : "#94a3b8"} fontSize="9" fontWeight="bold" className="font-mono select-none">
+            {scales.semen.actual.toFixed(0)} kg
+          </text>
+          <text x="672.5" y="266" textAnchor="middle" fill={scales.semen.isActive || isSemen ? "#00ffd0" : "#94a3b8"} fontSize="6.5" fontWeight="black" className="select-none">
+            {scales.semen.target > 0 
+              ? `TGT: ${scales.semen.target.toFixed(0)} (${Math.round((scales.semen.actual / scales.semen.target) * 100)}%)` 
+              : `${Math.round((scales.semen.actual / (scaleCapacities.semen || 800)) * 100)}%`}
+          </text>
           
           <g 
             className={!isAuto ? "cursor-pointer select-none" : ""}
             {...getDeviceHandlers('dischargeSemen')}
           >
-            <circle cx="672.5" cy="292" r="8" fill="#0a0f14" stroke={theme.outline} strokeWidth="1" />
-            <circle cx="672.5" cy="292" r="5" fill={gateSemenHopperOpen ? theme.flow : theme.red} />
+            <circle cx="672.5" cy="296" r="6" fill="#0a0f14" stroke={theme.outline} strokeWidth="1" />
+            <circle cx="672.5" cy="296" r="4" fill={gateSemenHopperOpen ? theme.flow : theme.red} />
           </g>
           
           {/* Output to mixer */}
           {/* 1. Base Pipe casing (Always visible as semi-transparent green to match style) */}
           <path 
-            d="M672.5 300 V320"
+            d="M672.5 296 V320"
             fill="none" 
             stroke={gateSemenHopperOpen ? "#00ffd0" : "#10b981"} 
             strokeWidth={gateSemenHopperOpen ? "4" : "3"} 
@@ -2105,21 +2171,67 @@ const ScadaDiagram = ({
           
           {/* Water Level Filling Animation */}
           {(() => {
-            // Sesuai prinsip loadcell, visual filling dihitung mutlak dari kapasitas maksimal timbangan air & aditif
-            const r = Math.min(1, Math.max(0, scales.air.actual / scaleCapacities.air));
-            const rectH = r * 58;
+            const airCap = scaleCapacities.air || 400;
+            const airTarget = scales.air.target > 0 ? scales.air.target : airCap;
+            const fillRatio = Math.min(1, Math.max(0, scales.air.actual / airTarget));
+            const rectH = fillRatio * 56;
             return (
-              <rect 
-                x="760" 
-                y={278 - rectH} 
-                width="90" 
-                height={rectH} 
-                fill="#2563eb" 
-                clipPath="url(#air-clip)" 
-                opacity="0.8" 
-              />
+              <>
+                <rect 
+                  x="760" 
+                  y={278 - rectH} 
+                  width="90" 
+                  height={rectH} 
+                  fill="#0284c7" 
+                  clipPath="url(#air-clip)" 
+                  opacity="0.88" 
+                />
+                {rectH > 1.5 && (
+                  <line 
+                    x1="762" 
+                    y1={278 - rectH} 
+                    x2="838" 
+                    y2={278 - rectH} 
+                    stroke="#38bdf8" 
+                    strokeWidth="1.5" 
+                    clipPath="url(#air-clip)" 
+                    opacity="0.95" 
+                  />
+                )}
+              </>
             );
           })()}
+
+          {/* Incoming Water Spray Flow Stream when valve or jog is active */}
+          {(valveWaterActive || isWaterOpen || !!joggingAir) && (
+            <g>
+              {[...Array(6)].map((_, idx) => (
+                <motion.line
+                  key={`water-fill-stream-${idx}`}
+                  x1={792 + idx * 3.2}
+                  y1={220}
+                  x2={792 + idx * 3.2}
+                  y2={270}
+                  stroke="#38bdf8"
+                  strokeWidth="1.2"
+                  strokeDasharray="4 6"
+                  animate={{ strokeDashoffset: [0, -20] }}
+                  transition={{ duration: 0.35, repeat: Infinity, ease: "linear", delay: idx * 0.05 }}
+                />
+              ))}
+              <motion.ellipse
+                cx="800"
+                cy="230"
+                rx="12"
+                ry="4"
+                fill="none"
+                stroke="#7dd3fc"
+                strokeWidth="1"
+                animate={{ rx: [2, 14], opacity: [1, 0] }}
+                transition={{ duration: 0.7, repeat: Infinity, ease: "easeOut" }}
+              />
+            </g>
+          )}
 
           {/* Re-render Outline to border fill beautifully */}
           <path 
@@ -2132,21 +2244,28 @@ const ScadaDiagram = ({
           />
           <line x1="785" y1="260" x2="815" y2="260" stroke={theme.outline} strokeWidth="1" opacity="0.3" strokeLinecap="round" />
           
-          <text x="800" y="240" textAnchor="middle" fill={theme.outline} fontSize="7" fontWeight="black">TIMBANGAN</text>
-          <text x="800" y="250" textAnchor="middle" fill={theme.outline} fontSize="7" fontWeight="black">AIR & ADITIF</text>
+          <text x="800" y="238" textAnchor="middle" fill="#00e5ff" fontSize="7" fontWeight="black" className="select-none">TIMBANGAN AIR</text>
+          <text x="800" y="252" textAnchor="middle" fill={scales.air.actual > 0 ? "#38bdf8" : "#94a3b8"} fontSize="9" fontWeight="bold" className="font-mono select-none">
+            {scales.air.actual.toFixed(0)} kg
+          </text>
+          <text x="800" y="264" textAnchor="middle" fill={scales.air.isActive || isAir ? "#00ffd0" : "#94a3b8"} fontSize="6.5" fontWeight="black" className="select-none">
+            {scales.air.target > 0 
+              ? `TGT: ${scales.air.target.toFixed(0)} (${Math.round((scales.air.actual / scales.air.target) * 100)}%)` 
+              : `${Math.round((scales.air.actual / (scaleCapacities.air || 400)) * 100)}%`}
+          </text>
           
           <g 
             className={!isAuto ? "cursor-pointer select-none" : ""}
             {...getDeviceHandlers('dischargeAir')}
           >
-            <circle cx="800" cy="278" r="7" fill="#0a0f14" stroke={theme.outline} strokeWidth="1" />
-            <circle cx="800" cy="278" r="4" fill={isWaterDischargeOpen ? theme.flow : theme.red} className={isWaterDischargeOpen ? "animate-pulse" : ""} />
+            <circle cx="800" cy="282" r="6" fill="#0a0f14" stroke={theme.outline} strokeWidth="1" />
+            <circle cx="800" cy="282" r="4" fill={isWaterDischargeOpen ? theme.flow : theme.red} className={isWaterDischargeOpen ? "animate-pulse" : ""} />
           </g>
           
           {/* Outlet water pipeline discharging downstream - routed above 300 to cleanly bypass the integrated PLC panel */}
           {/* 1. Base Pipe casing (Always visible as semi-transparent blue) */}
           <path 
-            d="M800 285 V292 H700 V320"
+            d="M800 282 V292 H700 V320"
             fill="none" 
             stroke={gateWaterHopperOpen ? "#00e5ff" : "#0284c7"} 
             strokeWidth={gateWaterHopperOpen ? "4" : "3"} 
@@ -4808,6 +4927,49 @@ export default function App() {
   useEffect(() => { joggingSemenRef.current = joggingSemen; }, [joggingSemen]);
   useEffect(() => { joggingAirRef.current = joggingAir; }, [joggingAir]);
 
+  // Synchronize manual jogging states with hardware/diagram actuators in non-AUTO mode
+  useEffect(() => {
+    if (batchingMode !== 'AUTO') {
+      if (joggingSemen) setScrewSemenActive(true);
+      else if (!joggingSemen && !activePins['Relay #7']) setScrewSemenActive(false);
+    }
+  }, [joggingSemen, batchingMode, activePins]);
+
+  useEffect(() => {
+    if (batchingMode !== 'AUTO') {
+      if (joggingAir) setValveWaterActive(true);
+      else if (!joggingAir && !activePins['Relay #9']) setValveWaterActive(false);
+    }
+  }, [joggingAir, batchingMode, activePins]);
+
+  useEffect(() => {
+    if (batchingMode !== 'AUTO') {
+      if (joggingPasir1) setGatePasir1SiloOpen(true);
+      else if (!joggingPasir1 && !activePins['Relay #1']) setGatePasir1SiloOpen(false);
+    }
+  }, [joggingPasir1, batchingMode, activePins]);
+
+  useEffect(() => {
+    if (batchingMode !== 'AUTO') {
+      if (joggingPasir2) setGatePasir2SiloOpen(true);
+      else if (!joggingPasir2 && !activePins['Relay #2']) setGatePasir2SiloOpen(false);
+    }
+  }, [joggingPasir2, batchingMode, activePins]);
+
+  useEffect(() => {
+    if (batchingMode !== 'AUTO') {
+      if (joggingBatu1) setGateBatu1SiloOpen(true);
+      else if (!joggingBatu1 && !activePins['Relay #3']) setGateBatu1SiloOpen(false);
+    }
+  }, [joggingBatu1, batchingMode, activePins]);
+
+  useEffect(() => {
+    if (batchingMode !== 'AUTO') {
+      if (joggingBatu2) setGateBatu2SiloOpen(true);
+      else if (!joggingBatu2 && !activePins['Relay #4']) setGateBatu2SiloOpen(false);
+    }
+  }, [joggingBatu2, batchingMode, activePins]);
+
   const activeSiloSemenRef = useRef(activeSiloSemen);
   useEffect(() => { activeSiloSemenRef.current = activeSiloSemen; }, [activeSiloSemen]);
 
@@ -6572,31 +6734,67 @@ export default function App() {
         const isAirAuto = isSemi && semiAutoDosingRef.current.air;
 
         // 1. Sand (Pasir)
-        if (!isPasirAuto && (gatePasir1SiloOpen || gatePasir2SiloOpen)) {
+        const isPasirDosing = !isPasirAuto && (gatePasir1SiloOpen || gatePasir2SiloOpen || joggingPasir1Ref.current || joggingPasir2Ref.current);
+        if (isPasirDosing) {
           const inc = (8 + Math.random() * 4) * 0.1; // 0.8 - 1.2 kg per tick
-          next.pasir.actual = parseFloat(Math.min(1000, next.pasir.actual + inc).toFixed(1));
+          const limit = next.pasir.target > 0 ? next.pasir.target : (scaleCapacities.pasir || 1000);
+          next.pasir.actual = parseFloat(Math.min(limit, next.pasir.actual + inc).toFixed(1));
+          next.pasir.isActive = true;
+          if (next.pasir.actual >= limit && next.pasir.target > 0) next.pasir.isComplete = true;
           changed = true;
+        } else if (!isAuto) {
+          if (next.pasir.isActive) {
+            next.pasir.isActive = false;
+            changed = true;
+          }
         }
 
         // 2. Gravel (Batu)
-        if (!isBatuAuto && (gateBatu1SiloOpen || gateBatu2SiloOpen)) {
+        const isBatuDosing = !isBatuAuto && (gateBatu1SiloOpen || gateBatu2SiloOpen || joggingBatu1Ref.current || joggingBatu2Ref.current);
+        if (isBatuDosing) {
           const inc = (10 + Math.random() * 5) * 0.1; // 1.0 - 1.5 kg per tick
-          next.batu.actual = parseFloat(Math.min(1000, next.batu.actual + inc).toFixed(1));
+          const limit = next.batu.target > 0 ? next.batu.target : (scaleCapacities.batu || 1000);
+          next.batu.actual = parseFloat(Math.min(limit, next.batu.actual + inc).toFixed(1));
+          next.batu.isActive = true;
+          if (next.batu.actual >= limit && next.batu.target > 0) next.batu.isComplete = true;
           changed = true;
+        } else if (!isAuto) {
+          if (next.batu.isActive) {
+            next.batu.isActive = false;
+            changed = true;
+          }
         }
 
         // 3. Cement (Semen)
-        if (!isSemenAuto && screwSemenActive) {
+        const isSemenDosing = !isSemenAuto && (screwSemenActive || joggingSemenRef.current);
+        if (isSemenDosing) {
           const inc = (6 + Math.random() * 3) * 0.1; // 0.6 - 0.9 kg per tick
-          next.semen.actual = parseFloat(Math.min(800, next.semen.actual + inc).toFixed(1));
+          const limit = next.semen.target > 0 ? next.semen.target : (scaleCapacities.semen || 800);
+          next.semen.actual = parseFloat(Math.min(limit, next.semen.actual + inc).toFixed(1));
+          next.semen.isActive = true;
+          if (next.semen.actual >= limit && next.semen.target > 0) next.semen.isComplete = true;
           changed = true;
+        } else if (!isAuto) {
+          if (next.semen.isActive) {
+            next.semen.isActive = false;
+            changed = true;
+          }
         }
 
         // 4. Water (Air)
-        if (!isAirAuto && valveWaterActive) {
+        const isAirDosing = !isAirAuto && (valveWaterActive || joggingAirRef.current);
+        if (isAirDosing) {
           const inc = (4 + Math.random() * 2) * 0.1; // 0.4 - 0.6 kg per tick
-          next.air.actual = parseFloat(Math.min(400, next.air.actual + inc).toFixed(1));
+          const limit = next.air.target > 0 ? next.air.target : (scaleCapacities.air || 400);
+          next.air.actual = parseFloat(Math.min(limit, next.air.actual + inc).toFixed(1));
+          next.air.isActive = true;
+          if (next.air.actual >= limit && next.air.target > 0) next.air.isComplete = true;
           changed = true;
+        } else if (!isAuto) {
+          if (next.air.isActive) {
+            next.air.isActive = false;
+            changed = true;
+          }
         }
 
         // 5. Semen discharge
