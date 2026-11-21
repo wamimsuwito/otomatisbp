@@ -12,7 +12,9 @@ import {
   Flame,
   Cable,
   Server,
-  ExternalLink
+  ExternalLink,
+  Volume2,
+  PowerOff
 } from "lucide-react";
 import { webSerialService, SerialStatus } from "../../lib/webSerial";
 
@@ -200,7 +202,7 @@ export const SettingComPort: React.FC = () => {
                 SETTING INTERFACE SERIAL COM & PORT
               </h4>
               <p className="text-[9.5px] font-mono text-cyan-400 uppercase tracking-wider mt-0.5">
-                Konfigurasi Serial RS485 Timbangan Modbus & Arduino Controller Relai
+                Konfigurasi Kabel USB Arduino Mega 2560 (27 Relai Output + Panel Input) & Modbus Timbangan
               </p>
             </div>
           </div>
@@ -380,11 +382,11 @@ export const SettingComPort: React.FC = () => {
                 <div className="flex items-center gap-1.5 text-amber-400">
                   <Flame size={12} />
                   <span className="text-[9.5px] font-sans font-black uppercase">
-                    ARDUINO MEGA RELAY CONTROLLER
+                    ARDUINO MEGA 2560 · KABEL USB SERIAL
                   </span>
                 </div>
                 <p className="text-[8.2px] font-mono text-slate-400 uppercase mt-0.5">
-                  Controller relay utama untuk pemicuan gate hopper, silo valve, dan pompa air.
+                  Kontroler 27 relai fisik (Pin 22-53) via USB 115200 bps. Relai aktif secara nyata baik di Mode SIMULASI maupun PRODUKSI.
                 </p>
               </div>
 
@@ -395,7 +397,7 @@ export const SettingComPort: React.FC = () => {
                     <span>PENTING: JALANKAN DI TAB BARU</span>
                   </div>
                   <p className="text-[8.2px] text-slate-300 font-sans leading-relaxed mb-2 uppercase">
-                    Chrome memblokir izin USB/Serial di dalam iframe AI Studio demi murni keamanan. Anda harus membuka aplikasi di Tab Baru agar dialog COM PORT muncul secara fisik.
+                    Browser memblokir izin USB Serial di dalam iframe preview. Buka aplikasi di Tab Baru atau jalankan aplikasi Desktop Electron agar port USB Arduino Mega 2560 terdeteksi langsung.
                   </p>
                   <button
                     type="button"
@@ -411,34 +413,61 @@ export const SettingComPort: React.FC = () => {
               {!isSupported ? (
                 <div className="mb-3 p-2 bg-rose-950/20 border border-rose-900/40 rounded text-[8.2px] font-sans font-medium text-rose-300 uppercase leading-normal text-left">
                   <AlertTriangle className="inline mr-1 text-rose-450" size={11} />
-                  Web Serial tidak didukung di iframe ini. Buka aplikasi di <b className="text-white underline cursor-pointer" onClick={() => window.open(window.location.href, '_blank')}>Tab Baru (New Tab)</b> menggunakan Chrome/Edge untuk dikoneksikan ke Arduino Mega mesin.
+                  Web Serial tidak didukung di iframe ini. Buka aplikasi di <b className="text-white underline cursor-pointer" onClick={() => window.open(window.location.href, '_blank')}>Tab Baru (New Tab)</b> menggunakan Chrome/Edge/Electron untuk dikoneksikan ke Arduino Mega 2560 via USB.
                 </div>
               ) : (
                 <div className="mb-3 space-y-2">
                   {serialStatus === "CONNECTED" ? (
-                    <button
-                      type="button"
-                      onClick={() => webSerialService.disconnect()}
-                      className="w-full py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white font-sans text-[10px] font-black uppercase tracking-wider rounded border border-emerald-550 shadow-md flex items-center justify-center gap-1.5 transition-all text-center"
-                    >
-                      <RefreshCw size={11} className="animate-spin" />
-                      <span>PUTUS KONEKSI ARDUINO Mega</span>
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => webSerialService.disconnect()}
+                        className="w-full py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white font-sans text-[10px] font-black uppercase tracking-wider rounded border border-emerald-550 shadow-md flex items-center justify-center gap-1.5 transition-all text-center cursor-pointer"
+                      >
+                        <RefreshCw size={11} className="animate-spin" />
+                        <span>PUTUS KONEKSI ARDUINO MEGA 2560</span>
+                      </button>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const testStates = Array(27).fill(false);
+                            testStates[15] = true; // Relay 16 = Pin 33 (Klakson)
+                            webSerialService.sendRelaysState(testStates);
+                            setTimeout(() => {
+                              webSerialService.forceSyncRelays();
+                            }, 800);
+                          }}
+                          className="py-1 px-2 bg-cyan-950/70 hover:bg-cyan-900 border border-cyan-500/40 text-cyan-300 font-mono text-[8.5px] font-bold uppercase rounded flex items-center justify-center gap-1 cursor-pointer"
+                        >
+                          <Volume2 size={11} />
+                          <span>TES RELAY KLAKSON</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => webSerialService.sendRelaysState(Array(27).fill(false))}
+                          className="py-1 px-2 bg-rose-950/60 hover:bg-rose-900 border border-rose-500/40 text-rose-300 font-mono text-[8.5px] font-bold uppercase rounded flex items-center justify-center gap-1 cursor-pointer"
+                        >
+                          <PowerOff size={11} />
+                          <span>TES ALL RELAY OFF</span>
+                        </button>
+                      </div>
+                    </>
                   ) : (
                     <button
                       type="button"
                       disabled={serialStatus === "CONNECTING"}
-                      onClick={() => webSerialService.connect(parseInt(settings.arduino.baudRate, 10))}
-                      className="w-full py-1.5 bg-amber-500 hover:bg-amber-400 text-slate-900 font-sans text-[10px] font-black uppercase tracking-wider rounded border border-amber-400 shadow-md flex items-center justify-center gap-1.5 transition-all text-center"
+                      onClick={() => webSerialService.connect(parseInt(settings.arduino.baudRate, 10) || 115200, settings.arduino.port)}
+                      className="w-full py-1.5 bg-amber-500 hover:bg-amber-400 text-slate-900 font-sans text-[10px] font-black uppercase tracking-wider rounded border border-amber-400 shadow-md flex items-center justify-center gap-1.5 transition-all text-center cursor-pointer"
                     >
                       <Cpu size={11} />
-                      <span>{serialStatus === "CONNECTING" ? "MENGHUBUNGKAN..." : "KONEKSIKAN ARDUINO MEGA"}</span>
+                      <span>{serialStatus === "CONNECTING" ? "MENGHUBUNGKAN USB..." : "KONEKSIKAN ARDUINO MEGA 2560 (USB)"}</span>
                     </button>
                   )}
                   
                   <div className="p-2 bg-amber-950/20 border border-amber-900/30 rounded text-[8px] font-sans text-amber-300 leading-normal text-left">
-                    <span className="font-bold block text-amber-400 mb-0.5">⚠️ TIPS UPLOAD FIRMWARE:</span>
-                    Jika Anda ingin mengupload file program (.ino) dari Arduino IDE, tekan tombol <b className="text-white font-black">PUTUS KONEKSI ARDUINO Mega</b> di atas terlebih dahulu. Jika tidak, Anda akan mendapat error <span className="font-mono text-red-400 font-black">"Access is Denied"</span> karena port COM sedang dikunci oleh browser Chrome/Edge.
+                    <span className="font-bold block text-amber-400 mb-0.5">⚠️ TIPS UPLOAD SKETCH (.INO):</span>
+                    Jika akan mengupload firmware ke Arduino Mega 2560 dari Arduino IDE, klik <b className="text-white font-black">PUTUS KONEKSI ARDUINO MEGA 2560</b> terlebih dahulu agar port USB COM tidak terkunci ("Access Denied").
                   </div>
                 </div>
               )}

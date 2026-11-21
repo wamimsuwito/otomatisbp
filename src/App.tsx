@@ -33,16 +33,19 @@ import {
   ShieldAlert,
   MessageSquare,
   Send,
-  Clock
+  Clock,
+  Sliders,
+  Usb
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { LoginModal } from "./components/admin/LoginModal";
 import { LoginPortal } from "./components/admin/LoginPortal";
 import { AdminDashboard } from "./components/admin/AdminDashboard";
 import { TabletPage } from "./components/admin/TabletPage";
+import { MimicControlPanel } from "./components/MimicControlPanel";
 import { MixingSequence } from "./components/admin/MixingSequenceConfig";
 import { BatchConfigModal } from "./components/BatchConfigModal";
-import { webSerialService } from "./lib/webSerial";
+import { webSerialService, SerialStatus } from "./lib/webSerial";
 import { loadRelayConfig } from "./components/admin/relay-config/ConfigState";
 import { queueForCloudSync } from "./lib/syncService";
 
@@ -384,8 +387,10 @@ const ScadaDiagram = ({
   joggingAir = false,
   onManualDeviceToggle,
   airPressure = 0,
-  setAirPressure
+  setAirPressure,
+  operationMode = 'SIMULASI'
 }: { 
+  operationMode?: 'SIMULASI' | 'PRODUKSI';
   airPressure?: number;
   setAirPressure?: React.Dispatch<React.SetStateAction<number>>;
   isRunning: boolean; 
@@ -507,8 +512,8 @@ const ScadaDiagram = ({
     const interval = setInterval(() => {
       if (setAirPressure) {
         setAirPressure(prev => {
-          // If connected to physical hardware serial, bypass simulator
-          if (webSerialService.getStatus() === "CONNECTED") {
+          // Pada mode PRODUKSI dengan USB terhubung, nilai tekanan angin diambil dari sensor nyata
+          if (operationMode === 'PRODUKSI' && webSerialService.getStatus() === "CONNECTED") {
             return prev;
           }
         let target = compressorActive ? 88.5 : 0.0;
@@ -557,12 +562,12 @@ const ScadaDiagram = ({
       case 'pasir2': return !!gatePasir2SiloOpen;
       case 'batu1': return !!gateBatu1SiloOpen;
       case 'batu2': return !!gateBatu2SiloOpen;
-      case 'silo1': return !!(screwSemenActive && activeSiloSemen.includes("Silo 1"));
-      case 'silo2': return !!(screwSemenActive && activeSiloSemen.includes("Silo 2"));
-      case 'silo3': return !!(screwSemenActive && activeSiloSemen.includes("Silo 3"));
-      case 'silo4': return !!(screwSemenActive && activeSiloSemen.includes("Silo 4"));
-      case 'silo5': return !!(screwSemenActive && activeSiloSemen.includes("Silo 5"));
-      case 'silo6': return !!(screwSemenActive && activeSiloSemen.includes("Silo 6"));
+      case 'silo1': return !!(screwSemenActive && !gateSemenHopperOpen && activeSiloSemen.includes("Silo 1"));
+      case 'silo2': return !!(screwSemenActive && !gateSemenHopperOpen && activeSiloSemen.includes("Silo 2"));
+      case 'silo3': return !!(screwSemenActive && !gateSemenHopperOpen && activeSiloSemen.includes("Silo 3"));
+      case 'silo4': return !!(screwSemenActive && !gateSemenHopperOpen && activeSiloSemen.includes("Silo 4"));
+      case 'silo5': return !!(screwSemenActive && !gateSemenHopperOpen && activeSiloSemen.includes("Silo 5"));
+      case 'silo6': return !!(screwSemenActive && !gateSemenHopperOpen && activeSiloSemen.includes("Silo 6"));
       case 'valveIsiAir': return !!valveWaterActive;
       case 'dischargeAir': return !!gateWaterHopperOpen;
       case 'dischargeSemen': return !!gateSemenHopperOpen;
@@ -825,23 +830,23 @@ const ScadaDiagram = ({
   const mixerColor_bg = `rgb(${Math.round(finalR * 0.68)}, ${Math.round(finalG * 0.68)}, ${Math.round(finalB * 0.68)})`;
 
   const isPasirActive = isAuto
-    ? (isRunning && !isPaused ? (gatePasirSiloOpen || currentStep === 'pasir') : false)
+    ? (isRunning && !isPaused ? gatePasirSiloOpen : false)
     : (gatePasir1SiloOpen || gatePasir2SiloOpen || !!joggingPasir1 || !!joggingPasir2);
   const isBatuActive = isAuto
-    ? (isRunning && !isPaused ? (gateBatuSiloOpen || currentStep === 'batu') : false)
+    ? (isRunning && !isPaused ? gateBatuSiloOpen : false)
     : (gateBatu1SiloOpen || gateBatu2SiloOpen || !!joggingBatu1 || !!joggingBatu2);
-  const isSemen = isAuto
-    ? (isRunning && !isPaused ? (screwSemenActive || currentStep === 'semen') : false)
-    : (screwSemenActive || !!joggingSemen);
+  const isSemen = !gateSemenHopperOpen && (isAuto
+    ? (isRunning && !isPaused ? screwSemenActive : false)
+    : (screwSemenActive || !!joggingSemen));
   const isAir = isAuto
-    ? (isRunning && !isPaused ? (valveWaterActive || currentStep === 'air') : false)
+    ? (isRunning && !isPaused ? valveWaterActive : false)
     : (valveWaterActive || !!joggingAir);
   const isAggregat = isAuto
-    ? (isRunning && !isPaused ? (conveyorBottomActive || conveyorUpperActive || isPasirActive || isBatuActive) : false)
+    ? (isRunning && !isPaused && productionState !== 'COMPLETE' && mixerState !== 'complete' && !isDone ? (conveyorBottomActive || conveyorUpperActive || isPasirActive || isBatuActive) : false)
     : (conveyorBottomActive || conveyorUpperActive || isPasirActive || isBatuActive);
 
   // Extract cement silo number
-  const siloMatch = activeSiloSemen ? activeSiloSemen.match(/Silo\s*(\d+)/i) : null;
+  const siloMatch = activeSiloSemen ? (activeSiloSemen.match(/Silo\s*(\d+)/i) || activeSiloSemen.match(/(\d+)/)) : null;
   const selectedSiloNumber = siloMatch ? parseInt(siloMatch[1], 10) : 3;
 
   // Dynamic state selectors for flow pathways
@@ -852,9 +857,11 @@ const ScadaDiagram = ({
   const isWaterDischargeOpen = isAuto ? isAir : gateWaterHopperOpen;
 
   const isBottomConvRunning = isAuto
-    ? (conveyorBottomActive && !isPaused)
+    ? (isRunning && !isPaused && conveyorBottomActive && productionState !== 'COMPLETE' && mixerState !== 'complete' && !isDone)
     : conveyorBottomActive;
-  const isUpperConvRunning = conveyorUpperActive;
+  const isUpperConvRunning = isAuto
+    ? (isRunning && !isPaused && conveyorUpperActive && productionState !== 'COMPLETE' && mixerState !== 'complete' && !isDone)
+    : conveyorUpperActive;
 
   // Single-source of truth variables for concrete level
   const mixerCurrentVolume = currentMixerVolume;
@@ -1719,12 +1726,13 @@ const ScadaDiagram = ({
             const siloLeftX = startX + i * 45;
             const siloX = siloLeftX + 15;
             const siloY = 150;
+            const siloMatchLocal = activeSiloSemen.match(/Silo\s*(\d+)/i) || activeSiloSemen.match(/(\d+)/);
             const isThisSiloSelected = isAuto 
               ? (selectedSiloNumber === (i + 1))
-              : (activeSiloSemen.match(/Silo\s*(\d+)/i)?.[1] === String(i + 1));
-            const isThisSiloActive = isAuto
+              : (siloMatchLocal?.[1] === String(i + 1));
+            const isThisSiloActive = !gateSemenHopperOpen && (isAuto
               ? (isSemen && isThisSiloSelected)
-              : (screwSemenActive && isThisSiloSelected);
+              : ((screwSemenActive || !!joggingSemen) && isThisSiloSelected));
             const weightVal = siloWeights[i] ?? 0;
             const maxCap = 120000;
             const fillRatio = Math.min(1, Math.max(0, weightVal / maxCap));
@@ -1907,7 +1915,8 @@ const ScadaDiagram = ({
             const semenCap = scaleCapacities.semen || 800;
             const semenTarget = scales.semen.target > 0 ? scales.semen.target : semenCap;
             const fillRatio = Math.min(1, Math.max(0, scales.semen.actual / semenTarget));
-            const rectH = fillRatio * 70;
+            // Pastikan isi semen terlihat jelas dari kerucut bawah hingga penuh sesuai persentase timbangan
+            const rectH = scales.semen.actual > 0 ? Math.max(12, fillRatio * 72) : 0;
             return (
               <>
                 <rect 
@@ -1917,7 +1926,7 @@ const ScadaDiagram = ({
                   height={rectH} 
                   fill="#94a3b8" 
                   clipPath="url(#semen-clip)" 
-                  opacity="0.88" 
+                  opacity="0.92" 
                 />
                 {rectH > 1.5 && (
                   <line 
@@ -1925,8 +1934,8 @@ const ScadaDiagram = ({
                     y1={292 - rectH} 
                     x2="723" 
                     y2={292 - rectH} 
-                    stroke="#f1f5f9" 
-                    strokeWidth="1.5" 
+                    stroke="#f8fafc" 
+                    strokeWidth="2" 
                     clipPath="url(#semen-clip)" 
                     opacity="0.95" 
                   />
@@ -1936,7 +1945,7 @@ const ScadaDiagram = ({
           })()}
 
           {/* Incoming Cement Pouring Flow Stream when screw conveyor or jog is active */}
-          {(screwSemenActive || isSemen || !!joggingSemen) && (
+          {!gateSemenHopperOpen && (screwSemenActive || isSemen || !!joggingSemen) && (
             <g>
               {[...Array(6)].map((_, idx) => (
                 <motion.circle
@@ -2174,7 +2183,8 @@ const ScadaDiagram = ({
             const airCap = scaleCapacities.air || 400;
             const airTarget = scales.air.target > 0 ? scales.air.target : airCap;
             const fillRatio = Math.min(1, Math.max(0, scales.air.actual / airTarget));
-            const rectH = fillRatio * 56;
+            // Pastikan isi air terlihat jelas dari dasar kerucut hingga penuh sesuai persentase timbangan
+            const rectH = scales.air.actual > 0 ? Math.max(10, fillRatio * 58) : 0;
             return (
               <>
                 <rect 
@@ -2184,7 +2194,7 @@ const ScadaDiagram = ({
                   height={rectH} 
                   fill="#0284c7" 
                   clipPath="url(#air-clip)" 
-                  opacity="0.88" 
+                  opacity="0.92" 
                 />
                 {rectH > 1.5 && (
                   <line 
@@ -2192,10 +2202,10 @@ const ScadaDiagram = ({
                     y1={278 - rectH} 
                     x2="838" 
                     y2={278 - rectH} 
-                    stroke="#38bdf8" 
-                    strokeWidth="1.5" 
+                    stroke="#7dd3fc" 
+                    strokeWidth="2" 
                     clipPath="url(#air-clip)" 
-                    opacity="0.95" 
+                    opacity="0.98" 
                   />
                 )}
               </>
@@ -3836,6 +3846,8 @@ export default function App() {
   const [conveyorBottomPhase, setConveyorBottomPhase] = useState<'STANDBY' | 'PRESTART' | 'TRANSFER' | 'POSTRUN'>('STANDBY');
   const conveyorBottomPhaseRef = useRef<'STANDBY' | 'PRESTART' | 'TRANSFER' | 'POSTRUN'>('STANDBY');
   const conveyorBottomTimerRef = useRef<number>(0);
+  const manualConveyorHadMaterialRef = useRef<boolean>(false);
+  const manualConveyorZeroTimerRef = useRef<number>(0);
 
   const setGatePasirHopperOpenSync = (val: boolean) => {
     if (val && actualPasir1Ref.current + actualPasir2Ref.current === 0 && scalesRef.current.pasir.actual > 2) {
@@ -3877,6 +3889,21 @@ export default function App() {
     }
     gateSemenHopperOpenRef.current = val;
     setGateSemenHopperOpen(val);
+    // Interlock: Silo semen tidak boleh tetap hidup saat proses discharge semen dari timbangan sedang ON
+    if (val) {
+      setScrewSemenActive(false);
+      joggingSemenRef.current = false;
+      setJoggingSemen(false);
+      if (semiAutoDosingRef.current.semen) {
+        setSemiAutoDosing(prev => {
+          if (!prev.semen) return prev;
+          const next = { ...prev, semen: false };
+          semiAutoDosingRef.current = next;
+          return next;
+        });
+        weighingJogStatesRef.current.semen.phase = 'done';
+      }
+    }
   };
   const setGateWaterHopperOpenSync = (val: boolean) => {
     if (val && actualAirRef.current === 0 && scalesRef.current.air.actual > 2) {
@@ -3944,6 +3971,10 @@ export default function App() {
     } else {
       conveyorBottomActiveRef.current = val;
       setConveyorBottomActive(val);
+      if (!val) {
+        manualConveyorHadMaterialRef.current = false;
+        manualConveyorZeroTimerRef.current = 0;
+      }
       if (batchingPlantMode === 'SYSTEM_2' && !isAuto) {
         setGatePasirHopperOpenSync(val);
         setGateBatuHopperOpenSync(val);
@@ -3960,6 +3991,20 @@ export default function App() {
     setConveyorBottomPhase(val);
     const shouldBeActive = val === 'PRESTART' || val === 'TRANSFER' || val === 'POSTRUN';
     setConveyorBottomActiveSync(shouldBeActive);
+  };
+
+  const forceStopBottomConveyor = () => {
+    gatePasirHopperOpenRef.current = false;
+    setGatePasirHopperOpen(false);
+    gateBatuHopperOpenRef.current = false;
+    setGateBatuHopperOpen(false);
+    conveyorBottomPhaseRef.current = 'STANDBY';
+    setConveyorBottomPhase('STANDBY');
+    conveyorBottomTimerRef.current = 0;
+    manualConveyorHadMaterialRef.current = false;
+    manualConveyorZeroTimerRef.current = 0;
+    conveyorBottomActiveRef.current = false;
+    setConveyorBottomActive(false);
   };
   const [mixerShaftActive, setMixerShaftActive] = useState(false);
   
@@ -3999,16 +4044,42 @@ export default function App() {
   }, [operationMode]);
 
   // ----------------------------------------------------
-  // REAL LOADCELL TELEMETRY DIRECT BINDING (SINGLE SOURCE OF TRUTH)
+  // REAL LOADCELL TELEMETRY & ARDUINO MEGA 2560 USB BINDING
   // ----------------------------------------------------
   const handleTelemetryRef = useRef<any>(null);
+  const prevHwButtonsRef = useRef<Record<string, boolean>>({});
+  const [serialStatus, setSerialStatus] = useState<SerialStatus>(() => webSerialService.getStatus());
+  const [electronSerialPorts, setElectronSerialPorts] = useState<any[] | null>(null);
 
   useEffect(() => {
-    if (currentView === 'tablet') return;
+    const onSerialStatus = (st: SerialStatus) => setSerialStatus(st);
+    webSerialService.registerStatusCallback(onSerialStatus);
+
+    const api = (window as any).electronAPI;
+    let unsubPorts: (() => void) | undefined;
+    if (api?.onSerialPortsAvailable) {
+      unsubPorts = api.onSerialPortsAvailable((ports: any[]) => {
+        setElectronSerialPorts(Array.isArray(ports) ? ports : []);
+      });
+    }
+
+    return () => {
+      webSerialService.unregisterStatusCallback(onSerialStatus);
+      unsubPorts?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (currentView === 'tablet' || currentView === 'mimic') return;
     
     const bridge = (data: any) => {
       if (handleTelemetryRef.current) {
         handleTelemetryRef.current(data);
+      }
+      // Teruskan sinyal serial ke Main Process agar Window 1 & Window 2 tersinkronisasi serentak
+      const api = (window as any).electronAPI;
+      if (api?.sendHardwareSignal && data) {
+        api.sendHardwareSignal(data);
       }
     };
 
@@ -4054,191 +4125,7 @@ export default function App() {
     };
   }, []);
 
-  // Real-time Arduino Serial relay state transmission hook
-  useEffect(() => {
-    if (currentView === 'tablet') return;
-    // Extract Cement Silo ID from activeSiloSemen selection
-    const match = activeSiloSemen.match(/Silo\s*(\d+)/i);
-    const siloNum = match ? match[1] : "1";
 
-    const configList = loadRelayConfig();
-
-    const getRelayActiveState = (row: any): boolean => {
-      // If the batch process is paused (and we are in Auto mode), almost all outputs must be OFF.
-      if (isPausedRef.current && isAutoRef.current) {
-        // Keep only critical non-feeding outputs active if they already are
-        if (row.relay === 1) { // Mixer motor
-          return mixerShaftActive;
-        }
-        if (row.relay === 4) { // Compressor
-          return compressorActive;
-        }
-        if (row.relay === 16) { // Horn/Klakson
-          return klaksonActive;
-        }
-        
-        const normName = row.name.trim().toLowerCase();
-        if (normName.includes("mixer") && !normName.includes("buka") && !normName.includes("tutup")) {
-          return mixerShaftActive;
-        }
-        if (normName.includes("kompresor") || normName.includes("compressor")) {
-          return compressorActive;
-        }
-        if (normName.includes("klakson") || normName.includes("horn")) {
-          return klaksonActive;
-        }
-        
-        return false;
-      }
-
-      const normName = row.name.trim().toLowerCase();
-      
-      // 1. Unchanging hardware Relay IDs (1 to 23)
-      switch (row.relay) {
-        case 1:  return mixerShaftActive; // Mixer
-        case 2:  return conveyorUpperActiveRef.current; // Konveyor atas
-        case 3:  return conveyorBottomActiveRef.current; // Konveyor bawah
-        case 4:  return compressorActive; // Kompressor
-        case 5:  return gatePasir1SiloOpen; // Pintu pasir 1
-        case 6:  return gatePasir2SiloOpen; // Pintu pasir 2
-        case 7:  return gateBatu1SiloOpen; // Pintu batu 1
-        case 8:  return gateBatu2SiloOpen; // Pintu batu 2
-        case 9:  return gatePasirHopperOpenRef.current; // Dump material (Pasir Dump)
-        case 10: return gateBatuHopperOpenRef.current; // Dump material 2 (Batu Dump)
-        case 11: return vibratorActive; // Vibrator
-        case 12: return gateWaterHopperOpenRef.current; // Tuang air (Water Scale Dump Gate)
-        case 13: return valveWaterActive; // Tuang additive (originally spare/water fill valve)
-        case 14:
-        case 28:
-        case 29:
-          return !!(mixerDoor1OpenActive || mixerDoor2OpenActive || mixerDoor3OpenActive); // Pintu mixer buka (1 m3, 2 m3, 3.5 m3)
-        case 15: return mixerDoorClosingActive; // Pintu mixer tutup
-        case 16: return klaksonActive; // Klakson
-        case 17: return !!(screwSemenActive && siloNum === "1"); // Silo 1
-        case 18: return !!(screwSemenActive && siloNum === "2"); // Silo 2
-        case 19: return !!(screwSemenActive && siloNum === "3"); // Silo 3
-        case 20: return !!(screwSemenActive && siloNum === "4"); // Silo 4
-        case 21: return !!(screwSemenActive && siloNum === "5"); // Silo 5
-        case 22: return !!(screwSemenActive && siloNum === "6"); // Silo 6
-        case 23: return gateSemenHopperOpenRef.current; // Dump semen (Cement scale dumper gate)
-        case 24: return waitingHopperGateOpenRef.current; // Pintu Waiting Hopper Gate (Relay #24)
-      }
-
-      // 2. Dynamic, flexible keyword name fallbacks
-      if (normName.includes("waiting") && normName.includes("hopper")) {
-        return waitingHopperGateOpenRef.current;
-      }
-      if (normName.includes("pintu") && normName.includes("waiting")) {
-        return waitingHopperGateOpenRef.current;
-      }
-      if (normName.includes("chute") && normName.includes("gate")) {
-        return waitingHopperGateOpenRef.current;
-      }
-      if (normName.includes("mixer") && normName.includes("buka")) {
-        return !!(mixerDoor1OpenActive || mixerDoor2OpenActive || mixerDoor3OpenActive);
-      }
-      if (normName.includes("mixer") && normName.includes("tutup")) {
-        return mixerDoorClosingActive;
-      }
-      if (normName.includes("mixer")) {
-        return mixerShaftActive;
-      }
-      if (normName.includes("konveyor") && normName.includes("atas")) {
-        return conveyorUpperActiveRef.current;
-      }
-      if (normName.includes("konveyor") && normName.includes("bawah")) {
-        return conveyorBottomActiveRef.current;
-      }
-      if (normName.includes("pintu pasir 1")) {
-        return gatePasir1SiloOpen;
-      }
-      if (normName.includes("pintu pasir 2")) {
-        return gatePasir2SiloOpen;
-      }
-      if (normName.includes("pintu batu 1")) {
-        return gateBatu1SiloOpen;
-      }
-      if (normName.includes("pintu batu 2")) {
-        return gateBatu2SiloOpen;
-      }
-      if (normName.includes("dump") && (normName.includes("batu") || normName.includes("gravel") || normName.includes("material 2") || normName.includes("kris"))) {
-        return gateBatuHopperOpenRef.current;
-      }
-      if (normName.includes("dump") && (normName.includes("pasir") || normName.includes("sand") || normName.includes("material") || normName.includes("material 1"))) {
-        return gatePasirHopperOpenRef.current;
-      }
-      if (normName.includes("semen") || normName.includes("cement") || normName.includes("dump semen")) {
-        return gateSemenHopperOpenRef.current;
-      }
-      if (normName.includes("tuang air") || normName.includes("dump air") || normName.includes("discharge air")) {
-        return gateWaterHopperOpenRef.current;
-      }
-      if (normName.includes("air timbang") || normName.includes("valve air") || normName.includes("tuang additive") || normName.includes("inlet air")) {
-        return valveWaterActive;
-      }
-      if (normName.includes("klakson") || normName.includes("horn")) {
-        return klaksonActive;
-      }
-      if (normName.includes("silo 1")) return !!(screwSemenActive && siloNum === "1");
-      if (normName.includes("silo 2")) return !!(screwSemenActive && siloNum === "2");
-      if (normName.includes("silo 3")) return !!(screwSemenActive && siloNum === "3");
-      if (normName.includes("silo 4")) return !!(screwSemenActive && siloNum === "4");
-      if (normName.includes("silo 5")) return !!(screwSemenActive && siloNum === "5");
-      if (normName.includes("silo 6")) return !!(screwSemenActive && siloNum === "6");
-
-      return false;
-    };
-
-    const pinStatesMap: Record<string, boolean> = {};
-
-    configList.forEach(row => {
-      const isFunctionActive = getRelayActiveState(row);
-      const pin = row.arduinoPin || "";
-      if (pin) {
-        pinStatesMap[pin] = pinStatesMap[pin] || isFunctionActive;
-      }
-    });
-
-    const arduinoPinsOrder = [
-      "22", "24", "26", "28", "30", "32", "34", "36", "38", "40", "42", "44", "48", "50", "52", "33", "31", "35", "37", "39", "41", "43", "45", "47", "49", "51", "53"
-    ];
-
-    const states = Array(27).fill(false);
-    for (let i = 0; i < 27; i++) {
-      const targetPin = arduinoPinsOrder[i];
-      states[i] = !!pinStatesMap[targetPin];
-    }
-
-    // Update state for output monitor matching
-    setActivePins(pinStatesMap);
-
-    // Broadcast states or buffer them during connection transitions
-    const currentStatus = webSerialService.getStatus();
-    if (currentStatus === "CONNECTED" || currentStatus === "RECONNECTING" || currentStatus === "CONNECTING") {
-      webSerialService.sendRelaysState(states);
-    }
-  }, [
-    mixerShaftActive,
-    conveyorUpperActive,
-    conveyorBottomActive,
-    gatePasir1SiloOpen,
-    gatePasir2SiloOpen,
-    gateBatu1SiloOpen,
-    gateBatu2SiloOpen,
-    gatePasirHopperOpen,
-    gateBatuHopperOpen,
-    gateSemenHopperOpen,
-    gateWaterHopperOpen,
-    valveWaterActive,
-    mixerDoor1OpenActive,
-    mixerDoor2OpenActive,
-    mixerDoor3OpenActive,
-    mixerDoorClosingActive,
-    klaksonActive,
-    screwSemenActive,
-    activeSiloSemen,
-    configTrigger
-  ]);
 
   // References and effects for logging relay state transitions
   const prevStatesRef = useRef({
@@ -4463,8 +4350,19 @@ export default function App() {
     }
   }, [isDone]);
 
+  const [isMimicOverlayOpen, setIsMimicOverlayOpen] = useState(false);
+
   // Admin Login and Session state
-  const [currentView, setCurrentView] = useState<'portal' | 'hmi' | 'admin-login' | 'admin-dashboard' | 'tablet'>(() => {
+  const [currentView, setCurrentView] = useState<'portal' | 'hmi' | 'admin-login' | 'admin-dashboard' | 'tablet' | 'mimic'>(() => {
+    const isMimicPath =
+      window.location.pathname.includes('/mimic') ||
+      window.location.hash.includes('mimic') ||
+      window.location.search.includes('view=mimic');
+
+    if (isMimicPath) {
+      return 'mimic';
+    }
+
     const isTabletPath = 
       window.location.pathname.includes('/tablet') || 
       window.location.hash.includes('tablet') || 
@@ -4508,6 +4406,18 @@ export default function App() {
   // Guard system to enforce strict view-access-control (No bypass possible)
   useEffect(() => {
     const checkAccess = () => {
+      const isMimicPath =
+        window.location.pathname.includes('/mimic') ||
+        window.location.hash.includes('mimic') ||
+        window.location.search.includes('view=mimic');
+
+      if (isMimicPath) {
+        if (currentView !== 'mimic') {
+          setCurrentView('mimic');
+        }
+        return;
+      }
+
       const isTabletPath = 
         window.location.pathname.includes('/tablet') || 
         window.location.hash.includes('tablet') || 
@@ -4927,48 +4837,57 @@ export default function App() {
   useEffect(() => { joggingSemenRef.current = joggingSemen; }, [joggingSemen]);
   useEffect(() => { joggingAirRef.current = joggingAir; }, [joggingAir]);
 
-  // Synchronize manual jogging states with hardware/diagram actuators in non-AUTO mode
-  useEffect(() => {
-    if (batchingMode !== 'AUTO') {
-      if (joggingSemen) setScrewSemenActive(true);
-      else if (!joggingSemen && !activePins['Relay #7']) setScrewSemenActive(false);
-    }
-  }, [joggingSemen, batchingMode, activePins]);
+  // Synchronize manual jogging states (card JOG buttons) with actuators cleanly without resetting diagram/mimic/hardware toggles
+  const prevJoggingRef = useRef({
+    semen: false,
+    air: false,
+    pasir1: false,
+    pasir2: false,
+    batu1: false,
+    batu2: false,
+  });
 
   useEffect(() => {
-    if (batchingMode !== 'AUTO') {
-      if (joggingAir) setValveWaterActive(true);
-      else if (!joggingAir && !activePins['Relay #9']) setValveWaterActive(false);
+    if (batchingMode !== 'AUTO' && prevJoggingRef.current.semen !== joggingSemen) {
+      prevJoggingRef.current.semen = joggingSemen;
+      setScrewSemenActive(joggingSemen && !gateSemenHopperOpenRef.current);
     }
-  }, [joggingAir, batchingMode, activePins]);
+  }, [joggingSemen, batchingMode]);
 
   useEffect(() => {
-    if (batchingMode !== 'AUTO') {
-      if (joggingPasir1) setGatePasir1SiloOpen(true);
-      else if (!joggingPasir1 && !activePins['Relay #1']) setGatePasir1SiloOpen(false);
+    if (batchingMode !== 'AUTO' && prevJoggingRef.current.air !== joggingAir) {
+      prevJoggingRef.current.air = joggingAir;
+      setValveWaterActive(joggingAir);
     }
-  }, [joggingPasir1, batchingMode, activePins]);
+  }, [joggingAir, batchingMode]);
 
   useEffect(() => {
-    if (batchingMode !== 'AUTO') {
-      if (joggingPasir2) setGatePasir2SiloOpen(true);
-      else if (!joggingPasir2 && !activePins['Relay #2']) setGatePasir2SiloOpen(false);
+    if (batchingMode !== 'AUTO' && prevJoggingRef.current.pasir1 !== joggingPasir1) {
+      prevJoggingRef.current.pasir1 = joggingPasir1;
+      setGatePasir1SiloOpen(joggingPasir1);
     }
-  }, [joggingPasir2, batchingMode, activePins]);
+  }, [joggingPasir1, batchingMode]);
 
   useEffect(() => {
-    if (batchingMode !== 'AUTO') {
-      if (joggingBatu1) setGateBatu1SiloOpen(true);
-      else if (!joggingBatu1 && !activePins['Relay #3']) setGateBatu1SiloOpen(false);
+    if (batchingMode !== 'AUTO' && prevJoggingRef.current.pasir2 !== joggingPasir2) {
+      prevJoggingRef.current.pasir2 = joggingPasir2;
+      setGatePasir2SiloOpen(joggingPasir2);
     }
-  }, [joggingBatu1, batchingMode, activePins]);
+  }, [joggingPasir2, batchingMode]);
 
   useEffect(() => {
-    if (batchingMode !== 'AUTO') {
-      if (joggingBatu2) setGateBatu2SiloOpen(true);
-      else if (!joggingBatu2 && !activePins['Relay #4']) setGateBatu2SiloOpen(false);
+    if (batchingMode !== 'AUTO' && prevJoggingRef.current.batu1 !== joggingBatu1) {
+      prevJoggingRef.current.batu1 = joggingBatu1;
+      setGateBatu1SiloOpen(joggingBatu1);
     }
-  }, [joggingBatu2, batchingMode, activePins]);
+  }, [joggingBatu1, batchingMode]);
+
+  useEffect(() => {
+    if (batchingMode !== 'AUTO' && prevJoggingRef.current.batu2 !== joggingBatu2) {
+      prevJoggingRef.current.batu2 = joggingBatu2;
+      setGateBatu2SiloOpen(joggingBatu2);
+    }
+  }, [joggingBatu2, batchingMode]);
 
   const activeSiloSemenRef = useRef(activeSiloSemen);
   useEffect(() => { activeSiloSemenRef.current = activeSiloSemen; }, [activeSiloSemen]);
@@ -4995,8 +4914,8 @@ export default function App() {
     
     if (mixerShaftActive) {
       intervalId = setInterval(() => {
-        // If connected to physical hardware serial, bypass simulation
-        if (webSerialService.getStatus() === "CONNECTED") {
+        // Pada mode PRODUKSI dengan USB terhubung, nilai ampere & slump diambil dari sensor nyata
+        if (operationModeRef.current === 'PRODUKSI' && webSerialService.getStatus() === "CONNECTED") {
           return;
         }
         if (isRunning && mixerState === 'mixing') {
@@ -5013,8 +4932,8 @@ export default function App() {
         }
       }, 500);
     } else {
-      // If connected to hardware, do not overwrite sensory state
-      if (webSerialService.getStatus() !== "CONNECTED") {
+      // Pada mode PRODUKSI dengan USB terhubung, biarkan nilai pembacaan sensor nyata
+      if (!(operationModeRef.current === 'PRODUKSI' && webSerialService.getStatus() === "CONNECTED")) {
         setAmpere(0.0);
         setSlump(0.0);
       }
@@ -5104,9 +5023,19 @@ export default function App() {
     admix: 0
   });
 
-  // Semi-Auto timed mixer door phased discharge state
+  // Semi-Auto & Manual timed mixer door phased discharge state
   const semiDoorDischargeActiveRef = useRef<boolean>(false);
   const semiDoorDischargeTimerRef = useRef<number>(0);
+  const semiDoorModeRef = useRef<'FULL_CYCLE' | 'OPEN_ONLY'>('FULL_CYCLE');
+  const prevHwMixerOpenRef = useRef<boolean>(false);
+  const manualDoorPulseTimerRef = useRef<number | null>(null);
+
+  const parseRelayTimerMs = (rawVal: string | undefined, fallback: number, allowZero = false) => {
+    const parsed = rawVal !== undefined && rawVal !== '' ? parseFloat(rawVal) : NaN;
+    if (Number.isNaN(parsed)) return fallback;
+    if (allowZero) return parsed >= 0 ? parsed : fallback;
+    return parsed > 0 ? parsed : fallback;
+  };
 
   const weighingJogStatesRef = useRef<Record<string, { phase: 'fast' | 'jeda' | 'jog_on' | 'jog_off' | 'done'; timer: number; pulseCount: number; }>>({
     pasir1: { phase: 'fast', timer: 0, pulseCount: 0 },
@@ -5302,6 +5231,7 @@ export default function App() {
     setActiveMixingCount(config.mixingCycles);
     setActiveSlump(config.slump);
     setActiveSiloSemen(config.siloSemen);
+    activeSiloSemenRef.current = config.siloSemen;
     setActiveMixingTime(config.mixingTime);
     setActivePelanggan(config.pelanggan || "");
     setActiveLokasi(config.lokasi || "");
@@ -5331,6 +5261,7 @@ export default function App() {
       setTargetBatch(totalC);
       targetBatchRef.current = totalC;
       setMixerShaftActive(true);
+      setCompressorActive(true);
 
       // Configure targets and reset actuals on scales for manual mode HMI indicators
       const initialScales: Record<MaterialType, ScaleData> = {} as any;
@@ -5422,6 +5353,7 @@ export default function App() {
       setTargetBatch(totalC);
       targetBatchRef.current = totalC;
       setMixerShaftActive(true);
+      setCompressorActive(true);
       setConveyorUpperActiveSync(true);
 
       // Configure targets and reset actuals on scales for semi-auto mode HMI indicators
@@ -5641,6 +5573,7 @@ export default function App() {
     setDischargeTimeSec(0);
     setConcreteDischargeActive(false);
     setMixerShaftActive(true);
+    setCompressorActive(true);
     setConveyorUpperActiveSync(true); // turn on main belt feeder immediately at start
     setBatchProgress(0);
     setMixerOccupied(false);
@@ -5696,7 +5629,31 @@ export default function App() {
   };
 
   const handleManualDeviceToggle = (deviceKey: string, valForce?: boolean) => {
-    if (isAuto) return;
+    if (deviceKey === 'setBatchingMode') {
+      const targetMode = valForce as any;
+      if (targetMode === 'MANUAL' || targetMode === 'SEMI_AUTO' || targetMode === 'AUTO') {
+        setBatchingMode(targetMode);
+        batchingModeRef.current = targetMode;
+      }
+      return;
+    }
+
+    if (deviceKey === 'powerToggle') {
+      if (isRunning) {
+        stopBatch();
+      } else {
+        setIsBatchConfigOpen(true);
+      }
+      return;
+    }
+
+    if (batchingModeRef.current === 'AUTO' || isAuto) {
+      if (isRunning) return;
+      if (batchingModeRef.current === 'AUTO') {
+        setBatchingMode('MANUAL');
+        batchingModeRef.current = 'MANUAL';
+      }
+    }
 
     if (batchingModeRef.current === 'SEMI_AUTO') {
       let targetMaterial = '';
@@ -5705,12 +5662,30 @@ export default function App() {
       else if (deviceKey === 'batu1') targetMaterial = 'batu1';
       else if (deviceKey === 'batu2') targetMaterial = 'batu2';
       else if (deviceKey === 'silo1' || deviceKey === 'silo2' || deviceKey === 'silo3' || deviceKey === 'silo4' || deviceKey === 'silo5' || deviceKey === 'silo6') {
+        const siloNum = parseInt(deviceKey.replace('silo', ''), 10);
+        if (!Number.isNaN(siloNum)) {
+          setActiveSiloSemen(`Silo ${siloNum}`);
+        }
         targetMaterial = 'semen';
       }
       else if (deviceKey === 'valveIsiAir') targetMaterial = 'air';
       else if (deviceKey === 'admixIn') targetMaterial = 'admix';
 
       if (targetMaterial) {
+        if (targetMaterial === 'semen' && !semiAutoDosingRef.current.semen && gateSemenHopperOpenRef.current) {
+          setScrewSemenActive(false);
+          setRelayLogs(prev => [
+            {
+              id: 'INTERLOCK-SEMEN-' + Math.random().toString(36).substring(7).toUpperCase(),
+              timestamp: new Date(),
+              message: `[INTERLOCK] SILO SEMEN ditahan OFF karena proses Discharge Timbangan Semen sedang ON.`,
+              type: 'off'
+            },
+            ...prev.slice(0, 48)
+          ]);
+          return;
+        }
+
         if (semiAutoDosingRef.current[targetMaterial]) {
           setSemiAutoDosing(prev => {
             const next = { ...prev, [targetMaterial]: false };
@@ -5879,16 +5854,32 @@ export default function App() {
       case 'silo4':
       case 'silo5':
       case 'silo6': {
-        const nextVal = valForce !== undefined ? valForce : !screwSemenActive;
-        if (nextVal === screwSemenActive) break;
+        const siloIdx = parseInt(deviceKey.replace('silo', ''), 10);
+        const targetSiloName = `Silo ${siloIdx}`;
+        const currentMatch = activeSiloSemenRef.current.match(/Silo\s*(\d+)/i) || activeSiloSemenRef.current.match(/(\d+)/);
+        const currentSiloNum = currentMatch ? parseInt(currentMatch[1], 10) : 0;
+        const isSameSilo = currentSiloNum === siloIdx;
+        const nextVal = valForce !== undefined ? valForce : !(screwSemenActive && isSameSilo);
+        if (!isSameSilo && (nextVal || valForce === undefined)) {
+          activeSiloSemenRef.current = targetSiloName;
+          setActiveSiloSemen(targetSiloName);
+        }
+        if (nextVal && gateSemenHopperOpenRef.current) {
+          setScrewSemenActive(false);
+          setJoggingSemen(false);
+          createManualRelayLog(`Screw Semen (${targetSiloName}) [INTERLOCK DISCHARGE SEMEN ON]`, false);
+          break;
+        }
+        if (nextVal === screwSemenActive && isSameSilo) break;
         setScrewSemenActive(nextVal);
-        createManualRelayLog(`Screw Semen (${activeSiloSemen})`, nextVal);
+        createManualRelayLog(`Screw Semen (${targetSiloName})`, nextVal);
         break;
       }
       case 'selectSilo': {
         const num = valForce as any;
         const targetSiloName = `Silo ${num}`;
-        if (activeSiloSemen === targetSiloName) break;
+        if (activeSiloSemenRef.current === targetSiloName) break;
+        activeSiloSemenRef.current = targetSiloName;
         setActiveSiloSemen(targetSiloName);
         const eventId = 'MANUAL-SILO-' + Math.random().toString(36).substring(7).toUpperCase();
         setRelayLogs(prev => [
@@ -5919,6 +5910,10 @@ export default function App() {
       case 'dischargeSemen': {
         const nextVal = valForce !== undefined ? valForce : !gateSemenHopperOpen;
         if (nextVal === gateSemenHopperOpen) break;
+        if (nextVal) {
+          setScrewSemenActive(false);
+          setJoggingSemen(false);
+        }
         setGateSemenHopperOpenSync(nextVal);
         createManualRelayLog('Valve Discharge Semen', nextVal);
         break;
@@ -5959,47 +5954,17 @@ export default function App() {
         break;
       }
       case 'mixerDischargeGate': {
-        if (batchingModeRef.current === 'SEMI_AUTO') {
-          const isCurrentlyOpenOrActive = semiDoorDischargeActiveRef.current || (mixerDoorPercent > 0);
-          const shouldOpen = valForce !== undefined ? valForce : !isCurrentlyOpenOrActive;
+        const isCurrentlyOpenOrActive = semiDoorDischargeActiveRef.current || (mixerDoorPercent > 0);
+        const shouldOpen = valForce !== undefined ? valForce : !isCurrentlyOpenOrActive;
 
-          if (!shouldOpen) {
-            semiDoorDischargeActiveRef.current = false;
-            semiDoorDischargeTimerRef.current = 0;
-            setMixerDoorPercent(0);
-            setMixerDoorStateText("CLOSED");
-            setConcreteDischargeActive(false);
-            setMixerDoor1OpenActive(false);
-            setMixerDoor2OpenActive(false);
-            setMixerDoor3OpenActive(false);
-            setMixerDoorClosingActive(true);
-            setTimeout(() => {
-              setMixerDoorClosingActive(false);
-            }, 1500);
-            createManualRelayLog('Pintu Mixer Discharge (SEMI TUTUP/BATAL)', false);
-            break;
-          }
-
-          // Trigger timed phased opening sequence (identical to auto)
-          semiDoorDischargeActiveRef.current = true;
-          semiDoorDischargeTimerRef.current = 0;
-          setConcreteDischargeActive(true);
-          createManualRelayLog('Pintu Mixer Discharge (SEMI OTOMATIS BERTAHAP)', true);
-          break;
+        if (manualDoorPulseTimerRef.current !== null) {
+          window.clearTimeout(manualDoorPulseTimerRef.current);
+          manualDoorPulseTimerRef.current = null;
         }
 
-        const nextVal = valForce !== undefined ? valForce : !(mixerDoorPercent > 0);
-        const isCurrentlyOpen = mixerDoorPercent > 0;
-        if (nextVal === isCurrentlyOpen) break;
-        if (nextVal) {
-          setMixerDoorPercent(100);
-          setMixerDoorStateText("OPENED");
-          setConcreteDischargeActive(true);
-          setMixerDoor1OpenActive(true);
-          setMixerDoor2OpenActive(true);
-          setMixerDoor3OpenActive(true);
-          setMixerDoorClosingActive(false);
-        } else {
+        if (!shouldOpen) {
+          semiDoorDischargeActiveRef.current = false;
+          semiDoorDischargeTimerRef.current = 0;
           setMixerDoorPercent(0);
           setMixerDoorStateText("CLOSED");
           setConcreteDischargeActive(false);
@@ -6010,12 +5975,25 @@ export default function App() {
           setTimeout(() => {
             setMixerDoorClosingActive(false);
           }, 1500);
+          createManualRelayLog('Pintu Mixer Discharge (TUTUP)', false);
+          break;
         }
-        createManualRelayLog('Pintu Mixer Discharge', nextVal);
+
+        // Trigger timed phased opening sequence (bertahap di SEMI_AUTO maupun MANUAL)
+        semiDoorModeRef.current = 'FULL_CYCLE';
+        semiDoorDischargeActiveRef.current = true;
+        semiDoorDischargeTimerRef.current = 0;
+        setConcreteDischargeActive(true);
+        createManualRelayLog(`Pintu Mixer Discharge (${batchingModeRef.current === 'SEMI_AUTO' ? 'SEMI OTOMATIS' : 'MANUAL'} BERTAHAP)`, true);
         break;
       }
       case 'compressor': {
         const nextVal = valForce !== undefined ? valForce : !compressorActive;
+        if (!nextVal && mixerShaftActive) {
+          setCompressorActive(true);
+          createManualRelayLog('Kompresor Angin [INTERLOCK MIXER ON - TETAP AKTIF]', true);
+          break;
+        }
         if (nextVal === compressorActive) break;
         setCompressorActive(nextVal);
         createManualRelayLog('Kompresor Angin', nextVal);
@@ -6032,6 +6010,7 @@ export default function App() {
         const nextVal = valForce !== undefined ? valForce : !klaksonActive;
         if (nextVal === klaksonActive) break;
         setKlaksonActive(nextVal);
+        if (nextVal) playKlakson(600);
         createManualRelayLog('Klakson Warning', nextVal);
         break;
       }
@@ -6039,6 +6018,9 @@ export default function App() {
         const nextVal = valForce !== undefined ? valForce : !mixerShaftActive;
         if (nextVal === mixerShaftActive) break;
         setMixerShaftActive(nextVal);
+        if (nextVal) {
+          setCompressorActive(true);
+        }
         createManualRelayLog('Motor Mixer', nextVal);
         break;
       }
@@ -6054,6 +6036,102 @@ export default function App() {
         if (nextVal === admixOutActive) break;
         setAdmixOutActive(nextVal);
         createManualRelayLog('Admix Out Let', nextVal);
+        break;
+      }
+      case 'mixerDoorOpen': {
+        const isCurrentlyOpening =
+          mixerDoor1OpenActive ||
+          mixerDoor2OpenActive ||
+          mixerDoor3OpenActive ||
+          (semiDoorDischargeActiveRef.current && semiDoorModeRef.current === 'OPEN_ONLY');
+        const nextVal = valForce !== undefined ? valForce : !isCurrentlyOpening;
+
+        if (manualDoorPulseTimerRef.current !== null) {
+          window.clearTimeout(manualDoorPulseTimerRef.current);
+          manualDoorPulseTimerRef.current = null;
+        }
+
+        if (nextVal) {
+          if (mixerDoorPercent >= 100 && !semiDoorDischargeActiveRef.current) {
+            setMixerDoor1OpenActive(false);
+            setMixerDoor2OpenActive(false);
+            setMixerDoor3OpenActive(false);
+            setMixerDoorStateText('OPENED');
+            createManualRelayLog('Pintu Mixer Sudah Terbuka Penuh (100%)', false);
+            break;
+          }
+
+          // Hitung posisi timer awal bila melanjutkan dari jeda manual
+          const relayConfig = loadRelayConfig();
+          const targetVol = volumePerBatchRef.current || volumePerBatch || 3.5;
+          let selectedRelayId = 14;
+          if (targetVol > 1.5 && targetVol <= 2.5) selectedRelayId = 28;
+          else if (targetVol > 2.5) selectedRelayId = 29;
+          const row14 = relayConfig.find(r => r.relay === selectedRelayId) || relayConfig.find(r => r.relay === 14);
+          const o1 = parseRelayTimerMs(row14?.timer1, 2000);
+          const p1 = parseRelayTimerMs(row14?.timer2, 5000, true);
+          const o2 = parseRelayTimerMs(row14?.timer3, 2000);
+          const p2 = parseRelayTimerMs(row14?.timer4, 5000, true);
+
+          let resumeMs = 0;
+          if (mixerDoorPercent > 0 && semiDoorDischargeTimerRef.current > 0) {
+            resumeMs = semiDoorDischargeTimerRef.current;
+          } else if (mixerDoorPercent >= 65) {
+            resumeMs = o1 + p1 + o2 + p2;
+          } else if (mixerDoorPercent >= 20) {
+            resumeMs = o1 + p1;
+          }
+
+          setMixerDoorClosingActive(false);
+          setConcreteDischargeActive(true);
+          semiDoorModeRef.current = 'OPEN_ONLY';
+          semiDoorDischargeTimerRef.current = resumeMs;
+          semiDoorDischargeActiveRef.current = true;
+          createManualRelayLog('Pintu Mixer Buka Bertahap (Timer ON)', true);
+        } else {
+          semiDoorDischargeActiveRef.current = false;
+          setMixerDoor1OpenActive(false);
+          setMixerDoor2OpenActive(false);
+          setMixerDoor3OpenActive(false);
+          if (mixerDoorPercent >= 100) {
+            semiDoorDischargeTimerRef.current = 0;
+            setMixerDoorStateText('OPENED');
+          } else if (mixerDoorPercent > 0) {
+            setMixerDoorStateText(`JEDA (${Math.round(mixerDoorPercent)}%)`);
+          } else {
+            semiDoorDischargeTimerRef.current = 0;
+            setMixerDoorStateText('CLOSED');
+          }
+          createManualRelayLog('Pintu Mixer Buka Bertahap (JEDA/STOP)', false);
+        }
+        break;
+      }
+      case 'mixerDoorClose': {
+        if (manualDoorPulseTimerRef.current !== null) {
+          window.clearTimeout(manualDoorPulseTimerRef.current);
+          manualDoorPulseTimerRef.current = null;
+        }
+        semiDoorDischargeActiveRef.current = false;
+        semiDoorDischargeTimerRef.current = 0;
+        setMixerDoor1OpenActive(false);
+        setMixerDoor2OpenActive(false);
+        setMixerDoor3OpenActive(false);
+        setMixerDoorPercent(0);
+        setMixerDoorStateText("CLOSED");
+        setConcreteDischargeActive(false);
+        setMixerDoorClosingActive(true);
+        setTimeout(() => {
+          setMixerDoorClosingActive(false);
+        }, 1500);
+        createManualRelayLog('Pintu Mixer Tutup', true);
+        break;
+      }
+      case 'powerToggle': {
+        if (isRunning) {
+          stopBatch();
+        } else {
+          setIsBatchConfigOpen(true);
+        }
         break;
       }
     }
@@ -6091,10 +6169,8 @@ export default function App() {
     setGateBatuHopperOpenSync(false);
     setGateSemenHopperOpenSync(false);
     setGateWaterHopperOpenSync(false);
-    setConveyorBottomActiveSync(false);
+    forceStopBottomConveyor();
     setConveyorUpperActiveSync(false);
-    setConveyorBottomPhaseSync('STANDBY');
-    conveyorBottomTimerRef.current = 0;
     setWaitingHopperGateOpenSync(false);
     setWaitingHopperStateSync('WAITING_HOPPER_IDLE');
     setWaitingHopperWeightSync(0);
@@ -6102,6 +6178,10 @@ export default function App() {
     aggregateInMixerRef.current = 0;
     semenInMixerRef.current = 0;
     waterInMixerRef.current = 0;
+    if (manualDoorPulseTimerRef.current !== null) {
+      window.clearTimeout(manualDoorPulseTimerRef.current);
+      manualDoorPulseTimerRef.current = null;
+    }
     semiDoorDischargeActiveRef.current = false;
     semiDoorDischargeTimerRef.current = 0;
     setMixerShaftActive(false);
@@ -6313,7 +6393,7 @@ export default function App() {
       setBatchProgress(100);
       setMixerShaftActive(false);
       setConveyorUpperActiveSync(false);
-      setConveyorBottomActiveSync(false);
+      forceStopBottomConveyor();
 
       playKlakson(2000);
 
@@ -6401,155 +6481,209 @@ export default function App() {
   };
 
   const handleManualProductionTick = () => {
-    // 1. SEMI AUTO MODE HANDLING
-    if (batchingModeRef.current === 'SEMI_AUTO') {
-      if (semiDoorDischargeActiveRef.current) {
-        semiDoorDischargeTimerRef.current += 100;
-        const dTimeTotal = semiDoorDischargeTimerRef.current;
+    // 1. PHASED MIXER DOOR DISCHARGE SEQUENCE (SEMI_AUTO & MANUAL)
+    if (semiDoorDischargeActiveRef.current) {
+      semiDoorDischargeTimerRef.current += 100;
+      const dTimeTotal = semiDoorDischargeTimerRef.current;
 
-        // Load timing values from Relay 14 settings
-        const relayConfig = loadRelayConfig();
-        const targetVol = volumePerBatchRef.current || volumePerBatch || 3.5;
-        let selectedRelayId = 14;
-        if (targetVol > 1.5 && targetVol <= 2.5) {
-          selectedRelayId = 28;
-        } else if (targetVol > 2.5) {
-          selectedRelayId = 29;
-        }
-        const row14 = relayConfig.find(r => r.relay === selectedRelayId) || relayConfig.find(r => r.relay === 14);
+      // Load timing values from Relay 14 settings
+      const relayConfig = loadRelayConfig();
+      const targetVol = volumePerBatchRef.current || volumePerBatch || 3.5;
+      let selectedRelayId = 14;
+      if (targetVol > 1.5 && targetVol <= 2.5) {
+        selectedRelayId = 28;
+      } else if (targetVol > 2.5) {
+        selectedRelayId = 29;
+      }
+      const row14 = relayConfig.find(r => r.relay === selectedRelayId) || relayConfig.find(r => r.relay === 14);
 
-        const open1Raw = row14 ? parseFloat(row14.timer1) : 2000;
-        const pause1Raw = row14 ? parseFloat(row14.timer2) : 6000;
-        const open2Raw = row14 ? parseFloat(row14.timer3) : 3000;
-        const pause2Raw = row14 ? parseFloat(row14.timer4) : 5000;
-        const open3Raw = row14 ? parseFloat(row14.timer5) : 3000;
-        const pause3Raw = row14 ? parseFloat(row14.timer6) : 11000;
+      const open1Raw = parseRelayTimerMs(row14?.timer1, 2000);
+      const pause1Raw = parseRelayTimerMs(row14?.timer2, 5000, true);
+      const open2Raw = parseRelayTimerMs(row14?.timer3, 2000);
+      const pause2Raw = parseRelayTimerMs(row14?.timer4, 5000, true);
+      const open3Raw = parseRelayTimerMs(row14?.timer5, 2000);
+      const pause3Raw = parseRelayTimerMs(row14?.timer6, 5000, true);
 
-        const finalOpen1 = open1Raw;
-        const finalPause1 = pause1Raw;
-        const finalOpen2 = open2Raw;
-        const finalPause2 = pause2Raw;
-        const finalOpen3 = open3Raw;
-        const finalPause3 = pause3Raw;
+      const finalOpen1 = open1Raw;
+      const finalPause1 = pause1Raw;
+      const finalOpen2 = open2Raw;
+      const finalPause2 = pause2Raw;
+      const finalOpen3 = open3Raw;
+      const finalPause3 = pause3Raw;
 
-        const limit1 = finalOpen1;
-        const limit2 = limit1 + finalPause1;
-        const limit3 = limit2 + finalOpen2;
-        const limit4 = limit3 + finalPause2;
-        const limit5 = limit4 + finalOpen3;
-        const limit6 = limit5 + finalPause3;
-        const limit7 = limit6 + 5000; // Close door (5 seconds)
+      const limit1 = finalOpen1;
+      const limit2 = limit1 + finalPause1;
+      const limit3 = limit2 + finalOpen2;
+      const limit4 = limit3 + finalPause2;
+      const limit5 = limit4 + finalOpen3;
+      const limit6 = limit5 + finalPause3;
+      const limit7 = limit6 + 5000; // Close door (5 seconds)
 
-        const totalDischargeSec = limit7 / 1000;
-        const dSecElapsed = Math.min(totalDischargeSec, dTimeTotal / 1000);
-        setDischargeTimeSec(dSecElapsed);
+      const totalDischargeSec = limit7 / 1000;
+      const dSecElapsed = Math.min(totalDischargeSec, dTimeTotal / 1000);
+      setDischargeTimeSec(dSecElapsed);
 
-        // Compute overall batch progress
+      if (batchingModeRef.current === 'SEMI_AUTO') {
         const curD = currentBatchRef.current + 1;
         const totD = targetBatchRef.current || 1;
         const baseProgressD = ((curD - 1) / totD) * 100;
         const stepPercentD = (dSecElapsed / totalDischargeSec) * (100 / totD);
         setBatchProgress(Math.min(100, Math.round(baseProgressD + stepPercentD)));
+      }
 
-        // Phase 1 (Buka 1, Target 20%)
-        if (dTimeTotal <= limit1) {
-          setMixerStatusText('DOOR SOLENOID ACTIVE (RELAY #14)');
-          setMixerDoorStateText('PHASE 1: BUKA (7cm)');
-          const pct = Math.min(20, (dTimeTotal / finalOpen1) * 20);
-          setMixerDoorPercent(pct);
-          setConcreteDischargeActive(true);
-          setMixerDoor1OpenActive(true);
-          setMixerDoor2OpenActive(false);
-          setMixerDoor3OpenActive(false);
-          setMixerDoorClosingActive(false);
-        }
-        // Phase 2 (Diam 1, Stay 20%)
-        else if (dTimeTotal <= limit2) {
-          setMixerStatusText('DOOR STATIONARY (7cm)');
-          setMixerDoorStateText('PHASE 2: DIAM (7cm)');
-          setMixerDoorPercent(20);
-          setMixerDoor1OpenActive(false);
-          setMixerDoor2OpenActive(false);
-          setMixerDoor3OpenActive(false);
-          setMixerDoorClosingActive(false);
-        }
-        // Phase 3 (Buka 2, Target 65%)
-        else if (dTimeTotal <= limit3) {
-          setMixerStatusText('DOOR SOLENOID ACTIVE (RELAY #14)');
-          setMixerDoorStateText('PHASE 3: BUKA (24cm)');
-          const elapsedInStep = dTimeTotal - limit2;
-          const pct = Math.min(65, 20 + (elapsedInStep / finalOpen2) * 45);
-          setMixerDoorPercent(pct);
-          setMixerDoor1OpenActive(false);
-          setMixerDoor2OpenActive(true);
-          setMixerDoor3OpenActive(false);
-          setMixerDoorClosingActive(false);
-        }
-        // Phase 4 (Diam 2, Stay 65%)
-        else if (dTimeTotal <= limit4) {
-          setMixerStatusText('DOOR STATIONARY (24cm)');
-          setMixerDoorStateText('PHASE 4: DIAM (24cm)');
-          setMixerDoorPercent(65);
-          setMixerDoor1OpenActive(false);
-          setMixerDoor2OpenActive(false);
-          setMixerDoor3OpenActive(false);
-          setMixerDoorClosingActive(false);
-        }
-        // Phase 5 (Buka 3, Target 100%)
-        else if (dTimeTotal <= limit5) {
-          setMixerStatusText('DOOR SOLENOID ACTIVE (RELAY #14)');
-          setMixerDoorStateText('PHASE 5: BUKA LENGKAP (30cm)');
-          const elapsedInStep = dTimeTotal - limit4;
-          const pct = Math.min(100, 65 + (elapsedInStep / finalOpen3) * 35);
-          setMixerDoorPercent(pct);
-          setMixerDoor1OpenActive(false);
-          setMixerDoor2OpenActive(false);
-          setMixerDoor3OpenActive(true);
-          setMixerDoorClosingActive(false);
-        }
-        // Phase 6 (Diam 3, Stay 100%)
-        else if (dTimeTotal <= limit6) {
-          setMixerStatusText('MIXER EMPTY CHUTE FULL FLOOD');
-          setMixerDoorStateText('PHASE 6: PENGOSONGAN');
-          setMixerDoorPercent(100);
-          setMixerDoor1OpenActive(false);
-          setMixerDoor2OpenActive(false);
-          setMixerDoor3OpenActive(false);
-          setMixerDoorClosingActive(false);
-        }
-        // Phase 7 (Tutup Pintu 5 detik, Target 0%)
-        else if (dTimeTotal <= limit7) {
-          setMixerStatusText('CLOSE SOLENOID ACTIVE (RELAY #15)');
-          setMixerDoorStateText('PHASE 7: MENUTUP PINTU');
-          const elapsedInStep = dTimeTotal - limit6;
-          const pct = Math.max(0, 100 - (elapsedInStep / 5000) * 100);
-          setMixerDoorPercent(pct);
-          setMixerDoor1OpenActive(false);
-          setMixerDoor2OpenActive(false);
-          setMixerDoor3OpenActive(false);
-          setMixerDoorClosingActive(true);
-        }
-        // Concluded!
-        else {
-          semiDoorDischargeActiveRef.current = false;
-          semiDoorDischargeTimerRef.current = 0;
-          setMixerDoorPercent(0);
-          setMixerDoorStateText("CLOSED");
-          setMixerDoorClosingActive(false);
-          setConcreteDischargeActive(false);
-          setDischargeTimeSec(0);
+      // Phase 1 (Buka 1, Target 20%)
+      if (dTimeTotal <= limit1) {
+        setMixerStatusText('DOOR SOLENOID ACTIVE (RELAY #14)');
+        setMixerDoorStateText('PHASE 1: BUKA (7cm)');
+        const pct = Math.min(20, (dTimeTotal / finalOpen1) * 20);
+        setMixerDoorPercent(pct);
+        setConcreteDischargeActive(true);
+        setMixerDoor1OpenActive(true);
+        setMixerDoor2OpenActive(false);
+        setMixerDoor3OpenActive(false);
+        setMixerDoorClosingActive(false);
+      }
+      // Phase 2 (Diam 1, Stay 20%)
+      else if (dTimeTotal <= limit2) {
+        setMixerStatusText('DOOR STATIONARY (7cm)');
+        setMixerDoorStateText('PHASE 2: DIAM (7cm)');
+        setMixerDoorPercent(20);
+        setMixerDoor1OpenActive(false);
+        setMixerDoor2OpenActive(false);
+        setMixerDoor3OpenActive(false);
+        setMixerDoorClosingActive(false);
+      }
+      // Phase 3 (Buka 2, Target 65%)
+      else if (dTimeTotal <= limit3) {
+        setMixerStatusText('DOOR SOLENOID ACTIVE (RELAY #14)');
+        setMixerDoorStateText('PHASE 3: BUKA (24cm)');
+        const elapsedInStep = dTimeTotal - limit2;
+        const pct = Math.min(65, 20 + (elapsedInStep / finalOpen2) * 45);
+        setMixerDoorPercent(pct);
+        setMixerDoor1OpenActive(false);
+        setMixerDoor2OpenActive(true);
+        setMixerDoor3OpenActive(false);
+        setMixerDoorClosingActive(false);
+      }
+      // Phase 4 (Diam 2, Stay 65%)
+      else if (dTimeTotal <= limit4) {
+        setMixerStatusText('DOOR STATIONARY (24cm)');
+        setMixerDoorStateText('PHASE 4: DIAM (24cm)');
+        setMixerDoorPercent(65);
+        setMixerDoor1OpenActive(false);
+        setMixerDoor2OpenActive(false);
+        setMixerDoor3OpenActive(false);
+        setMixerDoorClosingActive(false);
+      }
+      // Phase 5 (Buka 3, Target 100%)
+      else if (dTimeTotal <= limit5) {
+        setMixerStatusText('DOOR SOLENOID ACTIVE (RELAY #14)');
+        setMixerDoorStateText('PHASE 5: BUKA LENGKAP (30cm)');
+        const elapsedInStep = dTimeTotal - limit4;
+        const pct = Math.min(100, 65 + (elapsedInStep / finalOpen3) * 35);
+        setMixerDoorPercent(pct);
+        setMixerDoor1OpenActive(false);
+        setMixerDoor2OpenActive(false);
+        setMixerDoor3OpenActive(true);
+        setMixerDoorClosingActive(false);
+      }
+      // Mode OPEN_ONLY (Tombol PINTU MIXER BUKA): selesai di 100%, semua solenoid buka OFF sampai operator menekan TUTUP
+      else if (semiDoorModeRef.current === 'OPEN_ONLY') {
+        semiDoorDischargeActiveRef.current = false;
+        semiDoorDischargeTimerRef.current = 0;
+        setMixerDoorPercent(100);
+        setMixerDoorStateText('OPENED');
+        setMixerStatusText('MIXER DOOR OPENED (100%)');
+        setMixerDoor1OpenActive(false);
+        setMixerDoor2OpenActive(false);
+        setMixerDoor3OpenActive(false);
+        setMixerDoorClosingActive(false);
+        setConcreteDischargeActive(true);
+      }
+      // Phase 6 (Diam 3, Stay 100%)
+      else if (dTimeTotal <= limit6) {
+        setMixerStatusText('MIXER EMPTY CHUTE FULL FLOOD');
+        setMixerDoorStateText('PHASE 6: PENGOSONGAN');
+        setMixerDoorPercent(100);
+        setMixerDoor1OpenActive(false);
+        setMixerDoor2OpenActive(false);
+        setMixerDoor3OpenActive(false);
+        setMixerDoorClosingActive(false);
+      }
+      // Phase 7 (Tutup Pintu 5 detik, Target 0%)
+      else if (dTimeTotal <= limit7) {
+        setMixerStatusText('CLOSE SOLENOID ACTIVE (RELAY #15)');
+        setMixerDoorStateText('PHASE 7: MENUTUP PINTU');
+        const elapsedInStep = dTimeTotal - limit6;
+        const pct = Math.max(0, 100 - (elapsedInStep / 5000) * 100);
+        setMixerDoorPercent(pct);
+        setMixerDoor1OpenActive(false);
+        setMixerDoor2OpenActive(false);
+        setMixerDoor3OpenActive(false);
+        setMixerDoorClosingActive(true);
+      }
+      // Concluded!
+      else {
+        semiDoorDischargeActiveRef.current = false;
+        semiDoorDischargeTimerRef.current = 0;
+        setMixerDoorPercent(0);
+        setMixerDoorStateText("CLOSED");
+        setMixerDoor1OpenActive(false);
+        setMixerDoor2OpenActive(false);
+        setMixerDoor3OpenActive(false);
+        setMixerDoorClosingActive(false);
+        setConcreteDischargeActive(false);
+        setDischargeTimeSec(0);
 
+        if (batchingModeRef.current === 'SEMI_AUTO') {
           handleSemiAutoCycleComplete();
         }
       }
+    }
+
+    // 1B. KONVEYOR BAWAH POSTRUN 10 DETIK SETELAH TIMBANGAN AGGREGATE "0" (MANUAL & SEMI_AUTO)
+    if (!isAutoRef.current && conveyorBottomActiveRef.current) {
+      const pasirVal = scalesRef.current.pasir.actual;
+      const batuVal = scalesRef.current.batu.actual;
+      if (pasirVal > 0.5 || batuVal > 0.5) {
+        manualConveyorHadMaterialRef.current = true;
+        manualConveyorZeroTimerRef.current = 0;
+      } else if (manualConveyorHadMaterialRef.current) {
+        if (pasirVal > 0 || batuVal > 0) {
+          setScalesSync(prev => ({
+            ...prev,
+            pasir: { ...prev.pasir, actual: 0 },
+            batu: { ...prev.batu, actual: 0 }
+          }));
+        }
+        if (gatePasirHopperOpenRef.current) setGatePasirHopperOpenSync(false);
+        if (gateBatuHopperOpenRef.current) setGateBatuHopperOpenSync(false);
+        manualConveyorZeroTimerRef.current += 100;
+        if (manualConveyorZeroTimerRef.current >= 10000) {
+          forceStopBottomConveyor();
+          setRelayLogs(prev => [
+            {
+              id: 'MANUAL-CONV-OFF-' + Math.random().toString(36).substring(7).toUpperCase(),
+              timestamp: new Date(),
+              message: `[KONVEYOR BAWAH] 10 detik setelah indikator timbangan "0" -> Belt Konveyor Bawah OFF.`,
+              type: 'done'
+            },
+            ...prev.slice(0, 48)
+          ]);
+        }
+      }
+    }
+
+    if (batchingModeRef.current === 'SEMI_AUTO') {
       return;
     }
 
     // 2. MANUAL MODE HANDLING
     const currentDoorState = mixerDoorStateTextRef.current;
+    const isDoorConsideredOpen = currentDoorState !== "CLOSED" && !currentDoorState.startsWith('PHASE 7');
     const minOpenSec = 1.0; 
 
-    if (currentDoorState === "OPENED") {
+    if (isDoorConsideredOpen) {
       if (manualGateSequenceStateRef.current === 'IDLE') {
         manualGateSequenceStateRef.current = 'OPENING';
         manualGateOpenTimeMsRef.current = 0;
@@ -6567,8 +6701,10 @@ export default function App() {
       } else if (manualGateSequenceStateRef.current === 'OPENING') {
         manualGateOpenTimeMsRef.current += 100;
         
-        // Visual indicator: simulate concrete levels reducing in manual discharge for realistic animation
-        setMixerDoorPercent(100);
+        // Pertahankan bukaan bertahap jika sedang mode staged; hanya set 100% bila dibuka non-bertahap
+        if (!semiDoorDischargeActiveRef.current && mixerDoorPercent <= 0 && currentDoorState === "OPENED") {
+          setMixerDoorPercent(100);
+        }
         setConcreteDischargeActive(true);
 
         const elapsedSec = manualGateOpenTimeMsRef.current / 1000;
@@ -6723,7 +6859,12 @@ export default function App() {
       if (isRunning && isAuto) return;
 
       setScalesSync(prev => {
-        const next = { ...prev };
+        const next = {
+          pasir: { ...prev.pasir },
+          batu: { ...prev.batu },
+          semen: { ...prev.semen },
+          air: { ...prev.air }
+        };
         let changed = false;
 
         // Determine if specific dosing is automatically controlled right now in SEMI_AUTO
@@ -6765,8 +6906,8 @@ export default function App() {
           }
         }
 
-        // 3. Cement (Semen)
-        const isSemenDosing = !isSemenAuto && (screwSemenActive || joggingSemenRef.current);
+        // 3. Cement (Semen) - Interlock: tidak boleh dosing saat Discharge Semen ON
+        const isSemenDosing = !isSemenAuto && !gateSemenHopperOpenRef.current && (screwSemenActive || joggingSemenRef.current);
         if (isSemenDosing) {
           const inc = (6 + Math.random() * 3) * 0.1; // 0.6 - 0.9 kg per tick
           const limit = next.semen.target > 0 ? next.semen.target : (scaleCapacities.semen || 800);
@@ -6937,9 +7078,9 @@ export default function App() {
       const tickHandler = () => {
         if (isPausedRef.current) return;
 
-        // Fail-safe: check if communication connection is disconnected or lost during batch
-        if (webSerialService.getStatus() === "DISCONNECTED") {
-          setAlarmMessage("ALARM KESELAMATAN: Komunikasi HMI ke panel kontrol batching plant terputus!");
+        // Fail-safe: alarm putus koneksi serial saat mode PRODUKSI aktif produksi berjalan
+        if (operationModeRef.current === 'PRODUKSI' && isRunningRef.current && webSerialService.getStatus() === "DISCONNECTED") {
+          setAlarmMessage("ALARM KESELAMATAN: Komunikasi USB Arduino Mega 2560 terputus saat produksi berjalan!");
         }
 
         if (!isAutoRef.current) {
@@ -7767,8 +7908,14 @@ export default function App() {
             const jogState_semen = weighingJogStatesRef.current.semen;
 
             if (semenTarget > 0) {
+              // Safety interlock: jika Discharge Timbangan Semen ON, Silo Semen wajib tetap OFF
+              if (gateSemenHopperOpenRef.current) {
+                allComplete = false;
+                updated.semen.isActive = false;
+                setScrewSemenActive(false);
+              }
               // Safety interlock: jika target material sudah >= setpoint, actuator tetap OFF
-              if (updated.semen.actual >= semenTarget) {
+              else if (updated.semen.actual >= semenTarget) {
                 updated.semen.isActive = false;
                 updated.semen.isComplete = true;
                 setScrewSemenActive(false);
@@ -7861,6 +8008,8 @@ export default function App() {
                           jogState_semen.phase = 'jog_on';
                           jogState_semen.timer = 0;
                           jogState_semen.pulseCount += 1;
+                          setScrewSemenActive(true);
+                          setTimeout(() => sendRealtimeStateSyncRef.current(), 0);
 
                           setRelayLogs(l => [{
                             id: Math.random().toString(36).substring(7).toUpperCase(),
@@ -7872,16 +8021,18 @@ export default function App() {
                       }
                     }
                     else if (jogState_semen.phase === 'jog_on') {
-                      setScrewSemenActive(true);
-
                       const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (2.5 + Math.random() * 1.5) * 0.1; 
                       updated.semen.actual = Math.min(semenTarget, updated.semen.actual + inc);
 
                       jogState_semen.timer += 100;
-                      if (jogState_semen.timer >= semenConfig.onTime * 1000) {
+                      const onDurationMs = Math.max(200, (Number(semenConfig.onTime) || 0.3) * 1000);
+                      if (jogState_semen.timer >= onDurationMs || updated.semen.actual >= semenTarget) {
                         setScrewSemenActive(false);
                         jogState_semen.phase = 'jog_off';
                         jogState_semen.timer = 0;
+                        setTimeout(() => sendRealtimeStateSyncRef.current(), 0);
+                      } else {
+                        setScrewSemenActive(true);
                       }
                     }
                     else if (jogState_semen.phase === 'jog_off') {
@@ -7894,6 +8045,7 @@ export default function App() {
                           jogState_semen.phase = 'done';
                           updated.semen.isComplete = true;
                           updated.semen.isActive = false;
+                          setTimeout(() => sendRealtimeStateSyncRef.current(), 0);
 
                           setRelayLogs(l => [{
                             id: Math.random().toString(36).substring(7).toUpperCase(),
@@ -7905,6 +8057,8 @@ export default function App() {
                           jogState_semen.phase = 'jog_on';
                           jogState_semen.timer = 0;
                           jogState_semen.pulseCount += 1;
+                          setScrewSemenActive(true);
+                          setTimeout(() => sendRealtimeStateSyncRef.current(), 0);
 
                           setRelayLogs(l => [{
                             id: Math.random().toString(36).substring(7).toUpperCase(),
@@ -8541,26 +8695,33 @@ export default function App() {
                 });
               }
 
-              // Once scale hoppers are completely drained
-              if (scalesRef.current.pasir.actual <= 2.0 && scalesRef.current.batu.actual <= 2.0) {
+              // Once scale hoppers are completely drained (0)
+              if (scalesRef.current.pasir.actual <= 0.5 && scalesRef.current.batu.actual <= 0.5) {
+                if (scalesRef.current.pasir.actual > 0 || scalesRef.current.batu.actual > 0) {
+                  setScalesSync(prev => ({
+                    ...prev,
+                    pasir: { ...prev.pasir, actual: 0 },
+                    batu: { ...prev.batu, actual: 0 }
+                  }));
+                }
                 // Close scale doors
                 setGatePasirHopperOpenSync(false);
                 setGateBatuHopperOpenSync(false);
 
-                // Transition to POSTRUN phase
+                // Transition to POSTRUN phase (10 detik setelah timbangan 0)
                 setConveyorBottomPhaseSync('POSTRUN');
                 conveyorBottomTimerRef.current = 0;
                 setRelayLogs(l => [
                   {
                     id: 'SCALE-EMPTY-' + Math.random().toString(36).substring(7).toUpperCase(),
                     timestamp: new Date(),
-                    message: "AGGREGATE SCALE EMPTY",
+                    message: "AGGREGATE SCALE EMPTY (0 KG)",
                     type: 'done'
                   },
                   {
                     id: 'POST-' + Math.random().toString(36).substring(7).toUpperCase(),
                     timestamp: new Date(),
-                    message: `BOTTOM CONVEYOR POSTRUN ${batchingPlantMode === 'SYSTEM_1' ? '3' : (batchingPlantMode === 'SYSTEM_2' ? '2' : '5')}s`,
+                    message: "BOTTOM CONVEYOR POSTRUN 10s",
                     type: 'info'
                   },
                   ...l
@@ -8574,12 +8735,10 @@ export default function App() {
               setGateBatuHopperOpenSync(false);
 
               conveyorBottomTimerRef.current += 100;
-              const maxPostrunLimit = batchingPlantMode === 'SYSTEM_1' ? 3000 : (batchingPlantMode === 'SYSTEM_2' ? 2000 : 5000);
-              if (conveyorBottomTimerRef.current >= maxPostrunLimit) { // 3.0s, 2.0s or 5.0s postrun
-                // Turn off bottom conveyor
-                setConveyorBottomActiveSync(false);
-                setConveyorBottomPhaseSync('STANDBY');
-                conveyorBottomTimerRef.current = 0;
+              const maxPostrunLimit = 10000; // 10 detik setelah indikator timbangan "0"
+              if (conveyorBottomTimerRef.current >= maxPostrunLimit) {
+                // Turn off bottom conveyor cleanly (gates closed + STANDBY first)
+                forceStopBottomConveyor();
 
                 const sandTarget = scalesRef.current.pasir.target;
                 const stoneTarget = scalesRef.current.batu.target;
@@ -8689,6 +8848,36 @@ export default function App() {
         // --- 2. MIXER STATE MACHINE SEQUENCER (TICKING CONCURRENTLY) ---
         const currentState = mixerStateRef.current;
 
+        // Tick direct-discharge bottom conveyor PRESTART/POSTRUN (10 detik setelah timbangan "0")
+        if (!(waitingHopperEnabled && currentBatchRef.current > 0) && (currentState === 'discharging_hoppers' || currentState === 'mixing' || currentState === 'discharging_concrete')) {
+          if (conveyorBottomPhaseRef.current === 'PRESTART') {
+            conveyorBottomTimerRef.current += 100;
+            if (conveyorBottomTimerRef.current >= 2000) { // 2.0s prestart delay
+              setConveyorBottomPhaseSync('TRANSFER');
+              conveyorBottomTimerRef.current = 0;
+              setRelayLogs(l => [{
+                id: 'DIS-' + Math.random().toString(36).substring(7).toUpperCase(),
+                timestamp: new Date(),
+                message: "AGGREGATE DISCHARGE START",
+                type: 'info'
+              }, ...l]);
+            }
+          } else if (conveyorBottomPhaseRef.current === 'POSTRUN') {
+            conveyorBottomTimerRef.current += 100;
+            setConveyorBottomActiveSync(true); // force it to stay on during 10s POSTRUN
+            const maxPostrunLimit = 10000; // 10 detik setelah indikator timbangan "0"
+            if (conveyorBottomTimerRef.current >= maxPostrunLimit) {
+              forceStopBottomConveyor();
+              setRelayLogs(l => [{
+                id: 'CONV-OFF-' + Math.random().toString(36).substring(7).toUpperCase(),
+                timestamp: new Date(),
+                message: "BOTTOM CONVEYOR OFF (10s SETELAH 0 KG)",
+                type: 'done'
+              }, ...l]);
+            }
+          }
+        }
+
         // Waiting for materials to be ready in the scale hoppers
         if (currentState === 'waiting') {
           // Sync HMI display state word
@@ -8740,36 +8929,6 @@ export default function App() {
         else if (currentState === 'discharging_hoppers') {
           dischargeTimerMsRef.current += 100;
           const elapsedSec = dischargeTimerMsRef.current / 1000;
-
-          // Tick bottom conveyor state machine timers in direct discharge mode
-          if (conveyorBottomPhaseRef.current === 'PRESTART') {
-            conveyorBottomTimerRef.current += 100;
-            if (conveyorBottomTimerRef.current >= 2000) { // 2.0s prestart delay
-              setConveyorBottomPhaseSync('TRANSFER');
-              conveyorBottomTimerRef.current = 0;
-              setRelayLogs(l => [{
-                id: 'DIS-' + Math.random().toString(36).substring(7).toUpperCase(),
-                timestamp: new Date(),
-                message: "AGGREGATE DISCHARGE START",
-                type: 'info'
-              }, ...l]);
-            }
-          } else if (conveyorBottomPhaseRef.current === 'POSTRUN') {
-            conveyorBottomTimerRef.current += 100;
-            setConveyorBottomActiveSync(true); // force it to stay on during POSTRUN
-            const maxPostrunLimit = batchingPlantMode === 'SYSTEM_1' ? 3000 : (batchingPlantMode === 'SYSTEM_2' ? 2000 : 5000);
-            if (conveyorBottomTimerRef.current >= maxPostrunLimit) { // 3.0s, 2.0s or 5.0s postrun
-              setConveyorBottomActiveSync(false);
-              setConveyorBottomPhaseSync('STANDBY');
-              conveyorBottomTimerRef.current = 0;
-              setRelayLogs(l => [{
-                id: 'CONV-OFF-' + Math.random().toString(36).substring(7).toUpperCase(),
-                timestamp: new Date(),
-                message: "BOTTOM CONVEYOR OFF",
-                type: 'done'
-              }, ...l]);
-            }
-          }
 
           setScalesSync(prev => {
             const nextScales = { ...prev };
@@ -9001,23 +9160,27 @@ export default function App() {
             }
 
             if (conveyorBottomPhaseRef.current === 'TRANSFER') {
-              const isPasirDone = nextScales.pasir.target === 0 || pState.phase === 'done' || nextScales.pasir.actual <= 0.5;
-              const isBatuDone = nextScales.batu.target === 0 || bState.phase === 'done' || nextScales.batu.actual <= 0.5;
+              const isPasirDone = nextScales.pasir.target === 0 || (pState.phase === 'done' && nextScales.pasir.actual <= 0.5) || nextScales.pasir.actual <= 0.5;
+              const isBatuDone = nextScales.batu.target === 0 || (bState.phase === 'done' && nextScales.batu.actual <= 0.5) || nextScales.batu.actual <= 0.5;
               
               if (isPasirDone && isBatuDone) {
+                nextScales.pasir.actual = 0;
+                nextScales.batu.actual = 0;
+                setGatePasirHopperOpenSync(false);
+                setGateBatuHopperOpenSync(false);
                 setConveyorBottomPhaseSync('POSTRUN');
                 conveyorBottomTimerRef.current = 0;
                 setRelayLogs(l => [
                   {
                     id: 'SCALE-EMPTY-' + Math.random().toString(36).substring(7).toUpperCase(),
                     timestamp: new Date(),
-                    message: "AGGREGATE SCALE EMPTY",
+                    message: "AGGREGATE SCALE EMPTY (0 KG)",
                     type: 'done'
                   },
                   {
                     id: 'POST-' + Math.random().toString(36).substring(7).toUpperCase(),
                     timestamp: new Date(),
-                    message: `BOTTOM CONVEYOR POSTRUN ${batchingPlantMode === 'SYSTEM_1' ? '3' : (batchingPlantMode === 'SYSTEM_2' ? '2' : '5')}s`,
+                    message: "BOTTOM CONVEYOR POSTRUN 10s",
                     type: 'info'
                   },
                   ...l
@@ -9177,6 +9340,15 @@ export default function App() {
           setBatchProgress(Math.min(99, Math.round(baseProgress + stepPercent)));
 
           if (mixSec >= activeMixingTime) {
+            // Biarkan POSTRUN 10 detik setelah timbangan 0 selesai dulu; hentikan jika bukan dalam POSTRUN atau sedang menunggu hopper batch berikutnya
+            const hasMoreBatchesForWaitingHopper = waitingHopperEnabled && (currentBatchRef.current + 1 < targetBatchRef.current);
+            if (
+              conveyorBottomPhaseRef.current !== 'POSTRUN' &&
+              !(hasMoreBatchesForWaitingHopper && waitingHopperStateRef.current === 'WAITING_HOPPER_FILLING')
+            ) {
+              forceStopBottomConveyor();
+            }
+
             // Check Tanpa Operator (Operatorless Mode) restrictions
             if (tanpaOperator) {
               const needsTruck = truckPresenceRequired && !isTruckPresent;
@@ -9246,13 +9418,13 @@ export default function App() {
           }
           const row14 = relayConfig.find(r => r.relay === selectedRelayId) || relayConfig.find(r => r.relay === 14);
 
-          // Get raw settings with original hardcoded defaults as fallback:
-          const open1Raw = row14 ? parseFloat(row14.timer1) : 2000;
-          const pause1Raw = row14 ? parseFloat(row14.timer2) : 6000;
-          const open2Raw = row14 ? parseFloat(row14.timer3) : 3000;
-          const pause2Raw = row14 ? parseFloat(row14.timer4) : 5000;
-          const open3Raw = row14 ? parseFloat(row14.timer5) : 3000;
-          const pause3Raw = row14 ? parseFloat(row14.timer6) : 11000;
+          // Get raw settings with safe numeric fallback:
+          const open1Raw = parseRelayTimerMs(row14?.timer1, 2000);
+          const pause1Raw = parseRelayTimerMs(row14?.timer2, 6000, true);
+          const open2Raw = parseRelayTimerMs(row14?.timer3, 3000);
+          const pause2Raw = parseRelayTimerMs(row14?.timer4, 5000, true);
+          const open3Raw = parseRelayTimerMs(row14?.timer5, 3000);
+          const pause3Raw = parseRelayTimerMs(row14?.timer6, 11000, true);
 
           const finalOpen1 = open1Raw;
           const finalPause1 = pause1Raw;
@@ -9391,6 +9563,7 @@ export default function App() {
             // 5. STOP PRODUKSI SAAT TARGET TERCAPAI: Jika currentBatch >= targetBatch
             if (nextB >= targetBatchRef.current) {
               // Entire production is complete!
+              setMixerStateSync('complete');
               setProductionState('COMPLETE');
               setMixerStatusText('PRODUCTION COMPLETED');
               setBatchProgress(100);
@@ -9408,8 +9581,9 @@ export default function App() {
                 simIntervalRef.current = null;
               }
 
-              // Turn off top conveyor
+              // Turn off top & bottom conveyors completely on completion
               setConveyorUpperActiveSync(false);
+              forceStopBottomConveyor();
 
               // Write final logs in exact required verification order
               setRelayLogs(l => [
@@ -10506,6 +10680,43 @@ export default function App() {
             <span className={`w-1.5 h-1.5 rounded-full ${operationMode === 'PRODUKSI' ? 'bg-emerald-400' : 'bg-amber-500'}`} />
             <span>MODE: {operationMode === 'PRODUKSI' ? 'PRODUKSI NYATA' : 'SIMULASI'}</span>
           </div>
+
+          {/* Koneksi Kabel USB Arduino Mega 2560 (Aktifkan Relay Nyata di Mode Simulasi & Produksi) */}
+          <button
+            type="button"
+            onClick={() => {
+              if (serialStatus === 'CONNECTED') {
+                webSerialService.disconnect();
+              } else {
+                let preferredPort = 'COM7';
+                let baud = 115200;
+                try {
+                  const savedCom = localStorage.getItem('batching_plant_com_settings');
+                  if (savedCom) {
+                    const parsed = JSON.parse(savedCom);
+                    if (parsed?.arduino?.port) preferredPort = parsed.arduino.port;
+                    if (parsed?.arduino?.baudRate) baud = parseInt(parsed.arduino.baudRate, 10) || 115200;
+                  }
+                } catch {}
+                webSerialService.connect(baud, preferredPort);
+              }
+            }}
+            title={serialStatus === 'CONNECTED'
+              ? 'Arduino Mega 2560 Terhubung via Kabel USB (Klik untuk memutus)'
+              : 'Hubungkan Kabel USB Arduino Mega 2560 agar 27 Relai bekerja nyata'}
+            className={`flex items-center gap-1.5 font-mono text-[9px] font-black px-2.5 h-7 rounded-full border uppercase cursor-pointer transition-all whitespace-nowrap ${
+              serialStatus === 'CONNECTED'
+                ? 'bg-emerald-950/85 hover:bg-emerald-900 text-emerald-300 border-emerald-500/50 shadow-[0_0_10px_rgba(16,185,129,0.25)]'
+                : serialStatus === 'CONNECTING' || serialStatus === 'RECONNECTING'
+                  ? 'bg-amber-950/85 text-amber-300 border-amber-500/50 animate-pulse'
+                  : 'bg-slate-900/90 hover:bg-amber-950/70 text-amber-300 border-amber-600/40'
+            }`}
+          >
+            <Usb size={11} className={serialStatus === 'CONNECTED' ? 'text-emerald-400' : 'text-amber-400'} />
+            <span>
+              MEGA 2560 USB: {serialStatus === 'CONNECTED' ? 'ON' : serialStatus === 'CONNECTING' ? 'SYNC...' : serialStatus === 'RECONNECTING' ? 'RETRY' : 'CONNECT'}
+            </span>
+          </button>
           
           {/* Operator Profile with Custom Logout Button */}
           <div className="flex items-center gap-1.5 shrink-0 select-none">
@@ -10536,6 +10747,23 @@ export default function App() {
           >
             <Package size={10} className="text-[#38bdf8]" />
             <span>Isi Silo</span>
+          </button>
+
+          {/* Buka Window 2 (Panel Mimic Dual-Monitor) */}
+          <button
+            onClick={() => {
+              const api = (window as any).electronAPI;
+              if (api?.openMimicWindow) {
+                api.openMimicWindow();
+              } else {
+                setIsMimicOverlayOpen(true);
+              }
+            }}
+            className="bg-cyan-950/80 hover:bg-cyan-900 border border-cyan-500/40 rounded-full px-2.5 h-7 flex items-center gap-1.5 text-[10px] text-cyan-200 cursor-pointer transition-colors uppercase font-bold whitespace-nowrap"
+            title="Buka Jendela 2 - Mimic Control Panel (Dual Monitor)"
+          >
+            <Sliders size={10} className="text-cyan-400" />
+            <span>Panel Mimic</span>
           </button>
           
           {/* Notification Badge */}
@@ -10600,6 +10828,10 @@ export default function App() {
       waitingHopperGateOpen,
       mixerDoorPercent,
       mixerDoorStateText,
+      mixerDoor1OpenActive,
+      mixerDoor2OpenActive,
+      mixerDoor3OpenActive,
+      mixerDoorClosingActive,
       compressorActive,
       vibratorActive,
       klaksonActive,
@@ -10608,17 +10840,38 @@ export default function App() {
       admixOutActive,
       isAuto,
       isRunning,
+      isPaused,
       activeRecipeId: selectedRecipe ? selectedRecipe.id : (recipesList[0]?.id || ""),
       activeRecipeName: selectedRecipe ? selectedRecipe.name : (recipesList[0]?.name || ""),
       activeVolume,
       activeMixingCount,
       productionState,
+      currentStep,
+      semiAutoDosing,
+      jogPhases: {
+        pasir1: weighingJogStatesRef.current.pasir1.phase,
+        pasir2: weighingJogStatesRef.current.pasir2.phase,
+        batu1: weighingJogStatesRef.current.batu1.phase,
+        batu2: weighingJogStatesRef.current.batu2.phase,
+        semen: weighingJogStatesRef.current.semen.phase,
+        air: weighingJogStatesRef.current.air.phase,
+      },
       batchingMode: batchingModeRef.current,
+      operationMode: operationModeRef.current,
+      scales: scalesRef.current,
       admixActual: admixActualRef.current
     };
 
     const msg = JSON.stringify({ type: 'STATE_UPDATE', states: currentState });
     
+    // Kirim via Electron IPC ke Main Process -> Window 2 (Mimic Panel)
+    try {
+      const api = (window as any).electronAPI;
+      if (api?.syncHmiState) {
+        api.syncHmiState(currentState);
+      }
+    } catch (e) {}
+
     // Broadcast locally to other tabs
     try {
       if (tabletChannelRef.current) {
@@ -10639,14 +10892,9 @@ export default function App() {
 
   // Keep incoming message handler updated on every render to ensure it has the latest React scope
   incomingMessageHandlerRef.current = (rawMsg: string) => {
-    // SECURITY GUARD: Only the primary HMI instance (Electron app or active foreground browser tab) should respond to sync requests or control commands.
-    // This prevents background tabs or secondary browser windows from sending stale states or fighting over control commands.
-    const isElectronApp = !!(window as any).electronAPI;
-    const isForegroundTab = !document.hidden;
-    const isPrimaryHmi = isElectronApp || isForegroundTab;
-
-    if (!isPrimaryHmi) {
-      return; // Silently ignore to prevent collision
+    // Only the main HMI view acts as state authority; tablet/mimic views never attach this listener.
+    if (currentView === 'tablet' || currentView === 'mimic') {
+      return;
     }
 
     try {
@@ -10672,15 +10920,15 @@ export default function App() {
         if (matched) {
           startBatch({
             recipe: matched,
-            volume: Number(volume) || 1,
-            mixingCycles: Number(mixingCycles) || 1,
-            slump: "10+/-2",
-            siloSemen: "Silo 1",
-            mixingTime: 30,
-            pelanggan: "Tablet Remote Control",
-            lokasi: "Proyek Lapangan",
-            noKendaraan: "BM-1111-FP",
-            sopir: "Supir Tablet"
+            volume: Number(volume) || activeVolume || 1,
+            mixingCycles: Number(mixingCycles) || activeMixingCount || 1,
+            slump: activeSlump || "10+/-2",
+            siloSemen: activeSiloSemen || "Silo 1",
+            mixingTime: activeMixingTime || 30,
+            pelanggan: activePelanggan || "Tablet / Mimic Control",
+            lokasi: activeLokasi || "Proyek Lapangan",
+            noKendaraan: activeNoKendaraan || "BM-1111-FP",
+            sopir: activeSopir || "Operator"
           });
         }
       } else if (data.type === 'STOP_BATCH') {
@@ -10689,6 +10937,7 @@ export default function App() {
         const { mode } = data;
         if (mode === 'MANUAL' || mode === 'SEMI_AUTO' || mode === 'AUTO') {
           setBatchingMode(mode);
+          batchingModeRef.current = mode;
         }
       }
     } catch (err) {
@@ -10698,13 +10947,39 @@ export default function App() {
 
   // 1. Connection Manager (Setup once on mount, keep persistently alive)
   useEffect(() => {
-    if (currentView === 'tablet') return;
+    if (currentView === 'tablet' || currentView === 'mimic') return;
     const channel = new BroadcastChannel('remote_tablet_sync');
     tabletChannelRef.current = channel;
 
     channel.onmessage = (event) => {
       incomingMessageHandlerRef.current(event.data);
     };
+
+    // Electron Dual-Monitor IPC Listeners (Window 1 <-> Main <-> Window 2)
+    const api = (window as any).electronAPI;
+    const ipcUnsubs: Array<() => void> = [];
+    if (api) {
+      if (typeof api.onRequestState === 'function') {
+        ipcUnsubs.push(api.onRequestState(() => sendRealtimeStateSyncRef.current()));
+      }
+      if (typeof api.onRemoteAction === 'function') {
+        ipcUnsubs.push(
+          api.onRemoteAction((actionPayload: any) => {
+            if (!actionPayload) return;
+            incomingMessageHandlerRef.current(JSON.stringify(actionPayload));
+          })
+        );
+      }
+      if (typeof api.onHardwareButtonUpdate === 'function') {
+        ipcUnsubs.push(
+          api.onHardwareButtonUpdate((hwPayload: any) => {
+            if (hwPayload && handleTelemetryRef.current) {
+              handleTelemetryRef.current(hwPayload);
+            }
+          })
+        );
+      }
+    }
 
     let ws: WebSocket | null = null;
     let reconnectTimeout: any = null;
@@ -10744,6 +11019,7 @@ export default function App() {
     }, 150);
 
     return () => {
+      ipcUnsubs.forEach((u) => u());
       channel.close();
       tabletChannelRef.current = null;
       if (ws) {
@@ -10756,14 +11032,8 @@ export default function App() {
 
   // 2. Realtime Broadcaster (Fires lightweight transmissions on device/sensor status updates)
   useEffect(() => {
-    if (currentView === 'tablet') return;
-    const isElectronApp = !!(window as any).electronAPI;
-    const isForegroundTab = !document.hidden;
-    const isPrimaryHmi = isElectronApp || isForegroundTab;
-
-    if (isPrimaryHmi) {
-      sendRealtimeStateSync();
-    }
+    if (currentView === 'tablet' || currentView === 'mimic') return;
+    sendRealtimeStateSync();
   }, [
     gatePasir1SiloOpen,
     gatePasir2SiloOpen,
@@ -10781,14 +11051,293 @@ export default function App() {
     waitingHopperGateOpen,
     mixerDoorPercent,
     mixerDoorStateText,
+    mixerDoor1OpenActive,
+    mixerDoor2OpenActive,
+    mixerDoor3OpenActive,
+    mixerDoorClosingActive,
     compressorActive,
     vibratorActive,
     klaksonActive,
     mixerShaftActive,
     admixInActive,
     admixOutActive,
-    isAuto
+    isAuto,
+    isRunning,
+    isPaused,
+    productionState,
+    currentStep,
+    semiAutoDosing,
+    batchingMode,
+    operationMode,
+    scales
   ]);
+
+  // Safety guard: pastikan konveyor bawah dan atas berhenti total saat mode AUTO selesai atau tidak berjalan
+  useEffect(() => {
+    if (isAuto && (!isRunning || productionState === 'COMPLETE' || isDone)) {
+      if (conveyorBottomActive || conveyorBottomPhase !== 'STANDBY') {
+        forceStopBottomConveyor();
+      }
+      if (conveyorUpperActive) {
+        setConveyorUpperActiveSync(false);
+      }
+    }
+  }, [isAuto, isRunning, productionState, isDone, conveyorBottomActive, conveyorBottomPhase, conveyorUpperActive]);
+
+  // Safety guard: Silo Semen wajib OFF selama Discharge Timbangan Semen (gateSemenHopperOpen) sedang ON
+  useEffect(() => {
+    if (gateSemenHopperOpen) {
+      if (screwSemenActive) setScrewSemenActive(false);
+      if (joggingSemen) {
+        joggingSemenRef.current = false;
+        setJoggingSemen(false);
+      }
+      if (semiAutoDosingRef.current.semen) {
+        setSemiAutoDosing(prev => {
+          if (!prev.semen) return prev;
+          const next = { ...prev, semen: false };
+          semiAutoDosingRef.current = next;
+          return next;
+        });
+        weighingJogStatesRef.current.semen.phase = 'done';
+      }
+    }
+  }, [gateSemenHopperOpen, screwSemenActive, joggingSemen]);
+
+  // Interlock: Selama Dinamo Mixer ON, Kompresor wajib ikut ON
+  useEffect(() => {
+    if (mixerShaftActive && !compressorActive) {
+      setCompressorActive(true);
+    }
+  }, [mixerShaftActive, compressorActive]);
+
+  // Real-time Arduino Mega 2560 USB Serial relay state transmission hook (aktif di SIMULASI & PRODUKSI)
+  useEffect(() => {
+    if (currentView === 'tablet' || currentView === 'mimic') return;
+    const match = activeSiloSemen.match(/Silo\s*(\d+)/i);
+    const siloNum = match ? match[1] : "1";
+
+    const configList = loadRelayConfig();
+
+    const getRelayActiveState = (row: any): boolean => {
+      if (isPausedRef.current && isAutoRef.current) {
+        if (row.relay === 1) return mixerShaftActive;
+        if (row.relay === 4) return !!(compressorActive || mixerShaftActive);
+        if (row.relay === 16) return klaksonActive;
+
+        const normName = row.name.trim().toLowerCase();
+        if (normName.includes("mixer") && !normName.includes("buka") && !normName.includes("tutup")) {
+          return mixerShaftActive;
+        }
+        if (normName.includes("kompresor") || normName.includes("compressor")) {
+          return !!(compressorActive || mixerShaftActive);
+        }
+        if (normName.includes("klakson") || normName.includes("horn")) {
+          return klaksonActive;
+        }
+        return false;
+      }
+
+      const normName = row.name.trim().toLowerCase();
+
+      switch (row.relay) {
+        case 1:  return mixerShaftActive;
+        case 2:  return conveyorUpperActiveRef.current;
+        case 3:  return conveyorBottomActiveRef.current;
+        case 4:  return !!(compressorActive || mixerShaftActive);
+        case 5:  return gatePasir1SiloOpen;
+        case 6:  return gatePasir2SiloOpen;
+        case 7:  return gateBatu1SiloOpen;
+        case 8:  return gateBatu2SiloOpen;
+        case 9:  return gatePasirHopperOpenRef.current;
+        case 10: return gateBatuHopperOpenRef.current;
+        case 11: return vibratorActive;
+        case 12: return gateWaterHopperOpenRef.current;
+        case 13: return !!(valveWaterActive || admixInActive);
+        case 14:
+        case 28:
+        case 29:
+          return !!(mixerDoor1OpenActive || mixerDoor2OpenActive || mixerDoor3OpenActive);
+        case 15: return mixerDoorClosingActive;
+        case 16: return klaksonActive;
+        case 17: return !!(screwSemenActive && !gateSemenHopperOpenRef.current && siloNum === "1");
+        case 18: return !!(screwSemenActive && !gateSemenHopperOpenRef.current && siloNum === "2");
+        case 19: return !!(screwSemenActive && !gateSemenHopperOpenRef.current && siloNum === "3");
+        case 20: return !!(screwSemenActive && !gateSemenHopperOpenRef.current && siloNum === "4");
+        case 21: return !!(screwSemenActive && !gateSemenHopperOpenRef.current && siloNum === "5");
+        case 22: return !!(screwSemenActive && !gateSemenHopperOpenRef.current && siloNum === "6");
+        case 23: return gateSemenHopperOpenRef.current;
+        case 24: return waitingHopperGateOpenRef.current;
+        case 25: return admixInActive;
+        case 26: return admixOutActive;
+      }
+
+      if (normName.includes("waiting") && normName.includes("hopper")) return waitingHopperGateOpenRef.current;
+      if (normName.includes("pintu") && normName.includes("waiting")) return waitingHopperGateOpenRef.current;
+      if (normName.includes("chute") && normName.includes("gate")) return waitingHopperGateOpenRef.current;
+      if (normName.includes("kompresor") || normName.includes("compressor")) return !!(compressorActive || mixerShaftActive);
+      if (normName.includes("vibrator") || normName.includes("vibro")) return vibratorActive;
+      if (normName.includes("admix") && normName.includes("out")) return admixOutActive;
+      if (normName.includes("admix") || normName.includes("additive")) return admixInActive;
+      if (normName.includes("mixer") && normName.includes("buka")) return !!(mixerDoor1OpenActive || mixerDoor2OpenActive || mixerDoor3OpenActive);
+      if (normName.includes("mixer") && normName.includes("tutup")) return mixerDoorClosingActive;
+      if (normName.includes("mixer")) return mixerShaftActive;
+      if (normName.includes("konveyor") && normName.includes("atas")) return conveyorUpperActiveRef.current;
+      if (normName.includes("konveyor") && normName.includes("bawah")) return conveyorBottomActiveRef.current;
+      if (normName.includes("pintu pasir 1")) return gatePasir1SiloOpen;
+      if (normName.includes("pintu pasir 2")) return gatePasir2SiloOpen;
+      if (normName.includes("pintu batu 1")) return gateBatu1SiloOpen;
+      if (normName.includes("pintu batu 2")) return gateBatu2SiloOpen;
+      if (normName.includes("dump") && (normName.includes("batu") || normName.includes("gravel") || normName.includes("material 2") || normName.includes("kris"))) {
+        return gateBatuHopperOpenRef.current;
+      }
+      if (normName.includes("dump") && (normName.includes("pasir") || normName.includes("sand") || normName.includes("material") || normName.includes("material 1"))) {
+        return gatePasirHopperOpenRef.current;
+      }
+      if (normName.includes("semen") || normName.includes("cement") || normName.includes("dump semen")) {
+        return gateSemenHopperOpenRef.current;
+      }
+      if (normName.includes("tuang air") || normName.includes("dump air") || normName.includes("discharge air")) {
+        return gateWaterHopperOpenRef.current;
+      }
+      if (normName.includes("air timbang") || normName.includes("valve air") || normName.includes("tuang additive") || normName.includes("inlet air")) {
+        return !!(valveWaterActive || admixInActive);
+      }
+      if (normName.includes("klakson") || normName.includes("horn")) return klaksonActive;
+      if (normName.includes("silo 1")) return !!(screwSemenActive && !gateSemenHopperOpenRef.current && siloNum === "1");
+      if (normName.includes("silo 2")) return !!(screwSemenActive && !gateSemenHopperOpenRef.current && siloNum === "2");
+      if (normName.includes("silo 3")) return !!(screwSemenActive && !gateSemenHopperOpenRef.current && siloNum === "3");
+      if (normName.includes("silo 4")) return !!(screwSemenActive && !gateSemenHopperOpenRef.current && siloNum === "4");
+      if (normName.includes("silo 5")) return !!(screwSemenActive && !gateSemenHopperOpenRef.current && siloNum === "5");
+      if (normName.includes("silo 6")) return !!(screwSemenActive && !gateSemenHopperOpenRef.current && siloNum === "6");
+
+      return false;
+    };
+
+    const pinStatesMap: Record<string, boolean> = {};
+
+    configList.forEach(row => {
+      const isFunctionActive = getRelayActiveState(row);
+      const pin = row.arduinoPin || "";
+      if (pin) {
+        pinStatesMap[pin] = pinStatesMap[pin] || isFunctionActive;
+      }
+    });
+
+    const arduinoPinsOrder = [
+      "22", "24", "26", "28", "30", "32", "34", "36", "38", "40", "42", "44", "48", "50", "52", "33", "31", "35", "37", "39", "41", "43", "45", "47", "49", "51", "53"
+    ];
+
+    const states = Array(27).fill(false);
+    for (let i = 0; i < 27; i++) {
+      const targetPin = arduinoPinsOrder[i];
+      states[i] = !!pinStatesMap[targetPin];
+    }
+
+    setActivePins(pinStatesMap);
+    webSerialService.sendRelaysState(states);
+  }, [
+    currentView,
+    isAuto,
+    isPaused,
+    mixerShaftActive,
+    compressorActive,
+    vibratorActive,
+    conveyorUpperActive,
+    conveyorBottomActive,
+    gatePasir1SiloOpen,
+    gatePasir2SiloOpen,
+    gateBatu1SiloOpen,
+    gateBatu2SiloOpen,
+    gatePasirHopperOpen,
+    gateBatuHopperOpen,
+    gateSemenHopperOpen,
+    gateWaterHopperOpen,
+    waitingHopperGateOpen,
+    valveWaterActive,
+    admixInActive,
+    admixOutActive,
+    mixerDoor1OpenActive,
+    mixerDoor2OpenActive,
+    mixerDoor3OpenActive,
+    mixerDoorClosingActive,
+    klaksonActive,
+    screwSemenActive,
+    activeSiloSemen,
+    configTrigger
+  ]);
+
+  const renderElectronSerialModal = () => {
+    if (electronSerialPorts === null) return null;
+    return (
+      <div className="fixed inset-0 z-[2500] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+        <div className="w-full max-w-md bg-[#0b1329] border-2 border-cyan-500/70 rounded-lg shadow-2xl p-5 text-slate-100">
+          <div className="flex items-center justify-between border-b border-slate-800 pb-3 mb-3">
+            <div className="flex items-center gap-2 text-cyan-400">
+              <Usb size={18} />
+              <h3 className="text-xs font-sans font-black uppercase tracking-wider">
+                PILIH PORT USB ARDUINO MEGA 2560
+              </h3>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                (window as any).electronAPI?.selectSerialPort?.('');
+                setElectronSerialPorts(null);
+              }}
+              className="text-slate-400 hover:text-white cursor-pointer"
+            >
+              <X size={16} />
+            </button>
+          </div>
+
+          {electronSerialPorts.length === 0 ? (
+            <div className="p-3 bg-rose-950/30 border border-rose-500/40 rounded text-[11px] font-mono text-rose-200 leading-relaxed mb-4">
+              Tidak ada kabel USB Arduino Mega 2560 yang terdeteksi di PC. Pastikan kabel USB sudah terpasang dan driver CH340/ATmega16U2 terinstal.
+            </div>
+          ) : (
+            <div className="space-y-2 max-h-60 overflow-y-auto mb-4">
+              {electronSerialPorts.map((p: any) => (
+                <button
+                  key={p.portId}
+                  type="button"
+                  onClick={() => {
+                    (window as any).electronAPI?.setPreferredSerialPort?.(p.portName || '');
+                    (window as any).electronAPI?.selectSerialPort?.(p.portId);
+                    setElectronSerialPorts(null);
+                  }}
+                  className="w-full text-left p-2.5 rounded bg-slate-900/90 hover:bg-cyan-950/80 border border-slate-700 hover:border-cyan-400 flex items-center justify-between transition-all cursor-pointer"
+                >
+                  <div>
+                    <div className="text-xs font-mono font-black text-cyan-300">
+                      {p.portName || 'USB SERIAL'} — {p.displayName}
+                    </div>
+                    <div className="text-[10px] font-mono text-slate-400">
+                      VID: {p.vendorId || '-'} · PID: {p.productId || '-'}
+                    </div>
+                  </div>
+                  <span className="px-2 py-0.5 rounded bg-emerald-600/80 text-white text-[10px] font-mono font-bold">
+                    PILIH
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+
+          <button
+            type="button"
+            onClick={() => {
+              (window as any).electronAPI?.selectSerialPort?.('');
+              setElectronSerialPorts(null);
+            }}
+            className="w-full py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-mono font-bold uppercase rounded cursor-pointer"
+          >
+            Batal
+          </button>
+        </div>
+      </div>
+    );
+  };
 
   if (currentView === 'admin-dashboard') {
     return (
@@ -10848,8 +11397,13 @@ export default function App() {
           }}
         />
         {activePrintLog && <PrintTicketModal log={activePrintLog} onClose={() => setActivePrintLog(null)} />}
+        {renderElectronSerialModal()}
       </>
     );
+  }
+
+  if (currentView === 'mimic') {
+    return <MimicControlPanel />;
   }
 
   if (currentView === 'tablet') {
@@ -10973,148 +11527,170 @@ export default function App() {
   }
 
   handleTelemetryRef.current = (data: any) => {
-    if (operationModeRef.current !== 'PRODUKSI') return;
-
     if (!data) return;
 
-    // 1. Extract physical emergency stop button state
+    // 1. Extract physical emergency stop button state (selalu diproses di semua mode)
     if (data.estop === 1 || data.estop === true) {
       emergencyStop();
       return; // Stop any subsequent telemetry processing immediately
     }
 
-    // 1.5. Extract operatorless sensor states from physical serial
-    if (typeof data.truck === 'boolean') {
-      setIsTruckPresent(data.truck);
-    } else if (typeof data.truck === 'number') {
-      setIsTruckPresent(data.truck === 1);
-    }
-
-    if (typeof data.driver === 'boolean') {
-      setDriverBtnPressed(data.driver);
-    } else if (typeof data.driver === 'number') {
-      setDriverBtnPressed(data.driver === 1);
-    }
-
-    // 2. Extract compressor pressure (PSI) if available from serial interface
-    if (typeof data.pressure === 'number') {
-      setAirPressure(parseFloat(data.pressure.toFixed(1)));
-    }
-
-    // 3. Extract mixer ampere if available from serial interface
-    const valAmpere = typeof data.ampere === 'number' ? data.ampere : (typeof data.mixerAmp === 'number' ? data.mixerAmp : null);
-    if (valAmpere !== null) {
-      setAmpere(parseFloat(valAmpere.toFixed(1)));
-      // Estimate slump from physical current in real time using inverse calibration formula
-      if (mixerShaftActive && valAmpere > 47.0) {
-        const estimatedSlump = 10.0 + (100.0 - valAmpere) / 4.0;
-        setSlump(parseFloat(Math.max(5.0, Math.min(22.0, estimatedSlump)).toFixed(1)));
-      } else {
-        setSlump(0.0);
+    // 1.5. Loadcell & Analog Sensor Telemetry hanya menimpa simulasi saat mode PRODUKSI
+    if (operationModeRef.current === 'PRODUKSI') {
+      // Extract operatorless sensor states from physical serial
+      if (typeof data.truck === 'boolean') {
+        setIsTruckPresent(data.truck);
+      } else if (typeof data.truck === 'number') {
+        setIsTruckPresent(data.truck === 1);
       }
-    }
 
-    // 4. Extract sensor weights using common aliases mapped to loadcells
-    const getTelemetryValue = (d: any, keys: string[]): number | null => {
-      if (!d) return null;
-      for (const k of keys) {
-        if (typeof d[k] === 'number') {
-          return d[k];
+      if (typeof data.driver === 'boolean') {
+        setDriverBtnPressed(data.driver);
+      } else if (typeof data.driver === 'number') {
+        setDriverBtnPressed(data.driver === 1);
+      }
+
+      // Extract compressor pressure (PSI) if available from serial interface
+      if (typeof data.pressure === 'number') {
+        setAirPressure(parseFloat(data.pressure.toFixed(1)));
+      }
+
+      // Extract mixer ampere if available from serial interface
+      const valAmpere = typeof data.ampere === 'number' ? data.ampere : (typeof data.mixerAmp === 'number' ? data.mixerAmp : null);
+      if (valAmpere !== null) {
+        setAmpere(parseFloat(valAmpere.toFixed(1)));
+        // Estimate slump from physical current in real time using inverse calibration formula
+        if (mixerShaftActive && valAmpere > 47.0) {
+          const estimatedSlump = 10.0 + (100.0 - valAmpere) / 4.0;
+          setSlump(parseFloat(Math.max(5.0, Math.min(22.0, estimatedSlump)).toFixed(1)));
+        } else {
+          setSlump(0.0);
         }
       }
-      return null;
-    };
 
-    const valPasir = getTelemetryValue(data, ['pasir', 'sand', 'w_pasir', 'weight_pasir', 'p']);
-    const valBatu = getTelemetryValue(data, ['batu', 'stone', 'w_batu', 'weight_batu', 'b']);
-    const valSemen = getTelemetryValue(data, ['semen', 'cement', 'w_semen', 'weight_semen', 's']);
-    const valAir = getTelemetryValue(data, ['air', 'water', 'w_air', 'weight_air', 'a']);
-    const valWaiting = getTelemetryValue(data, ['waiting', 'waiting_hopper', 'w_waiting', 'weight_waiting', 'wh']);
+      // Extract sensor weights using common aliases mapped to loadcells
+      const getTelemetryValue = (d: any, keys: string[]): number | null => {
+        if (!d) return null;
+        for (const k of keys) {
+          if (typeof d[k] === 'number') {
+            return d[k];
+          }
+        }
+        return null;
+      };
 
-    // Perform a clean, atomic scale update matching telemetry weights
-    if (valPasir !== null || valBatu !== null || valSemen !== null || valAir !== null) {
-      setScalesSync(prev => {
-        const next = { ...prev };
-        if (valPasir !== null) next.pasir.actual = parseFloat(valPasir.toFixed(1));
-        if (valBatu !== null) next.batu.actual = parseFloat(valBatu.toFixed(1));
-        if (valSemen !== null) next.semen.actual = parseFloat(valSemen.toFixed(1));
-        if (valAir !== null) next.air.actual = parseFloat(valAir.toFixed(1));
-        return next;
-      });
+      const valPasir = getTelemetryValue(data, ['pasir', 'sand', 'w_pasir', 'weight_pasir', 'p']);
+      const valBatu = getTelemetryValue(data, ['batu', 'stone', 'w_batu', 'weight_batu', 'b']);
+      const valSemen = getTelemetryValue(data, ['semen', 'cement', 'w_semen', 'weight_semen', 's']);
+      const valAir = getTelemetryValue(data, ['air', 'water', 'w_air', 'weight_air', 'a']);
+      const valWaiting = getTelemetryValue(data, ['waiting', 'waiting_hopper', 'w_waiting', 'weight_waiting', 'wh']);
+
+      // Perform a clean, atomic scale update matching telemetry weights
+      if (valPasir !== null || valBatu !== null || valSemen !== null || valAir !== null) {
+        setScalesSync(prev => {
+          const next = {
+            pasir: { ...prev.pasir },
+            batu: { ...prev.batu },
+            semen: { ...prev.semen },
+            air: { ...prev.air }
+          };
+          if (valPasir !== null) next.pasir.actual = parseFloat(valPasir.toFixed(1));
+          if (valBatu !== null) next.batu.actual = parseFloat(valBatu.toFixed(1));
+          if (valSemen !== null) next.semen.actual = parseFloat(valSemen.toFixed(1));
+          if (valAir !== null) next.air.actual = parseFloat(valAir.toFixed(1));
+          return next;
+        });
+      }
+
+      if (valWaiting !== null) {
+        setWaitingHopperWeightSync(parseFloat(valWaiting.toFixed(1)));
+      }
     }
 
-    if (valWaiting !== null) {
-      setWaitingHopperWeightSync(parseFloat(valWaiting.toFixed(1)));
-    }
-
-    // 5. Synchronize physical manual panel buttons with the digital screen controls
+    // 5. Edge-triggered physical manual panel buttons (Arduino Mega 2560 USB)
+    // Hanya mengubah relay/UI saat tombol fisik berubah kondisi (0->1 atau 1->0) agar tidak menimpa kontrol klik layar/mimic
     if (!isAuto && data.btn !== undefined && typeof data.btn === 'object') {
-      const btn = data.btn;
-      if (btn.pasir1 !== undefined) setGatePasir1SiloOpen(!!btn.pasir1);
-      if (btn.pasir2 !== undefined) setGatePasir2SiloOpen(!!btn.pasir2);
-      if (btn.batu1 !== undefined) setGateBatu1SiloOpen(!!btn.batu1);
-      if (btn.batu2 !== undefined) setGateBatu2SiloOpen(!!btn.batu2);
-      if (btn.semen !== undefined) setScrewSemenActive(!!btn.semen);
-      if (btn.air !== undefined) setValveWaterActive(!!btn.air);
-      
-      if (btn.dump_pasir !== undefined) setGatePasirHopperOpenSync(!!btn.dump_pasir);
-      if (btn.dump_batu !== undefined) setGateBatuHopperOpenSync(!!btn.dump_batu);
-      if (btn.dump_semen !== undefined) setGateSemenHopperOpenSync(!!btn.dump_semen);
-      if (btn.dump_air !== undefined) setGateWaterHopperOpenSync(!!btn.dump_air);
-      
-      if (btn.conveyor_bawah !== undefined) setConveyorBottomActiveSync(!!btn.conveyor_bawah);
-      if (btn.conveyor_atas !== undefined) setConveyorUpperActiveSync(!!btn.conveyor_atas);
-      if (btn.mixer !== undefined) setMixerShaftActive(!!btn.mixer);
-      if (btn.vibrator !== undefined) setVibratorActive(!!btn.vibrator);
-      if (btn.compressor !== undefined) setCompressorActive(!!btn.compressor);
-      if (btn.klakson !== undefined) setKlaksonActive(!!btn.klakson);
-      if (btn.waiting_hopper !== undefined) setWaitingHopperGateOpenSync(!!btn.waiting_hopper);
-      if (btn.admix !== undefined) setAdmixInActive(!!btn.admix);
-      
-      if (btn.mixer_buka !== undefined) {
-        const nextVal = !!btn.mixer_buka;
-        if (batchingModeRef.current === 'SEMI_AUTO') {
-          if (nextVal && !semiDoorDischargeActiveRef.current) {
-            handleManualDeviceToggle('mixerDischargeGate', true);
+      const btn = data.btn as Record<string, any>;
+      const prevBtn = prevHwButtonsRef.current;
+      const hasEdge = (key: string) => btn[key] !== undefined && !!btn[key] !== !!prevBtn[key];
+
+      if (hasEdge('pasir1')) setGatePasir1SiloOpen(!!btn.pasir1);
+      if (hasEdge('pasir2')) setGatePasir2SiloOpen(!!btn.pasir2);
+      if (hasEdge('batu1')) setGateBatu1SiloOpen(!!btn.batu1);
+      if (hasEdge('batu2')) setGateBatu2SiloOpen(!!btn.batu2);
+
+      if (hasEdge('dump_semen') || hasEdge('dump_semen_2')) {
+        const hwDumpSemen = !!(btn.dump_semen || btn.dump_semen_2);
+        setGateSemenHopperOpenSync(hwDumpSemen);
+        if (hwDumpSemen) setScrewSemenActive(false);
+      }
+
+      if (hasEdge('semen')) {
+        const hwDumpNow = !!(btn.dump_semen || btn.dump_semen_2) || gateSemenHopperOpenRef.current;
+        setScrewSemenActive(!!btn.semen && !hwDumpNow);
+      }
+      for (let s = 1; s <= 6; s++) {
+        const sk = `silo${s}`;
+        if (hasEdge(sk)) {
+          if (btn[sk]) {
+            const siloLabel = `Silo ${s}`;
+            activeSiloSemenRef.current = siloLabel;
+            setActiveSiloSemen(siloLabel);
+            setScrewSemenActive(!gateSemenHopperOpenRef.current);
+          } else {
+            setScrewSemenActive(false);
           }
-        } else {
-          if (nextVal) {
-            setMixerDoorPercent(100);
-            setMixerDoorStateText("OPENED");
-            setConcreteDischargeActive(true);
-            setMixerDoor1OpenActive(true);
-            setMixerDoor2OpenActive(true);
-            setMixerDoor3OpenActive(true);
-            setMixerDoorClosingActive(false);
-          } else if (btn.mixer_tutup !== undefined && !!btn.mixer_tutup) {
-            setMixerDoorPercent(0);
-            setMixerDoorStateText("CLOSED");
-            setConcreteDischargeActive(false);
-            setMixerDoor1OpenActive(false);
-            setMixerDoor2OpenActive(false);
-            setMixerDoor3OpenActive(false);
-            setMixerDoorClosingActive(true);
-            setTimeout(() => {
-              setMixerDoorClosingActive(false);
-            }, 1500);
-          }
-        }
-      } else if (btn.mixer_tutup !== undefined && !!btn.mixer_tutup) {
-        if (batchingModeRef.current === 'SEMI_AUTO') {
-          handleManualDeviceToggle('mixerDischargeGate', false);
-        } else {
-          setMixerDoorPercent(0);
-          setMixerDoorStateText("CLOSED");
-          setConcreteDischargeActive(false);
-          setMixerDoor1OpenActive(false);
-          setMixerDoor2OpenActive(false);
-          setMixerDoor3OpenActive(false);
-          setMixerDoorClosingActive(true);
-          setTimeout(() => {
-            setMixerDoorClosingActive(false);
-          }, 1500);
         }
       }
+
+      if (hasEdge('air')) setValveWaterActive(!!btn.air);
+
+      if (hasEdge('dump_pasir') || hasEdge('dump_pasir_2')) {
+        setGatePasirHopperOpenSync(!!(btn.dump_pasir || btn.dump_pasir_2));
+      }
+      if (hasEdge('dump_batu') || hasEdge('dump_batu_2')) {
+        setGateBatuHopperOpenSync(!!(btn.dump_batu || btn.dump_batu_2));
+      }
+      if (hasEdge('dump_air')) setGateWaterHopperOpenSync(!!btn.dump_air);
+
+      if (hasEdge('conveyor_bawah')) setConveyorBottomActiveSync(!!btn.conveyor_bawah);
+      if (hasEdge('conveyor_atas')) setConveyorUpperActiveSync(!!btn.conveyor_atas);
+      if (hasEdge('mixer')) {
+        const hwMixerOn = !!btn.mixer;
+        setMixerShaftActive(hwMixerOn);
+        if (hwMixerOn) setCompressorActive(true);
+      }
+      if (hasEdge('vibrator')) setVibratorActive(!!btn.vibrator);
+      if (hasEdge('compressor')) {
+        setCompressorActive(!!btn.compressor || mixerShaftActive);
+      }
+      if (hasEdge('klakson')) setKlaksonActive(!!btn.klakson);
+      if (hasEdge('waiting_hopper')) setWaitingHopperGateOpenSync(!!btn.waiting_hopper);
+      if (hasEdge('admix') || hasEdge('admix_in')) {
+        setAdmixInActive(!!(btn.admix || btn.admix_in));
+      }
+      if (hasEdge('admix_out')) setAdmixOutActive(!!btn.admix_out);
+
+      // Interlock Pintu Mixer Buka vs Tutup: edge-triggered dan buka bertahap sesuai timer
+      const hwWantsClose = !!btn.mixer_tutup;
+      const hwWantsOpen = !!btn.mixer_buka && !hwWantsClose;
+      const prevHwOpen = prevHwMixerOpenRef.current;
+
+      if (hasEdge('mixer_tutup') && hwWantsClose) {
+        prevHwMixerOpenRef.current = false;
+        handleManualDeviceToggle(batchingModeRef.current === 'SEMI_AUTO' ? 'mixerDischargeGate' : 'mixerDoorClose', batchingModeRef.current === 'SEMI_AUTO' ? false : true);
+      } else if (hasEdge('mixer_buka')) {
+        prevHwMixerOpenRef.current = hwWantsOpen;
+        if (hwWantsOpen && !prevHwOpen) {
+          handleManualDeviceToggle(batchingModeRef.current === 'SEMI_AUTO' ? 'mixerDischargeGate' : 'mixerDoorOpen', true);
+        }
+      }
+
+      const nextSnapshot: Record<string, boolean> = { ...prevBtn };
+      Object.keys(btn).forEach((k) => {
+        nextSnapshot[k] = !!btn[k];
+      });
+      prevHwButtonsRef.current = nextSnapshot;
     }
   };
 
@@ -11927,13 +12503,15 @@ export default function App() {
                                 disabled={!isRunning || scales.pasir.isComplete}
                                 className={`py-1 px-1.5 flex items-center justify-center text-[7.5px] font-sans font-black tracking-tighter rounded transition-all duration-150 leading-none select-none uppercase shrink-0 border text-center cursor-pointer min-w-[28px] h-5
                                   ${semiAutoDosing.pasir1
-                                    ? 'bg-emerald-500 text-slate-950 border-emerald-450 font-black animate-pulse'
+                                    ? (gatePasir1SiloOpen
+                                        ? 'bg-emerald-500 text-slate-950 border-emerald-450 font-black animate-pulse'
+                                        : 'bg-amber-950/70 text-amber-300 border-amber-500/60 font-black')
                                     : scales.pasir.isComplete || !isRunning
                                       ? 'bg-slate-900 border-slate-950 text-slate-650 cursor-not-allowed font-medium'
                                       : 'bg-[#121c32] text-emerald-400 border-emerald-500/20 cursor-pointer hover:bg-emerald-500/10 hover:border-emerald-500/50'
                                   }`}
                               >
-                                PS1
+                                {semiAutoDosing.pasir1 && !gatePasir1SiloOpen ? 'JOG' : 'PS1'}
                               </button>
                             ) : (
                               <button
@@ -11967,13 +12545,15 @@ export default function App() {
                                 disabled={!isRunning || scales.pasir.isComplete}
                                 className={`py-1 px-1.5 flex items-center justify-center text-[8px] font-sans font-black tracking-tighter rounded transition-all duration-150 leading-none select-none uppercase shrink-0 border text-center cursor-pointer min-w-[28px] h-5
                                   ${semiAutoDosing.pasir2
-                                    ? 'bg-emerald-500 text-slate-950 border-emerald-450 font-black animate-pulse'
+                                    ? (gatePasir2SiloOpen
+                                        ? 'bg-emerald-500 text-slate-950 border-emerald-450 font-black animate-pulse'
+                                        : 'bg-amber-950/70 text-amber-300 border-amber-500/60 font-black')
                                     : scales.pasir.isComplete || !isRunning
                                       ? 'bg-slate-900 border-slate-950 text-slate-650 cursor-not-allowed font-medium'
                                       : 'bg-[#121c32] text-emerald-400 border-emerald-500/20 cursor-pointer hover:bg-emerald-500/10 hover:border-emerald-500/50'
                                   }`}
                               >
-                                PS2
+                                {semiAutoDosing.pasir2 && !gatePasir2SiloOpen ? 'JOG' : 'PS2'}
                               </button>
                             ) : (
                               <button
@@ -12007,13 +12587,15 @@ export default function App() {
                                 disabled={!isRunning || scales.batu.isComplete}
                                 className={`py-1 px-1.5 flex items-center justify-center text-[7.5px] font-sans font-black tracking-tighter rounded transition-all duration-150 leading-none select-none uppercase shrink-0 border text-center cursor-pointer min-w-[28px] h-5
                                   ${semiAutoDosing.batu1
-                                    ? 'bg-emerald-500 text-slate-950 border-emerald-450 font-black animate-pulse'
+                                    ? (gateBatu1SiloOpen
+                                        ? 'bg-emerald-500 text-slate-950 border-emerald-450 font-black animate-pulse'
+                                        : 'bg-amber-950/70 text-amber-300 border-amber-500/60 font-black')
                                     : scales.batu.isComplete || !isRunning
                                       ? 'bg-slate-900 border-slate-950 text-slate-650 cursor-not-allowed font-medium'
                                       : 'bg-[#121c32] text-emerald-400 border-emerald-500/20 cursor-pointer hover:bg-emerald-500/10 hover:border-emerald-500/50'
                                   }`}
                               >
-                                BT1
+                                {semiAutoDosing.batu1 && !gateBatu1SiloOpen ? 'JOG' : 'BT1'}
                               </button>
                             ) : (
                               <button
@@ -12047,13 +12629,15 @@ export default function App() {
                                 disabled={!isRunning || scales.batu.isComplete}
                                 className={`py-1 px-1.5 flex items-center justify-center text-[7.5px] font-sans font-black tracking-tighter rounded transition-all duration-150 leading-none select-none uppercase shrink-0 border text-center cursor-pointer min-w-[28px] h-5
                                   ${semiAutoDosing.batu2
-                                    ? 'bg-emerald-500 text-slate-950 border-emerald-450 font-black animate-pulse'
+                                    ? (gateBatu2SiloOpen
+                                        ? 'bg-emerald-500 text-slate-950 border-emerald-450 font-black animate-pulse'
+                                        : 'bg-amber-950/70 text-amber-300 border-amber-500/60 font-black')
                                     : scales.batu.isComplete || !isRunning
                                       ? 'bg-slate-900 border-slate-950 text-slate-650 cursor-not-allowed font-medium'
                                       : 'bg-[#121c32] text-emerald-400 border-emerald-500/25 cursor-pointer hover:bg-emerald-500/10'
                                   }`}
                               >
-                                BT2
+                                {semiAutoDosing.batu2 && !gateBatu2SiloOpen ? 'JOG' : 'BT2'}
                               </button>
                             ) : (
                               <button
@@ -12090,13 +12674,15 @@ export default function App() {
                                 disabled={!isRunning || item.isComplete}
                                 className={`py-1 px-2 flex items-center justify-center text-[8px] font-sans font-black tracking-wider rounded transition-all duration-150 leading-none select-none uppercase shrink-0 border text-center cursor-pointer min-w-[50px] h-5
                                   ${semiAutoDosing.pasir1
-                                    ? 'bg-emerald-500 text-slate-950 border-emerald-450 font-black animate-pulse'
+                                    ? (gatePasir1SiloOpen
+                                        ? 'bg-emerald-500 text-slate-950 border-emerald-450 font-black animate-pulse'
+                                        : 'bg-amber-950/70 text-amber-300 border-amber-500/60 font-black')
                                     : item.isComplete || !isRunning
                                       ? 'bg-slate-900 border-slate-950 text-slate-600 cursor-not-allowed font-medium'
                                       : 'bg-[#121c32] text-emerald-400 border-emerald-500/20 cursor-pointer hover:bg-emerald-500/10 hover:border-emerald-500/50'
                                   }`}
                               >
-                                PASIR 1
+                                {semiAutoDosing.pasir1 && !gatePasir1SiloOpen ? 'JOG 1' : 'PASIR 1'}
                               </button>
                             ) : (
                               <button
@@ -12130,13 +12716,15 @@ export default function App() {
                                 disabled={!isRunning || item.isComplete}
                                 className={`py-1 px-2 flex items-center justify-center text-[8px] font-sans font-black tracking-wider rounded transition-all duration-150 leading-none select-none uppercase shrink-0 border text-center cursor-pointer min-w-[50px] h-5
                                   ${semiAutoDosing.pasir2
-                                    ? 'bg-emerald-500 text-slate-950 border-emerald-450 font-black animate-pulse'
+                                    ? (gatePasir2SiloOpen
+                                        ? 'bg-emerald-500 text-slate-950 border-emerald-450 font-black animate-pulse'
+                                        : 'bg-amber-950/70 text-amber-300 border-amber-500/60 font-black')
                                     : item.isComplete || !isRunning
                                       ? 'bg-slate-900 border-slate-950 text-slate-600 cursor-not-allowed font-medium'
                                       : 'bg-[#121c32] text-emerald-400 border-emerald-500/20 cursor-pointer hover:bg-emerald-500/10 hover:border-emerald-500/50'
                                   }`}
                               >
-                                PASIR 2
+                                {semiAutoDosing.pasir2 && !gatePasir2SiloOpen ? 'JOG 2' : 'PASIR 2'}
                               </button>
                             ) : (
                               <button
@@ -12173,13 +12761,15 @@ export default function App() {
                                 disabled={!isRunning || item.isComplete}
                                 className={`py-1 px-2 flex items-center justify-center text-[8px] font-sans font-black tracking-wider rounded transition-all duration-150 leading-none select-none uppercase shrink-0 border text-center cursor-pointer min-w-[50px] h-5
                                   ${semiAutoDosing.batu1
-                                    ? 'bg-emerald-500 text-slate-950 border-emerald-450 font-black animate-pulse'
+                                    ? (gateBatu1SiloOpen
+                                        ? 'bg-emerald-500 text-slate-950 border-emerald-450 font-black animate-pulse'
+                                        : 'bg-amber-950/70 text-amber-300 border-amber-500/60 font-black')
                                     : item.isComplete || !isRunning
                                       ? 'bg-slate-900 border-slate-950 text-slate-650 cursor-not-allowed font-medium'
                                       : 'bg-[#121c32] text-emerald-400 border-emerald-500/20 cursor-pointer hover:bg-emerald-500/10 hover:border-emerald-500/50'
                                   }`}
                               >
-                                BATU 1
+                                {semiAutoDosing.batu1 && !gateBatu1SiloOpen ? 'JOG 1' : 'BATU 1'}
                               </button>
                             ) : (
                               <button
@@ -12213,13 +12803,15 @@ export default function App() {
                                 disabled={!isRunning || item.isComplete}
                                 className={`py-1 px-2 flex items-center justify-center text-[8px] font-sans font-black tracking-wider rounded transition-all duration-150 leading-none select-none uppercase shrink-0 border text-center cursor-pointer min-w-[50px] h-5
                                   ${semiAutoDosing.batu2
-                                    ? 'bg-emerald-500 text-slate-950 border-emerald-450 font-black animate-pulse'
+                                    ? (gateBatu2SiloOpen
+                                        ? 'bg-emerald-500 text-slate-950 border-emerald-450 font-black animate-pulse'
+                                        : 'bg-amber-950/70 text-amber-300 border-amber-500/60 font-black')
                                     : item.isComplete || !isRunning
                                       ? 'bg-slate-900 border-slate-950 text-slate-650 cursor-not-allowed font-medium'
                                       : 'bg-[#121c32] text-emerald-400 border-emerald-500/20 cursor-pointer hover:bg-emerald-500/10 hover:border-emerald-500/50'
                                   }`}
                               >
-                                BATU 2
+                                {semiAutoDosing.batu2 && !gateBatu2SiloOpen ? 'JOG 2' : 'BATU 2'}
                               </button>
                             ) : (
                               <button
@@ -12265,14 +12857,16 @@ export default function App() {
                             }}
                             disabled={!isRunning || item.isComplete}
                             className={`py-1 px-2 text-[8px] font-sans font-black tracking-widest rounded transition-all duration-150 leading-none select-none uppercase shrink-0 border text-center cursor-pointer h-5 min-w-[55px]
-                              ${((key === 'semen' ? semiAutoDosing.semen : semiAutoDosing.air))
-                                ? 'bg-emerald-500 text-slate-950 border-emerald-450 font-black animate-pulse'
+                              ${(key === 'semen' ? semiAutoDosing.semen : semiAutoDosing.air)
+                                ? ((key === 'semen' ? screwSemenActive : valveWaterActive)
+                                    ? 'bg-emerald-500 text-slate-950 border-emerald-450 font-black animate-pulse'
+                                    : 'bg-amber-950/70 text-amber-300 border-amber-500/60 font-black')
                                 : item.isComplete || !isRunning
                                   ? 'bg-slate-900 border-slate-950 text-slate-600 cursor-not-allowed font-medium'
                                   : 'bg-[#121c32] text-emerald-400 border-emerald-550/25 cursor-pointer hover:bg-emerald-500/10 hover:border-emerald-500/50'
                               }`}
                           >
-                            SEMI
+                            {(key === 'semen' ? semiAutoDosing.semen : semiAutoDosing.air) && !(key === 'semen' ? screwSemenActive : valveWaterActive) ? 'JOG' : 'SEMI'}
                           </button>
                         ) : (
                           <button
@@ -12436,8 +13030,15 @@ export default function App() {
                   klaksonActive={klaksonActive}
                   admixInActive={admixInActive}
                   admixOutActive={admixOutActive}
+                  joggingPasir1={joggingPasir1}
+                  joggingPasir2={joggingPasir2}
+                  joggingBatu1={joggingBatu1}
+                  joggingBatu2={joggingBatu2}
+                  joggingSemen={joggingSemen}
+                  joggingAir={joggingAir}
                   onManualDeviceToggle={handleManualDeviceToggle}
                   batchingMode={batchingMode}
+                  operationMode={operationMode}
                 />
               </div>
 
@@ -12673,6 +13274,64 @@ export default function App() {
 
       {activePrintLog && <PrintTicketModal log={activePrintLog} onClose={() => setActivePrintLog(null)} />}
 
+      {/* Embedded Mimic Control Panel Overlay (untuk Preview Browser / Layar Tunggal) */}
+      {isMimicOverlayOpen && (
+        <div className="fixed inset-0 z-[1200] bg-slate-950/90 backdrop-blur-sm overflow-auto">
+          <MimicControlPanel
+            isEmbedded={true}
+            onClose={() => setIsMimicOverlayOpen(false)}
+            externalState={{
+              gatePasir1SiloOpen,
+              gatePasir2SiloOpen,
+              gatePasirHopperOpen,
+              gateBatu1SiloOpen,
+              gateBatu2SiloOpen,
+              gateBatuHopperOpen,
+              activeSiloSemen,
+              screwSemenActive,
+              gateSemenHopperOpen,
+              valveWaterActive,
+              gateWaterHopperOpen,
+              conveyorBottomActive,
+              conveyorUpperActive,
+              waitingHopperGateOpen,
+              mixerDoorPercent,
+              mixerDoorStateText,
+              mixerDoor1OpenActive,
+              mixerDoor2OpenActive,
+              mixerDoor3OpenActive,
+              mixerDoorClosingActive,
+              compressorActive,
+              vibratorActive,
+              klaksonActive,
+              mixerShaftActive,
+              admixInActive,
+              admixOutActive,
+              isAuto,
+              isRunning,
+              isPaused,
+              batchingMode,
+              operationMode,
+              productionState,
+              currentStep,
+              semiAutoDosing,
+              jogPhases: {
+                pasir1: weighingJogStatesRef.current.pasir1.phase,
+                pasir2: weighingJogStatesRef.current.pasir2.phase,
+                batu1: weighingJogStatesRef.current.batu1.phase,
+                batu2: weighingJogStatesRef.current.batu2.phase,
+                semen: weighingJogStatesRef.current.semen.phase,
+                air: weighingJogStatesRef.current.air.phase,
+              },
+              scales
+            }}
+            onAction={(deviceKey, valForce) => {
+              handleManualDeviceToggle(deviceKey, valForce);
+            }}
+          />
+        </div>
+      )}
+
       {/* Hidden File Input for Truck Image Upload */}
       <input 
         type="file" 
@@ -12681,6 +13340,8 @@ export default function App() {
         accept="image/*" 
         className="hidden" 
       />
+
+      {renderElectronSerialModal()}
     </div>
   );
 }

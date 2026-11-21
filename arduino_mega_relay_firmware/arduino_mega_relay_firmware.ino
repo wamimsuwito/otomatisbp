@@ -151,6 +151,36 @@ void setup() {
   Serial.println(NUM_RELAYS);
 }
 
+// Buffer penerimaan serial non-blocking agar respon relay 0ms tanpa delay readStringUntil
+char serialRxBuffer[128];
+int serialRxPos = 0;
+
+void processSerialCommand(String inputLine) {
+  inputLine.trim();
+  if (inputLine.length() == 0) return;
+
+  if (inputLine == "PING_HB" || inputLine.startsWith("PING")) {
+    lastHeartbeatTime = millis(); // Segarkan watchdog timer dari heartbeat HMI
+    Serial.println("PONG_HB");
+    return;
+  }
+
+  // Protokol Frame: "RELAY:1,0,0,1,0..."
+  if (inputLine.startsWith("RELAY:")) {
+    lastHeartbeatTime = millis(); // Segarkan watchdog timer
+    digitalWrite(LED_INDICATOR, HIGH); // Flash LED visual
+    
+    String payload = inputLine.substring(6); // Ambil data setelah "RELAY:"
+    parseAndApplyRelays(payload);
+    
+    // Kirim balik verifikasi status (ACK) ke konsol HMI
+    Serial.print("ACK_OK:STATES=");
+    Serial.println(payload);
+    
+    digitalWrite(LED_INDICATOR, LOW);
+  }
+}
+
 void loop() {
   // --- KESELAMATAN LEVEL PERTAMA: PANTAU TOMBOL EMERGENCY DARURAT ---
   // Karena menggunakan INPUT_PULLUP, saat ditekan maka saklar akan mengalirkan Ground, membaca LOW.
@@ -162,25 +192,20 @@ void loop() {
     return;
   }
 
-  // --- KOMUNIKASI SERIAL: TERIMA PERINTAH DARI HMI ---
-  if (Serial.available() > 0) {
-    String inputLine = Serial.readStringUntil('\n');
-    inputLine.trim();
-    
-    // Protokol Frame: "RELAY:1,0,0,1,0..."
-    if (inputLine.startsWith("RELAY:")) {
-      lastHeartbeatTime = millis(); // Segarkan watchdog timer
-      digitalWrite(LED_INDICATOR, HIGH); // Flash LED visual
-      
-      String payload = inputLine.substring(6); // Ambil data setelah "RELAY:"
-      parseAndApplyRelays(payload);
-      
-      // Kirim balik verifikasi status (ACK) ke konsol HMI
-      Serial.print("ACK_OK:STATES=");
-      Serial.println(payload);
-      
-      delay(2);
-      digitalWrite(LED_INDICATOR, LOW);
+  // --- KOMUNIKASI SERIAL USB (NON-BLOCKING): TERIMA PERINTAH DARI HMI ---
+  while (Serial.available() > 0) {
+    char c = (char)Serial.read();
+    if (c == '\n' || c == '\r') {
+      if (serialRxPos > 0) {
+        serialRxBuffer[serialRxPos] = '\0';
+        processSerialCommand(String(serialRxBuffer));
+        serialRxPos = 0;
+      }
+    } else if (serialRxPos < (int)sizeof(serialRxBuffer) - 1) {
+      serialRxBuffer[serialRxPos++] = c;
+    } else {
+      // Cegah overflow jika frame rusak
+      serialRxPos = 0;
     }
   }
   

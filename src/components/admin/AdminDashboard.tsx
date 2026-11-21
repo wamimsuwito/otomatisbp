@@ -773,11 +773,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <span className="text-cyan-400 font-bold col-span-full">DESKRIPSI SUMBER DATA OPERASIONAL:</span>
                   {operationMode === 'SIMULASI' ? (
                     <p className="text-slate-400 normal-case leading-normal mt-1">
-                      Sistem berjalan menggunakan simulator berat virtual. Nilai timbangan aggregate, semen, air, dan waiting hopper dihitung secara bertahap oleh timer software. Cocok untuk demo, test, training operator, dan troubleshooting tanpa hardware.
+                      Sistem menggunakan simulator berat timbangan &amp; sensor virtual (tanpa loadcell fisik), namun <strong className="text-amber-300">seluruh 27 output relai Arduino Mega 2560 tetap aktif dan bekerja secara nyata melalui kabel USB</strong> di mode Auto, Semi Auto, Manual, maupun Panel Mimic.
                     </p>
                   ) : (
                     <p className="text-slate-400 normal-case leading-normal mt-1">
-                      Sistem membaca berat aktual dan status level langsung dari Sensor Loadcell yang dikomunikasikan oleh modul Arduino Mega via port serial secara realtime. Animasi timbangan mengikuti pergerakan angka sensor nyata secara presisi.
+                      Sistem membaca berat aktual, tekanan angin, ampere mixer, dan status level langsung dari Sensor Loadcell &amp; Arduino Mega 2560 via kabel USB Serial secara realtime. Seluruh 27 output relai bekerja penuh mengikuti pembacaan sensor nyata.
                     </p>
                   )}
                 </div>
