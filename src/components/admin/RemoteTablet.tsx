@@ -11,7 +11,9 @@ import {
   Settings, 
   Smartphone, 
   Tv, 
-  FileText
+  FileText,
+  Save,
+  CheckCircle2
 } from "lucide-react";
 
 interface ConnectedTablet {
@@ -27,9 +29,18 @@ export const RemoteTablet: React.FC = () => {
   const [allowRemoteControl, setAllowRemoteControl] = useState<boolean>(() => {
     return localStorage.getItem("remote_tablet_allow") !== "false";
   });
-  const [useWifiEncryption, setUseWifiEncryption] = useState<boolean>(true);
-  const [pingInterval, setPingInterval] = useState<number>(1000);
+  const [useWifiEncryption, setUseWifiEncryption] = useState<boolean>(() => {
+    const saved = localStorage.getItem("remote_tablet_encryption");
+    return saved !== null ? saved !== "false" : true;
+  });
+  const [pingInterval, setPingInterval] = useState<number>(() => {
+    const saved = localStorage.getItem("remote_tablet_ping_interval");
+    const num = saved ? parseInt(saved, 10) : 1000;
+    return Number.isFinite(num) ? num : 1000;
+  });
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [isDirty, setIsDirty] = useState(false);
+  const [saveSuccessMsg, setSaveSuccessMsg] = useState<string | null>(null);
   const [localIps, setLocalIps] = useState<string[]>([]);
 
   useEffect(() => {
@@ -51,7 +62,8 @@ export const RemoteTablet: React.FC = () => {
     };
     fetchLocalIps();
   }, []);
-  const [tablets, setTablets] = useState<ConnectedTablet[]>([
+
+  const defaultTablets: ConnectedTablet[] = [
     {
       id: "TAB-01",
       name: "Samsung Galaxy Tab S9 - Control Room 2",
@@ -76,11 +88,30 @@ export const RemoteTablet: React.FC = () => {
       status: "CONNECTED",
       role: "OBSERVER",
     }
-  ]);
+  ];
 
-  useEffect(() => {
+  const [tablets, setTablets] = useState<ConnectedTablet[]>(() => {
+    try {
+      const saved = localStorage.getItem("remote_tablet_devices");
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      }
+    } catch {}
+    return defaultTablets;
+  });
+
+  const handleSaveRemote = () => {
     localStorage.setItem("remote_tablet_allow", allowRemoteControl ? "true" : "false");
-  }, [allowRemoteControl]);
+    localStorage.setItem("remote_tablet_encryption", useWifiEncryption ? "true" : "false");
+    localStorage.setItem("remote_tablet_ping_interval", pingInterval.toString());
+    localStorage.setItem("remote_tablet_devices", JSON.stringify(tablets));
+    setIsDirty(false);
+    setSaveSuccessMsg("Pengaturan Remote Tablet berhasil disimpan!");
+    setTimeout(() => {
+      setSaveSuccessMsg((curr) => (curr === "Pengaturan Remote Tablet berhasil disimpan!" ? null : curr));
+    }, 4000);
+  };
 
   const handleRefresh = () => {
     setIsRefreshing(true);
@@ -114,6 +145,8 @@ export const RemoteTablet: React.FC = () => {
         return t;
       })
     );
+    setIsDirty(true);
+    setSaveSuccessMsg(null);
   };
 
   const disconnectTablet = (id: string) => {
@@ -129,6 +162,8 @@ export const RemoteTablet: React.FC = () => {
         return t;
       })
     );
+    setIsDirty(true);
+    setSaveSuccessMsg(null);
   };
 
   // SVG QR Code helper for beautiful local UI presentation
@@ -184,15 +219,38 @@ export const RemoteTablet: React.FC = () => {
             </h4>
           </div>
           
-          <button 
-            onClick={handleRefresh}
-            disabled={isRefreshing}
-            className="px-3 py-1.5 bg-slate-900 border border-slate-800 hover:border-[#00ffd0]/50 hover:bg-[#00ffd0]/5 text-[10px] font-mono font-black text-[#00ffd0] uppercase rounded transition-all cursor-pointer flex items-center gap-1.5"
-          >
-            <RefreshCw size={11} className={isRefreshing ? "animate-spin" : ""} />
-            Pindai Ulang Client
-          </button>
+          <div className="flex items-center gap-2 flex-wrap">
+            {isDirty && (
+              <span className="text-[9px] font-mono font-bold text-amber-300 bg-amber-950/60 border border-amber-500/40 px-2.5 py-1 rounded uppercase">
+                Belum Disimpan
+              </span>
+            )}
+            <button 
+              type="button"
+              onClick={handleRefresh}
+              disabled={isRefreshing}
+              className="px-3 py-1.5 bg-slate-900 border border-slate-800 hover:border-[#00ffd0]/50 hover:bg-[#00ffd0]/5 text-[10px] font-mono font-black text-[#00ffd0] uppercase rounded transition-all cursor-pointer flex items-center gap-1.5"
+            >
+              <RefreshCw size={11} className={isRefreshing ? "animate-spin" : ""} />
+              Pindai Ulang Client
+            </button>
+            <button
+              type="button"
+              onClick={handleSaveRemote}
+              className="px-4 py-1.5 bg-[#00ffd0]/15 hover:bg-[#00ffd0]/25 border border-[#00ffd0]/60 hover:border-[#00ffd0] text-[#00ffd0] text-[10px] font-sans font-black uppercase tracking-wider rounded transition-all cursor-pointer flex items-center gap-1.5 shadow-[0_0_10px_rgba(0,255,208,0.18)]"
+            >
+              <Save size={12} />
+              Simpan Pengaturan
+            </button>
+          </div>
         </div>
+
+        {saveSuccessMsg && (
+          <div className="bg-emerald-950/75 border border-emerald-500/60 p-3 rounded-[5px] flex items-center gap-2.5 text-emerald-300 text-[10px] font-mono font-bold uppercase">
+            <CheckCircle2 size={16} className="text-emerald-400 shrink-0" />
+            <span>{saveSuccessMsg}</span>
+          </div>
+        )}
 
         <p className="text-[10px] font-mono text-slate-400 uppercase leading-relaxed max-w-2xl">
           Modul ini mengelola konektivitas tablet operator lapangan, supervisor yard, serta client mobile yang memonitor atau mengontrol aktivitas batching plant secara nirkabel (Local Wi-Fi Network).
@@ -212,7 +270,12 @@ export const RemoteTablet: React.FC = () => {
                 <div className="flex items-center justify-between">
                   <span className="text-[9.5px] font-mono text-slate-400 uppercase font-black">Izinkan Remote Control</span>
                   <button
-                    onClick={() => setAllowRemoteControl(!allowRemoteControl)}
+                    type="button"
+                    onClick={() => {
+                      setAllowRemoteControl(!allowRemoteControl);
+                      setIsDirty(true);
+                      setSaveSuccessMsg(null);
+                    }}
                     className={`text-[8.5px] font-black px-2.5 py-1 rounded transition-all cursor-pointer font-mono ${
                       allowRemoteControl 
                         ? 'bg-[#00ffd0] text-black font-extrabold' 
@@ -232,7 +295,12 @@ export const RemoteTablet: React.FC = () => {
                 <div className="flex items-center justify-between">
                   <span className="text-[9.5px] font-mono text-slate-400 uppercase font-black">Enkripsi Jalur Wi-Fi</span>
                   <button
-                    onClick={() => setUseWifiEncryption(!useWifiEncryption)}
+                    type="button"
+                    onClick={() => {
+                      setUseWifiEncryption(!useWifiEncryption);
+                      setIsDirty(true);
+                      setSaveSuccessMsg(null);
+                    }}
                     className={`text-[8.5px] font-black px-2.5 py-1 rounded transition-all cursor-pointer font-mono ${
                       useWifiEncryption 
                         ? 'bg-blue-600/20 border border-blue-500 text-[#00e5ff] font-extrabold' 
@@ -253,7 +321,11 @@ export const RemoteTablet: React.FC = () => {
                 <div className="relative">
                   <select
                     value={pingInterval}
-                    onChange={(e) => setPingInterval(Number(e.target.value))}
+                    onChange={(e) => {
+                      setPingInterval(Number(e.target.value));
+                      setIsDirty(true);
+                      setSaveSuccessMsg(null);
+                    }}
                     className="bg-[#05080e] border border-slate-800 focus:border-cyan-500 text-[#00ffd0] text-xs font-mono font-bold p-1.5 rounded outline-none w-full cursor-pointer uppercase"
                   >
                     <option value={500}>500 ms (Amat Responsif)</option>

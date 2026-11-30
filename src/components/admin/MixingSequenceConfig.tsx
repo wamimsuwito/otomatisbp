@@ -1,5 +1,5 @@
-import React, { useState } from "react";
-import { Sliders, AlertTriangle, Play, CheckCircle, Info, Zap, HelpCircle, ArrowRight, ShieldAlert } from "lucide-react";
+import React, { useState, useEffect } from "react";
+import { Sliders, AlertTriangle, Play, CheckCircle, Info, Zap, HelpCircle, ArrowRight, ShieldAlert, Save } from "lucide-react";
 
 export interface MixingSequenceItem {
   nomor: 1 | 2; // 1 = ON_SAND_DISCHARGE_START, 2 = ON_SAND_DISCHARGE_COMPLETE
@@ -348,9 +348,20 @@ const MaterialSequenceEngine: React.FC<MaterialSequenceEngineProps> = ({ mixingS
 };
 
 // Subcomponent 5: MixingSequenceTable (The core interactive card configurator)
-export const MixingSequenceTable: React.FC<MixingSequenceConfigProps> = ({
+interface MixingSequenceTableProps {
+  mixingSequence: MixingSequence;
+  setDraftSequence: React.Dispatch<React.SetStateAction<MixingSequence>>;
+  onSaveSequence: () => void;
+  isDirty: boolean;
+  saveSuccessMsg: string | null;
+}
+
+export const MixingSequenceTable: React.FC<MixingSequenceTableProps> = ({
   mixingSequence,
-  setMixingSequence
+  setDraftSequence,
+  onSaveSequence,
+  isDirty,
+  saveSuccessMsg
 }) => {
   const [warningMessage, setWarningMessage] = useState<string | null>(null);
 
@@ -368,14 +379,10 @@ export const MixingSequenceTable: React.FC<MixingSequenceConfigProps> = ({
       return;
     }
     
-    setMixingSequence(prev => {
-      const updated = {
-        ...prev,
-        [mat]: { ...prev[mat], nomor: mode }
-      };
-      localStorage.setItem('hmi_mixing_sequence', JSON.stringify(updated));
-      return updated;
-    });
+    setDraftSequence(prev => ({
+      ...prev,
+      [mat]: { ...prev[mat], nomor: mode }
+    }));
     setWarningMessage(null);
   };
 
@@ -391,14 +398,10 @@ export const MixingSequenceTable: React.FC<MixingSequenceConfigProps> = ({
       return;
     }
 
-    setMixingSequence(prev => {
-      const updated = {
-        ...prev,
-        [mat]: { ...prev[mat], timer: seconds }
-      };
-      localStorage.setItem('hmi_mixing_sequence', JSON.stringify(updated));
-      return updated;
-    });
+    setDraftSequence(prev => ({
+      ...prev,
+      [mat]: { ...prev[mat], timer: seconds }
+    }));
     setWarningMessage(null);
   };
 
@@ -414,7 +417,7 @@ export const MixingSequenceTable: React.FC<MixingSequenceConfigProps> = ({
     <div className="flex-1 flex flex-col gap-4 overflow-y-auto pr-1">
       {/* Table grid layout card */}
       <div className="bg-[#0b1322] border border-slate-850 rounded-[4px] p-4 flex flex-col relative">
-        <div className="flex items-center justify-between mb-4 pb-2 border-b border-slate-900">
+        <div className="flex items-center justify-between mb-4 pb-2 border-b border-slate-900 flex-wrap gap-2">
           <div className="flex flex-col text-left">
             <div className="flex items-center gap-2 text-cyan-400">
               <Sliders size={15} className="text-[#00e5ff]" />
@@ -424,11 +427,29 @@ export const MixingSequenceTable: React.FC<MixingSequenceConfigProps> = ({
               Parameter waktu tunda dan mode discharge yang berjalan pada PLC sequencer mikro.
             </span>
           </div>
-          <div className="flex items-center gap-1 bg-[#102a3a]/80 border border-cyan-800/60 px-2 py-0.5 rounded-[3px]">
-            <CheckCircle size={10} className="text-[#00e5ff]" />
-            <span className="text-[7.5px] font-mono font-black text-cyan-400">PLC SYNC ONLINE</span>
+          <div className="flex items-center gap-2 flex-wrap">
+            {isDirty && (
+              <span className="text-[8.5px] font-mono font-bold text-amber-300 bg-amber-950/60 border border-amber-500/40 px-2 py-1 rounded-[3px] uppercase">
+                Belum Disimpan
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={onSaveSequence}
+              className="flex items-center gap-1.5 bg-[#00ffd0]/15 hover:bg-[#00ffd0]/25 border border-[#00ffd0]/60 hover:border-[#00ffd0] text-[#00ffd0] px-3.5 py-1.5 rounded-[4px] text-[9.5px] font-sans font-black uppercase tracking-wider transition-all cursor-pointer shadow-[0_0_10px_rgba(0,255,208,0.18)]"
+            >
+              <Save size={12} />
+              Simpan Urutan Mixing
+            </button>
           </div>
         </div>
+
+        {saveSuccessMsg && (
+          <div className="mb-3 bg-emerald-950/75 border border-emerald-500/60 p-2.5 rounded-[4px] flex items-center gap-2 text-emerald-300 text-[9.5px] font-mono font-bold uppercase">
+            <CheckCircle size={15} className="text-emerald-400 shrink-0" />
+            <span>{saveSuccessMsg}</span>
+          </div>
+        )}
 
         {/* Industrial style Table */}
         <div className="overflow-x-auto">
@@ -530,18 +551,39 @@ export const MixingSequenceConfig: React.FC<MixingSequenceConfigProps> = ({
   mixingSequence,
   setMixingSequence
 }) => {
+  const [draftSequence, setDraftSequence] = useState<MixingSequence>(mixingSequence);
+  const [saveSuccessMsg, setSaveSuccessMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    setDraftSequence(mixingSequence);
+  }, [mixingSequence]);
+
+  const isDirty = JSON.stringify(draftSequence) !== JSON.stringify(mixingSequence);
+
+  const handleSaveSequence = () => {
+    setMixingSequence(draftSequence);
+    localStorage.setItem('hmi_mixing_sequence', JSON.stringify(draftSequence));
+    setSaveSuccessMsg("Konfigurasi Urutan Mixing berhasil disimpan!");
+    setTimeout(() => {
+      setSaveSuccessMsg((curr) => (curr === "Konfigurasi Urutan Mixing berhasil disimpan!" ? null : curr));
+    }, 4000);
+  };
+
   return (
     <div className="flex-1 flex flex-col gap-4 min-h-0 overflow-hidden">
       {/* Top scheduler timeline Gantt chart map */}
       <div className="shrink-0">
-        <DischargeScheduler mixingSequence={mixingSequence} />
+        <DischargeScheduler mixingSequence={draftSequence} />
       </div>
 
       {/* Main configuration grid table */}
       <div className="flex-1 min-h-0 flex flex-col">
         <MixingSequenceTable
-          mixingSequence={mixingSequence}
-          setMixingSequence={setMixingSequence}
+          mixingSequence={draftSequence}
+          setDraftSequence={setDraftSequence}
+          onSaveSequence={handleSaveSequence}
+          isDirty={isDirty}
+          saveSuccessMsg={saveSuccessMsg}
         />
       </div>
     </div>

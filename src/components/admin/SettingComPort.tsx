@@ -584,9 +584,9 @@ export const SettingComPort: React.FC = () => {
         >
           <CheckCircle size={20} className="text-emerald-400 shrink-0" />
           <div className="text-left">
-            <h5 className="text-[10px] font-sans font-black text-white uppercase tracking-wider">SIAP DISIMPAN</h5>
+            <h5 className="text-[10px] font-sans font-black text-white uppercase tracking-wider">BERHASIL DISIMPAN</h5>
             <p className="text-[8.5px] font-mono text-emerald-200 uppercase mt-0.2">
-              State com-settings.json sukses ditulis ke local storage & disinkronisasikan ke daemon Electron.
+              Konfigurasi COM &amp; Port sukses disimpan ke penyimpanan lokal &amp; disinkronkan ke sistem.
             </p>
           </div>
         </motion.div>

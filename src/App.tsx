@@ -35,7 +35,8 @@ import {
   Send,
   Clock,
   Sliders,
-  Usb
+  Usb,
+  Save
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { LoginModal } from "./components/admin/LoginModal";
@@ -4760,10 +4761,23 @@ export default function App() {
     const s = localStorage.getItem('min_mixer_gate_open_time');
     return s ? parseInt(s, 10) : 10;
   });
+  const [draftMinMixerGateOpenTime, setDraftMinMixerGateOpenTime] = useState<number>(minMixerGateOpenTime);
+  const [minMixerGateSaved, setMinMixerGateSaved] = useState<boolean>(false);
+  const [hmiSaveToast, setHmiSaveToast] = useState<string | null>(null);
+  const [plantRegError, setPlantRegError] = useState<string | null>(null);
+
+  const triggerHmiToast = (msg: string) => {
+    setHmiSaveToast(msg);
+    setTimeout(() => {
+      setHmiSaveToast((curr) => (curr === msg ? null : curr));
+    }, 3500);
+  };
+
   const minMixerGateOpenTimeRef = useRef(minMixerGateOpenTime);
   useEffect(() => {
     localStorage.setItem('min_mixer_gate_open_time', minMixerGateOpenTime.toString());
     minMixerGateOpenTimeRef.current = minMixerGateOpenTime;
+    setDraftMinMixerGateOpenTime(minMixerGateOpenTime);
   }, [minMixerGateOpenTime]);
 
   const [manualStartTime, setManualStartTime] = useState<string>(() => {
@@ -6553,12 +6567,12 @@ export default function App() {
           air: Math.round(targetAir)
         },
         actuals: {
-          pasir1: Math.round(semiAccumActualsRef.current.pasir1 || targetPasir1),
-          pasir2: Math.round(semiAccumActualsRef.current.pasir2 || targetPasir2),
-          batu1: Math.round(semiAccumActualsRef.current.batu1 || targetBatu1),
-          batu2: Math.round(semiAccumActualsRef.current.batu2 || targetBatu2),
-          semen: Math.round(semiAccumActualsRef.current.semen || targetSemen),
-          air: Math.round(semiAccumActualsRef.current.air || targetAir)
+          pasir1: Math.round(semiAccumActualsRef.current.pasir1 || 0),
+          pasir2: Math.round(semiAccumActualsRef.current.pasir2 || 0),
+          batu1: Math.round(semiAccumActualsRef.current.batu1 || 0),
+          batu2: Math.round(semiAccumActualsRef.current.batu2 || 0),
+          semen: Math.round(semiAccumActualsRef.current.semen || 0),
+          air: Math.round(semiAccumActualsRef.current.air || 0)
         },
         status: 'sukses',
         volume: totalVol,
@@ -6889,7 +6903,23 @@ export default function App() {
           ]);
 
           if (nextB >= targetBatchRef.current) {
+            // Clear current cycle refs so saveManualLog does not double-count the final batch already added to semiAccumActualsRef
+            manualPasir1Ref.current = 0;
+            manualPasir2Ref.current = 0;
+            manualBatu1Ref.current = 0;
+            manualBatu2Ref.current = 0;
+            manualSemenRef.current = 0;
+            manualAirRef.current = 0;
+            manualPeakPasirRef.current = 0;
+            manualPeakBatuRef.current = 0;
+            manualPeakSemenRef.current = 0;
+            manualPeakAirRef.current = 0;
+
             stopBatch();
+            wasPasir1EverOpenedRef.current = false;
+            wasPasir2EverOpenedRef.current = false;
+            wasBatu1EverOpenedRef.current = false;
+            wasBatu2EverOpenedRef.current = false;
             setIsDone(true);
             setRelayLogs(prev => [
               {
@@ -9947,14 +9977,6 @@ export default function App() {
       targetBatu2 = 0;
     }
 
-    // Safety fallback: if batch completed, ensure actuals never collapse to 0
-    if (actP1 === 0 && targetPasir1 > 0) actP1 = targetPasir1;
-    if (actP2 === 0 && targetPasir2 > 0) actP2 = targetPasir2;
-    if (actB1 === 0 && targetBatu1 > 0) actB1 = targetBatu1;
-    if (actB2 === 0 && targetBatu2 > 0) actB2 = targetBatu2;
-    if (actSemen === 0 && targetSemen > 0) actSemen = targetSemen;
-    if (actAir === 0 && targetAir > 0) actAir = targetAir;
-
     const manualLog: BatchLog = {
       id: batchId || Math.random().toString(36).substring(7).toUpperCase(),
       timestamp: new Date(),
@@ -10144,13 +10166,17 @@ export default function App() {
       (Number(actuals.semen) || 0) + 
       (Number(actuals.air) || 0) === 0;
 
-    // Use actuals if recorded; if historical/empty log had 0, display target as realization so it doesn't show 0 with full minus deviation
-    const actPasir1 = (!isAllActualsZero && actuals.pasir1 !== undefined && actuals.pasir1 !== null && actuals.pasir1 > 0) ? actuals.pasir1 : targets.pasir1;
-    const actPasir2 = (!isAllActualsZero && actuals.pasir2 !== undefined && actuals.pasir2 !== null && actuals.pasir2 > 0) ? actuals.pasir2 : targets.pasir2;
-    const actBatu1 = (!isAllActualsZero && actuals.batu1 !== undefined && actuals.batu1 !== null && actuals.batu1 > 0) ? actuals.batu1 : targets.batu1;
-    const actBatu2 = (!isAllActualsZero && actuals.batu2 !== undefined && actuals.batu2 !== null && actuals.batu2 > 0) ? actuals.batu2 : targets.batu2;
-    const actSemen = (!isAllActualsZero && actuals.semen !== undefined && actuals.semen !== null && actuals.semen > 0) ? actuals.semen : targets.semen;
-    const actAir = (!isAllActualsZero && actuals.air !== undefined && actuals.air !== null && actuals.air > 0) ? actuals.air : targets.air;
+    const rawMode = (log.productionMode || "AUTO").toUpperCase();
+    const modeLabel = rawMode === 'SEMI_AUTO' || rawMode === 'SEMI-AUTO' ? 'SEMI-AUTO' : (rawMode === 'AUTO' ? 'AUTO' : 'MANUAL');
+    const isManualOrHasActuals = rawMode === 'MANUAL' || rawMode === 'SEMI_AUTO' || rawMode === 'SEMI-AUTO' || !isAllActualsZero;
+
+    // Use actuals directly when recorded or in MANUAL/SEMI-AUTO modes so unweighed materials remain 0
+    const actPasir1 = isManualOrHasActuals ? (Number(actuals.pasir1) || 0) : targets.pasir1;
+    const actPasir2 = isManualOrHasActuals ? (Number(actuals.pasir2) || 0) : targets.pasir2;
+    const actBatu1 = isManualOrHasActuals ? (Number(actuals.batu1) || 0) : targets.batu1;
+    const actBatu2 = isManualOrHasActuals ? (Number(actuals.batu2) || 0) : targets.batu2;
+    const actSemen = isManualOrHasActuals ? (Number(actuals.semen) || 0) : targets.semen;
+    const actAir = isManualOrHasActuals ? (Number(actuals.air) || 0) : targets.air;
 
     const computeDev = (act: any, tgt: any) => {
       const a = Number(act) || 0;
@@ -10172,9 +10198,6 @@ export default function App() {
       const text = Number.isInteger(rounded) ? Math.abs(rounded).toString() : Math.abs(rounded).toFixed(1);
       return rounded > 0 ? `+${text}` : `-${text}`;
     };
-
-    const rawMode = (log.productionMode || "AUTO").toUpperCase();
-    const modeLabel = rawMode === 'SEMI_AUTO' || rawMode === 'SEMI-AUTO' ? 'SEMI-AUTO' : (rawMode === 'AUTO' ? 'AUTO' : 'MANUAL');
 
     const printTime = new Date().toLocaleString('id-ID', {
       year: 'numeric', month: 'numeric', day: 'numeric',
@@ -11293,17 +11316,25 @@ export default function App() {
               />
             </div>
 
+            {plantRegError && (
+              <div className="bg-rose-950/80 border border-rose-500/60 text-rose-200 px-3 py-2 rounded text-[10px] font-mono font-bold uppercase text-center">
+                {plantRegError}
+              </div>
+            )}
+
             <button
+              type="button"
               onClick={() => {
-                if (!plantCompany || !plantId || !plantName) {
-                  alert("Kesalahan: Silakan lengkapi semua kolom identitas plant.");
+                if (!plantCompany.trim() || !plantId.trim() || !plantName.trim()) {
+                  setPlantRegError("Silakan lengkapi Perusahaan Induk, Kode Plant, dan Nama Cabang Plant.");
                   return;
                 }
 
-                localStorage.setItem('plant_id', plantId);
-                localStorage.setItem('plant_name', plantName);
-                localStorage.setItem('plant_company', plantCompany);
-                localStorage.setItem('plant_address', plantAddress);
+                setPlantRegError(null);
+                localStorage.setItem('plant_id', plantId.trim());
+                localStorage.setItem('plant_name', plantName.trim());
+                localStorage.setItem('plant_company', plantCompany.trim());
+                localStorage.setItem('plant_address', plantAddress.trim());
                 localStorage.setItem('plant_registered', 'true');
                 localStorage.setItem('plant_registered_at', new Date().toISOString());
 
@@ -11714,6 +11745,21 @@ export default function App() {
           )}
         </AnimatePresence>
 
+        {/* Global HMI Save Confirmation Toast */}
+        <AnimatePresence>
+          {hmiSaveToast && (
+            <motion.div
+              initial={{ opacity: 0, y: -16 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -16 }}
+              className="fixed top-4 left-1/2 -translate-x-1/2 z-[1200] bg-emerald-950/95 border border-emerald-400/70 text-emerald-200 px-4 py-2 rounded-[6px] shadow-[0_8px_24px_rgba(16,185,129,0.28)] flex items-center gap-2 text-[11px] font-mono font-bold uppercase tracking-wide pointer-events-none"
+            >
+              <CheckCircle2 size={15} className="text-emerald-400 shrink-0" />
+              <span>{hmiSaveToast}</span>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
         {/* Moisture Control Modal Overlay */}
         <MoistureControlModal
           isOpen={isMoistureOpen}
@@ -11747,6 +11793,7 @@ export default function App() {
             }
 
             setIsMoistureOpen(false);
+            triggerHmiToast("Pengaturan Moisture Control berhasil disimpan");
           }}
           currentPasir={pasirMoisture}
           currentBatu={batuMoisture}
@@ -11770,6 +11817,7 @@ export default function App() {
             setQuarryBatu1(b1);
             setQuarryBatu2(b2);
             setIsQuarryOpen(false);
+            triggerHmiToast("Data Quarry Aggregate berhasil disimpan");
           }}
           currentPasir1={quarryPasir1}
           currentPasir2={quarryPasir2}
@@ -12948,28 +12996,65 @@ export default function App() {
               <div className="flex flex-col gap-1.5 space-y-1.5 pt-0.5 text-[8px] font-sans font-medium">
                 {/* Minimum Mixer Gate Open Time */}
                 <div className="flex flex-col gap-0.5">
-                  <div className="flex justify-between text-slate-400">
+                  <div className="flex justify-between items-center text-slate-400">
                     <span>MIN MIXER GATE OPEN TIME</span>
-                    <span className="text-amber-400 font-black font-mono">{minMixerGateOpenTime} DETIK</span>
+                    <div className="flex items-center gap-1.5">
+                      {minMixerGateSaved && (
+                        <span className="text-[7px] font-mono font-black text-emerald-400 bg-emerald-950/70 border border-emerald-500/40 px-1 py-0.2 rounded">
+                          ✓ TERSIMPAN
+                        </span>
+                      )}
+                      <span className="text-amber-400 font-black font-mono">{draftMinMixerGateOpenTime} DETIK</span>
+                    </div>
                   </div>
                   <div className="flex items-center gap-1">
                     <button 
-                      onClick={() => setMinMixerGateOpenTime(p => Math.max(1, p - 1))}
+                      type="button"
+                      onClick={() => {
+                        setDraftMinMixerGateOpenTime(p => Math.max(1, p - 1));
+                        setMinMixerGateSaved(false);
+                      }}
                       disabled={isRunning}
                       className="w-4 h-4 bg-slate-800 rounded flex items-center justify-center text-[9px] font-extrabold hover:bg-slate-700 disabled:opacity-45 text-white cursor-pointer py-0 px-0 pt-0 pb-0"
                     >-</button>
                     <input 
                       type="range" min="1" max="30" step="1"
-                      value={minMixerGateOpenTime} 
-                      onChange={(e) => setMinMixerGateOpenTime(parseInt(e.target.value, 10))}
+                      value={draftMinMixerGateOpenTime} 
+                      onChange={(e) => {
+                        setDraftMinMixerGateOpenTime(parseInt(e.target.value, 10));
+                        setMinMixerGateSaved(false);
+                      }}
                       disabled={isRunning}
                       className="flex-1 accent-amber-400 h-0.5 bg-slate-900 rounded-lg appearance-none cursor-pointer disabled:opacity-45"
                     />
                     <button 
-                      onClick={() => setMinMixerGateOpenTime(p => Math.min(30, p + 1))}
+                      type="button"
+                      onClick={() => {
+                        setDraftMinMixerGateOpenTime(p => Math.min(30, p + 1));
+                        setMinMixerGateSaved(false);
+                      }}
                       disabled={isRunning}
                       className="w-4 h-4 bg-slate-800 rounded flex items-center justify-center text-[9px] font-extrabold hover:bg-slate-700 disabled:opacity-45 text-white cursor-pointer py-0 px-0 pt-0 pb-0"
                     >+</button>
+                    <button
+                      type="button"
+                      disabled={isRunning}
+                      onClick={() => {
+                        setMinMixerGateOpenTime(draftMinMixerGateOpenTime);
+                        localStorage.setItem('min_mixer_gate_open_time', draftMinMixerGateOpenTime.toString());
+                        setMinMixerGateSaved(true);
+                        triggerHmiToast(`Min Mixer Gate Open Time (${draftMinMixerGateOpenTime}s) tersimpan`);
+                        setTimeout(() => setMinMixerGateSaved(false), 3000);
+                      }}
+                      className={`px-1.5 py-0.5 rounded text-[7.5px] font-sans font-black uppercase flex items-center gap-0.5 border transition-all cursor-pointer disabled:opacity-45 ${
+                        draftMinMixerGateOpenTime !== minMixerGateOpenTime
+                          ? 'bg-amber-500 text-black border-amber-400 animate-pulse'
+                          : 'bg-[#00ffd0]/15 hover:bg-[#00ffd0]/25 text-[#00ffd0] border-[#00ffd0]/40'
+                      }`}
+                    >
+                      <Save size={8} />
+                      Simpan
+                    </button>
                   </div>
                   <p className="text-[7.5px] text-slate-500 font-sans italic pt-0.5 leading-normal">
                     * Untuk mendaftarkan siklus completedBatch secara otomatis dalam Mode Manual.

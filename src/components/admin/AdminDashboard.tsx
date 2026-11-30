@@ -33,7 +33,9 @@ import {
   Globe,
   Cloud,
   Laptop,
-  Building2
+  Building2,
+  Save,
+  CheckCircle2
 } from "lucide-react";
 
 interface BatchLog {
@@ -200,6 +202,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [bpNameInput, setBpNameInput] = useState(() => localStorage.getItem("batching_plant_name") || batchingPlantName || "BATCHING PLANT BP-01 PKU");
   const [bpCodeInput, setBpCodeInput] = useState(() => localStorage.getItem("batching_plant_code") || batchingPlantCode || "PKU-BP#1");
   const [bpNamingSavedMsg, setBpNamingSavedMsg] = useState<string | null>(null);
+  const [systemSettingSavedMsg, setSystemSettingSavedMsg] = useState<string | null>(null);
+  const [capacitySavedMsg, setCapacitySavedMsg] = useState<string | null>(null);
+  const [companySavedMsg, setCompanySavedMsg] = useState<string | null>(null);
+  const [plantIdentitySavedMsg, setPlantIdentitySavedMsg] = useState<string | null>(null);
+  const [cloudSyncSavedMsg, setCloudSyncSavedMsg] = useState<string | null>(null);
   const [isSyncingSimulated, setIsSyncingSimulated] = useState(false);
   const [syncHistoryLogs, setSyncHistoryLogs] = useState<string[]>(() => {
     return [
@@ -207,6 +214,163 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       `[${new Date().toLocaleTimeString()}] DATABASE LOKAL AKTIF: Mengantre data offline.`
     ];
   });
+
+  // Draft states for Setting -> Tipe Sistem & Hopper
+  const defaultGates: FlowControlGatesConfig = {
+    pasir1: { gateOnTime: 1000, gateOffTime: 1000 },
+    pasir2: { gateOnTime: 1000, gateOffTime: 1000 },
+    batu1: { gateOnTime: 1000, gateOffTime: 1000 },
+    batu2: { gateOnTime: 1000, gateOffTime: 1000 },
+  };
+  const [draftBatchingMode, setDraftBatchingMode] = useState<'SYSTEM_1' | 'SYSTEM_2' | 'SYSTEM_3'>(batchingPlantMode);
+  const [draftFlowControlGates, setDraftFlowControlGates] = useState<FlowControlGatesConfig>(flowControlGates || defaultGates);
+  const [draftWaitingHopperEnabled, setDraftWaitingHopperEnabled] = useState<boolean>(waitingHopperEnabled);
+  const [draftWaitingHopperPulseOn, setDraftWaitingHopperPulseOn] = useState<number>(waitingHopperPulseOn);
+  const [draftWaitingHopperPulseOff, setDraftWaitingHopperPulseOff] = useState<number>(waitingHopperPulseOff);
+  const [draftWaitingHopperWaterDelay, setDraftWaitingHopperWaterDelay] = useState<number>(waitingHopperWaterDelay);
+  const [draftWaitingHopperWaterPrecharge, setDraftWaitingHopperWaterPrecharge] = useState<number>(waitingHopperWaterPrecharge);
+  const [draftOperationMode, setDraftOperationMode] = useState<'SIMULASI' | 'PRODUKSI'>(operationMode);
+  const [draftJumlahSilo, setDraftJumlahSilo] = useState<number>(jumlahSilo);
+
+  useEffect(() => {
+    setDraftBatchingMode(batchingPlantMode);
+  }, [batchingPlantMode]);
+  useEffect(() => {
+    if (flowControlGates) setDraftFlowControlGates(flowControlGates);
+  }, [flowControlGates]);
+  useEffect(() => {
+    setDraftWaitingHopperEnabled(waitingHopperEnabled);
+  }, [waitingHopperEnabled]);
+  useEffect(() => {
+    setDraftWaitingHopperPulseOn(waitingHopperPulseOn);
+  }, [waitingHopperPulseOn]);
+  useEffect(() => {
+    setDraftWaitingHopperPulseOff(waitingHopperPulseOff);
+  }, [waitingHopperPulseOff]);
+  useEffect(() => {
+    setDraftWaitingHopperWaterDelay(waitingHopperWaterDelay);
+  }, [waitingHopperWaterDelay]);
+  useEffect(() => {
+    setDraftWaitingHopperWaterPrecharge(waitingHopperWaterPrecharge);
+  }, [waitingHopperWaterPrecharge]);
+  useEffect(() => {
+    setDraftOperationMode(operationMode);
+  }, [operationMode]);
+  useEffect(() => {
+    setDraftJumlahSilo(jumlahSilo);
+  }, [jumlahSilo]);
+
+  const isSystemDirty =
+    draftBatchingMode !== batchingPlantMode ||
+    JSON.stringify(draftFlowControlGates) !== JSON.stringify(flowControlGates || defaultGates) ||
+    draftWaitingHopperEnabled !== waitingHopperEnabled ||
+    draftWaitingHopperPulseOn !== waitingHopperPulseOn ||
+    draftWaitingHopperPulseOff !== waitingHopperPulseOff ||
+    draftWaitingHopperWaterDelay !== waitingHopperWaterDelay ||
+    draftWaitingHopperWaterPrecharge !== waitingHopperWaterPrecharge ||
+    draftOperationMode !== operationMode ||
+    draftJumlahSilo !== jumlahSilo;
+
+  const handleSaveSystemSettings = () => {
+    setBatchingPlantMode?.(draftBatchingMode);
+    setFlowControlGates?.(draftFlowControlGates);
+    setWaitingHopperEnabled?.(draftWaitingHopperEnabled);
+    setWaitingHopperPulseOn?.(draftWaitingHopperPulseOn);
+    setWaitingHopperPulseOff?.(draftWaitingHopperPulseOff);
+    setWaitingHopperWaterDelay?.(draftWaitingHopperWaterDelay);
+    setWaitingHopperWaterPrecharge?.(draftWaitingHopperWaterPrecharge);
+    setOperationMode?.(draftOperationMode);
+    setJumlahSilo?.(draftJumlahSilo);
+
+    localStorage.setItem('batching_plant_mode', draftBatchingMode);
+    localStorage.setItem('flow_control_gates_config', JSON.stringify(draftFlowControlGates));
+    localStorage.setItem('waiting_hopper_enabled', draftWaitingHopperEnabled ? 'true' : 'false');
+    localStorage.setItem('waiting_hopper_pulse_on', draftWaitingHopperPulseOn.toString());
+    localStorage.setItem('waiting_hopper_pulse_off', draftWaitingHopperPulseOff.toString());
+    localStorage.setItem('waiting_hopper_water_delay', draftWaitingHopperWaterDelay.toString());
+    localStorage.setItem('waiting_hopper_water_precharge', draftWaitingHopperWaterPrecharge.toString());
+    localStorage.setItem('operation_mode', draftOperationMode);
+    localStorage.setItem('jumlah_silo', draftJumlahSilo.toString());
+
+    const msg = "Pengaturan Tipe Sistem & Hopper berhasil disimpan!";
+    setSystemSettingSavedMsg(msg);
+    setTimeout(() => {
+      setSystemSettingSavedMsg((curr) => (curr === msg ? null : curr));
+    }, 4000);
+  };
+
+  // Draft states for Setting -> Kapasitas Timbangan
+  const getFallbackCap = () => ({
+    pasir: batchingPlantMode === 'SYSTEM_3' ? 15000 : 5000,
+    batu: batchingPlantMode === 'SYSTEM_3' ? 20000 : 5000,
+    semen: 2000,
+    air: 1000,
+    mixerGeometris: 4.0,
+    mixerMaxMixing: 3.5,
+  });
+  const [draftCapacities, setDraftCapacities] = useState(scaleCapacities || getFallbackCap());
+
+  useEffect(() => {
+    if (scaleCapacities) {
+      setDraftCapacities(scaleCapacities);
+    }
+  }, [scaleCapacities, batchingPlantMode]);
+
+  const isCapacityDirty = JSON.stringify(draftCapacities) !== JSON.stringify(scaleCapacities || getFallbackCap());
+
+  const handleSaveCapacities = () => {
+    setScaleCapacities?.(draftCapacities);
+    const msg = "Pengaturan Kapasitas Timbangan berhasil disimpan!";
+    setCapacitySavedMsg(msg);
+    setTimeout(() => {
+      setCapacitySavedMsg((curr) => (curr === msg ? null : curr));
+    }, 4000);
+  };
+
+  // Draft states for Pengaturan Perusahaan
+  const [draftCompanyName, setDraftCompanyName] = useState(companyName);
+  const [draftCompanyTagline, setDraftCompanyTagline] = useState(companyTagline);
+  const [draftCompanyLogo, setDraftCompanyLogo] = useState(companyLogo);
+
+  useEffect(() => {
+    setDraftCompanyName(companyName);
+  }, [companyName]);
+  useEffect(() => {
+    setDraftCompanyTagline(companyTagline);
+  }, [companyTagline]);
+  useEffect(() => {
+    setDraftCompanyLogo(companyLogo);
+  }, [companyLogo]);
+
+  const isCompanyDirty =
+    draftCompanyName !== companyName ||
+    draftCompanyTagline !== companyTagline ||
+    draftCompanyLogo !== companyLogo;
+
+  const handleSaveCompanyProfile = () => {
+    const cleanName = (draftCompanyName || "PT FARIKA RIAU PERKASA").trim();
+    const cleanTagline = (draftCompanyTagline || "ONE STOP CONCRETE SOLUTION").trim();
+    setCompanyName(cleanName);
+    setCompanyTagline(cleanTagline);
+    setCompanyLogo(draftCompanyLogo);
+    setPlantCompanyState(cleanName);
+
+    localStorage.setItem('company_name', cleanName);
+    localStorage.setItem('company_tagline', cleanTagline);
+    localStorage.setItem('plant_company', cleanName);
+    if (draftCompanyLogo) {
+      localStorage.setItem('company_logo', draftCompanyLogo);
+    } else {
+      localStorage.removeItem('company_logo');
+    }
+    window.dispatchEvent(new Event("plant_identity_updated"));
+
+    const msg = "Profil & Logo Perusahaan berhasil disimpan!";
+    setCompanySavedMsg(msg);
+    setTimeout(() => {
+      setCompanySavedMsg((curr) => (curr === msg ? null : curr));
+    }, 4000);
+  };
 
   const [currentUser, setCurrentUser] = useState<any>(() => {
     const saved = localStorage.getItem("batching_plant_active_user");
@@ -665,10 +829,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     PILIH TIPE ARSITEKTUR WEIGHING:
                   </label>
                   <select
-                    value={batchingPlantMode}
+                    value={draftBatchingMode}
                     onChange={(e) => {
                       const modeVal = e.target.value as 'SYSTEM_1' | 'SYSTEM_2' | 'SYSTEM_3';
-                      setBatchingPlantMode?.(modeVal);
+                      setDraftBatchingMode(modeVal);
+                      setSystemSettingSavedMsg(null);
                     }}
                     className="bg-[#0a0f18] border border-cyan-800/60 hover:border-cyan-400 text-slate-200 p-2 rounded-[4px] text-xs font-mono font-bold uppercase transition-colors outline-none cursor-pointer"
                   >
@@ -681,17 +846,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 {/* Explanation block of chosen system */}
                 <div className="p-3 bg-slate-900/30 border border-slate-850/55 rounded text-[10px] font-mono uppercase space-y-1.5 leading-relaxed">
                   <span className="text-[#00ffd0] font-bold">DESKRIPSI INTEGRASI SISTEM:</span>
-                  {batchingPlantMode === 'SYSTEM_1' && (
+                  {draftBatchingMode === 'SYSTEM_1' && (
                     <p className="text-slate-400">
                       Sistem Multi-Hopper konvensional. Pasir dan Batu ditimbang secara bersamaan (paralel) menggunakan 2 hopper timbangan terpisah dengan indikator pembacaan mandiri dari sensor loadcell.
                     </p>
                   )}
-                  {batchingPlantMode === 'SYSTEM_2' && (
+                  {draftBatchingMode === 'SYSTEM_2' && (
                     <p className="text-slate-400">
                       Sistem Akumulatif Tunggal. Seluruh aggregate (Pasir 1, Pasir 2, Batu 1, Batu 2) dikerjakan satu per satu secara berurutan masuk ke satu timbangan aggregate memanjang di bawah bin, berat dihitung secara kumulatif bertambah.
                     </p>
                   )}
-                  {batchingPlantMode === 'SYSTEM_3' && (
+                  {draftBatchingMode === 'SYSTEM_3' && (
                     <p className="text-slate-400">
                       Sistem Loss-In-Weight. Aggregate didefinisikan per grup (Grup Pasir & Batu). Berat material di dalam bin dibaca langsung oleh loadcell penyangga. Berat awal berkurang saat pintu gate dibuka secara berdenyut (Pulse Flow Gate ON/OFF) langsung menuju sabuk conveyor.
                     </p>
@@ -700,7 +865,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </div>
 
               {/* Config fields for System 3 if selected */}
-              {batchingPlantMode === 'SYSTEM_3' && flowControlGates && setFlowControlGates && (
+              {draftBatchingMode === 'SYSTEM_3' && (
                 <div className="bg-[#060a12]/80 border border-cyan-900/40 rounded-[5px] p-4 space-y-4">
                   <div className="border-b border-cyan-950/70 pb-2">
                     <span className="text-[10px] font-sans font-black text-rose-400 uppercase tracking-wider block">
@@ -727,16 +892,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               min="100"
                               max="15000"
                               step="50"
-                              value={flowControlGates[key].gateOnTime}
+                              value={draftFlowControlGates[key].gateOnTime}
                               onChange={(e) => {
                                 const val = Math.max(100, parseInt(e.target.value) || 0);
-                                setFlowControlGates({
-                                  ...flowControlGates,
+                                setDraftFlowControlGates({
+                                  ...draftFlowControlGates,
                                   [key]: {
-                                    ...flowControlGates[key],
+                                    ...draftFlowControlGates[key],
                                     gateOnTime: val
                                   }
                                 });
+                                setSystemSettingSavedMsg(null);
                               }}
                               className="bg-[#05080e] border border-slate-800 hover:border-cyan-800 text-emerald-400 text-xs font-mono font-bold p-1 px-1.5 rounded outline-none"
                             />
@@ -749,16 +915,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               min="100"
                               max="15000"
                               step="50"
-                              value={flowControlGates[key].gateOffTime}
+                              value={draftFlowControlGates[key].gateOffTime}
                               onChange={(e) => {
                                 const val = Math.max(100, parseInt(e.target.value) || 0);
-                                setFlowControlGates({
-                                  ...flowControlGates,
+                                setDraftFlowControlGates({
+                                  ...draftFlowControlGates,
                                   [key]: {
-                                    ...flowControlGates[key],
+                                    ...draftFlowControlGates[key],
                                     gateOffTime: val
                                   }
                                 });
+                                setSystemSettingSavedMsg(null);
                               }}
                               className="bg-[#05080e] border border-slate-800 hover:border-cyan-800 text-rose-400 text-xs font-mono font-bold p-1 px-1.5 rounded outline-none"
                             />
@@ -782,38 +949,53 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </span>
                   </div>
                   <button
-                    onClick={() => setWaitingHopperEnabled?.(!waitingHopperEnabled)}
+                    type="button"
+                    onClick={() => {
+                      setDraftWaitingHopperEnabled(!draftWaitingHopperEnabled);
+                      setSystemSettingSavedMsg(null);
+                    }}
                     className={`text-[9px] font-black px-3 py-1 rounded transition-all cursor-pointer select-none leading-none ${
-                      waitingHopperEnabled 
+                      draftWaitingHopperEnabled 
                         ? 'bg-[#00ffd0] hover:bg-[#00e5ff] text-black font-mono font-black' 
                         : 'bg-slate-800 hover:bg-slate-700 text-slate-400 font-mono font-bold'
                     }`}
                   >
-                    {waitingHopperEnabled ? 'AKTIF (ENABLED)' : 'BYPASS (NORMAL)'}
+                    {draftWaitingHopperEnabled ? 'AKTIF (ENABLED)' : 'BYPASS (NORMAL)'}
                   </button>
                 </div>
 
-                {waitingHopperEnabled && (
+                {draftWaitingHopperEnabled && (
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-[9px] font-sans font-medium">
                     {/* Gate Pulse ON Time */}
                     <div className="p-3 bg-slate-950 rounded border border-slate-900 flex flex-col gap-2">
                       <div className="flex justify-between text-slate-400 border-b border-slate-900/50 pb-1 items-center select-none">
                         <span className="font-bold">PULSA VALVE ON</span>
-                        <span className="text-[#00ffd0] font-black font-mono text-xs">{waitingHopperPulseOn}s</span>
+                        <span className="text-[#00ffd0] font-black font-mono text-xs">{draftWaitingHopperPulseOn}s</span>
                       </div>
                       <div className="flex items-center gap-2">
                         <button 
-                          onClick={() => setWaitingHopperPulseOn?.(p => Math.max(0.5, parseFloat((p - 0.5).toFixed(1))))}
+                          type="button"
+                          onClick={() => {
+                            setDraftWaitingHopperPulseOn(p => Math.max(0.5, parseFloat((p - 0.5).toFixed(1))));
+                            setSystemSettingSavedMsg(null);
+                          }}
                           className="w-5 h-5 bg-slate-800 hover:bg-slate-700 rounded flex items-center justify-center font-extrabold text-white text-xs select-none"
                         >-</button>
                         <input 
                           type="range" min="0.5" max="5" step="0.5"
-                          value={waitingHopperPulseOn} 
-                          onChange={(e) => setWaitingHopperPulseOn?.(parseFloat(e.target.value))}
+                          value={draftWaitingHopperPulseOn} 
+                          onChange={(e) => {
+                            setDraftWaitingHopperPulseOn(parseFloat(e.target.value));
+                            setSystemSettingSavedMsg(null);
+                          }}
                           className="flex-1 accent-[#00ffd0] h-1 bg-slate-900 rounded appearance-none cursor-pointer"
                         />
                         <button 
-                          onClick={() => setWaitingHopperPulseOn?.(p => Math.min(5, parseFloat((p + 0.5).toFixed(1))))}
+                          type="button"
+                          onClick={() => {
+                            setDraftWaitingHopperPulseOn(p => Math.min(5, parseFloat((p + 0.5).toFixed(1))));
+                            setSystemSettingSavedMsg(null);
+                          }}
                           className="w-5 h-5 bg-slate-800 hover:bg-slate-700 rounded flex items-center justify-center font-extrabold text-white text-xs select-none"
                         >+</button>
                       </div>
@@ -823,21 +1005,32 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <div className="p-3 bg-slate-950 rounded border border-slate-900 flex flex-col gap-2">
                       <div className="flex justify-between text-slate-400 border-b border-slate-900/50 pb-1 items-center select-none">
                         <span className="font-bold">PULSA VALVE OFF</span>
-                        <span className="text-[#00ffd0] font-black font-mono text-xs">{waitingHopperPulseOff}s</span>
+                        <span className="text-[#00ffd0] font-black font-mono text-xs">{draftWaitingHopperPulseOff}s</span>
                       </div>
                       <div className="flex items-center gap-2">
                         <button 
-                          onClick={() => setWaitingHopperPulseOff?.(p => Math.max(0.5, parseFloat((p - 0.5).toFixed(1))))}
+                          type="button"
+                          onClick={() => {
+                            setDraftWaitingHopperPulseOff(p => Math.max(0.5, parseFloat((p - 0.5).toFixed(1))));
+                            setSystemSettingSavedMsg(null);
+                          }}
                           className="w-5 h-5 bg-slate-800 hover:bg-slate-700 rounded flex items-center justify-center font-extrabold text-white text-xs select-none"
                         >-</button>
                         <input 
                           type="range" min="0.5" max="5" step="0.5"
-                          value={waitingHopperPulseOff} 
-                          onChange={(e) => setWaitingHopperPulseOff?.(parseFloat(e.target.value))}
+                          value={draftWaitingHopperPulseOff} 
+                          onChange={(e) => {
+                            setDraftWaitingHopperPulseOff(parseFloat(e.target.value));
+                            setSystemSettingSavedMsg(null);
+                          }}
                           className="flex-1 accent-[#00ffd0] h-1 bg-slate-900 rounded appearance-none cursor-pointer"
                         />
                         <button 
-                          onClick={() => setWaitingHopperPulseOff?.(p => Math.min(5, parseFloat((p + 0.5).toFixed(1))))}
+                          type="button"
+                          onClick={() => {
+                            setDraftWaitingHopperPulseOff(p => Math.min(5, parseFloat((p + 0.5).toFixed(1))));
+                            setSystemSettingSavedMsg(null);
+                          }}
                           className="w-5 h-5 bg-slate-800 hover:bg-slate-700 rounded flex items-center justify-center font-extrabold text-white text-xs select-none"
                         >+</button>
                       </div>
@@ -847,21 +1040,32 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <div className="p-3 bg-slate-950 rounded border border-slate-900 flex flex-col gap-2">
                       <div className="flex justify-between text-slate-400 border-b border-slate-900/50 pb-1 items-center select-none">
                         <span className="font-bold">JEDA SETELAH AIR TUANG (SELESAI)</span>
-                        <span className="text-[#00ffd0] font-black font-mono text-xs">{waitingHopperWaterDelay}s</span>
+                        <span className="text-[#00ffd0] font-black font-mono text-xs">{draftWaitingHopperWaterDelay}s</span>
                       </div>
                       <div className="flex items-center gap-2">
                         <button 
-                          onClick={() => setWaitingHopperWaterDelay?.(p => Math.max(1, p - 1))}
+                          type="button"
+                          onClick={() => {
+                            setDraftWaitingHopperWaterDelay(p => Math.max(1, p - 1));
+                            setSystemSettingSavedMsg(null);
+                          }}
                           className="w-5 h-5 bg-slate-800 hover:bg-slate-700 rounded flex items-center justify-center font-extrabold text-white text-xs select-none"
                         >-</button>
                         <input 
                           type="range" min="1" max="15" step="1"
-                          value={waitingHopperWaterDelay} 
-                          onChange={(e) => setWaitingHopperWaterDelay?.(parseInt(e.target.value))}
+                          value={draftWaitingHopperWaterDelay} 
+                          onChange={(e) => {
+                            setDraftWaitingHopperWaterDelay(parseInt(e.target.value));
+                            setSystemSettingSavedMsg(null);
+                          }}
                           className="flex-1 accent-[#00ffd0] h-1 bg-slate-900 rounded appearance-none cursor-pointer"
                         />
                         <button 
-                          onClick={() => setWaitingHopperWaterDelay?.(p => Math.min(15, p + 1))}
+                          type="button"
+                          onClick={() => {
+                            setDraftWaitingHopperWaterDelay(p => Math.min(15, p + 1));
+                            setSystemSettingSavedMsg(null);
+                          }}
                           className="w-5 h-5 bg-slate-800 hover:bg-slate-700 rounded flex items-center justify-center font-extrabold text-white text-xs select-none"
                         >+</button>
                       </div>
@@ -871,21 +1075,32 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <div className="p-3 bg-slate-950 rounded border border-slate-900 flex flex-col gap-2">
                       <div className="flex justify-between text-slate-400 border-b border-slate-900/50 pb-1 items-center select-none">
                         <span className="font-bold">VOLUME AIR PRECHARGE</span>
-                        <span className="text-[#00ffd0] font-black font-mono text-xs">{waitingHopperWaterPrecharge}%</span>
+                        <span className="text-[#00ffd0] font-black font-mono text-xs">{draftWaitingHopperWaterPrecharge}%</span>
                       </div>
                       <div className="flex items-center gap-2">
                         <button 
-                          onClick={() => setWaitingHopperWaterPrecharge?.(p => Math.max(10, p - 5))}
+                          type="button"
+                          onClick={() => {
+                            setDraftWaitingHopperWaterPrecharge(p => Math.max(10, p - 5));
+                            setSystemSettingSavedMsg(null);
+                          }}
                           className="w-5 h-5 bg-slate-800 hover:bg-slate-700 rounded flex items-center justify-center font-extrabold text-white text-xs select-none"
                         >-</button>
                         <input 
                           type="range" min="10" max="100" step="5"
-                          value={waitingHopperWaterPrecharge} 
-                          onChange={(e) => setWaitingHopperWaterPrecharge?.(parseInt(e.target.value))}
+                          value={draftWaitingHopperWaterPrecharge} 
+                          onChange={(e) => {
+                            setDraftWaitingHopperWaterPrecharge(parseInt(e.target.value));
+                            setSystemSettingSavedMsg(null);
+                          }}
                           className="flex-1 accent-[#00ffd0] h-1 bg-slate-900 rounded appearance-none cursor-pointer"
                         />
                         <button 
-                          onClick={() => setWaitingHopperWaterPrecharge?.(p => Math.min(100, p + 5))}
+                          type="button"
+                          onClick={() => {
+                            setDraftWaitingHopperWaterPrecharge(p => Math.min(100, p + 5));
+                            setSystemSettingSavedMsg(null);
+                          }}
                           className="w-5 h-5 bg-slate-800 hover:bg-slate-700 rounded flex items-center justify-center font-extrabold text-white text-xs select-none"
                         >+</button>
                       </div>
@@ -907,9 +1122,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </div>
                   <div className="flex gap-2">
                     <button
-                      onClick={() => setOperationMode?.('SIMULASI')}
+                      type="button"
+                      onClick={() => {
+                        setDraftOperationMode('SIMULASI');
+                        setSystemSettingSavedMsg(null);
+                      }}
                       className={`text-[9.5px] font-black px-3 py-1 rounded transition-all cursor-pointer select-none font-mono ${
-                        operationMode === 'SIMULASI'
+                        draftOperationMode === 'SIMULASI'
                           ? 'bg-amber-500 hover:bg-amber-400 text-black font-black'
                           : 'bg-[#121c32] hover:bg-slate-800 text-slate-400 border border-slate-800 font-bold'
                       }`}
@@ -917,9 +1136,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       SIMULASI (SIMULATOR)
                     </button>
                     <button
-                      onClick={() => setOperationMode?.('PRODUKSI')}
+                      type="button"
+                      onClick={() => {
+                        setDraftOperationMode('PRODUKSI');
+                        setSystemSettingSavedMsg(null);
+                      }}
                       className={`text-[9.5px] font-black px-3 py-1 rounded transition-all cursor-pointer select-none font-mono ${
-                        operationMode === 'PRODUKSI'
+                        draftOperationMode === 'PRODUKSI'
                           ? 'bg-emerald-500 hover:bg-emerald-400 text-black font-black'
                           : 'bg-[#121c32] hover:bg-slate-800 text-slate-400 border border-slate-800 font-bold'
                       }`}
@@ -931,7 +1154,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
                  <div className="p-3 bg-slate-900/30 border border-slate-850/55 rounded text-[10px] font-mono uppercase space-y-1.5 leading-relaxed">
                   <span className="text-cyan-400 font-bold col-span-full">DESKRIPSI SUMBER DATA OPERASIONAL:</span>
-                  {operationMode === 'SIMULASI' ? (
+                  {draftOperationMode === 'SIMULASI' ? (
                     <p className="text-slate-400 normal-case leading-normal mt-1">
                       Sistem menggunakan simulator berat timbangan &amp; sensor virtual (tanpa loadcell fisik), namun <strong className="text-amber-300">seluruh 27 output relai Arduino Mega 2560 tetap aktif dan bekerja secara nyata melalui kabel USB</strong> di mode Auto, Semi Auto, Manual, maupun Panel Mimic.
                     </p>
@@ -958,17 +1181,23 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <div className="flex items-center gap-2">
                     <button 
                       type="button"
-                      onClick={() => setJumlahSilo?.(Math.max(1, (jumlahSilo ?? 6) - 1))}
+                      onClick={() => {
+                        setDraftJumlahSilo(Math.max(1, (draftJumlahSilo ?? 6) - 1));
+                        setSystemSettingSavedMsg(null);
+                      }}
                       className="w-6 h-6 bg-slate-800 hover:bg-slate-700 rounded flex items-center justify-center font-extrabold text-white text-sm select-none cursor-pointer"
                     >-</button>
                     
                     <span className="text-[#00ffd0] font-mono font-black text-xs px-2 w-16 text-center border border-slate-800 bg-slate-950 py-1 rounded">
-                      {jumlahSilo} SILO
+                      {draftJumlahSilo} SILO
                     </span>
                     
                     <button 
                       type="button"
-                      onClick={() => setJumlahSilo?.(Math.min(8, (jumlahSilo ?? 6) + 1))}
+                      onClick={() => {
+                        setDraftJumlahSilo(Math.min(8, (draftJumlahSilo ?? 6) + 1));
+                        setSystemSettingSavedMsg(null);
+                      }}
                       className="w-6 h-6 bg-slate-800 hover:bg-slate-700 rounded flex items-center justify-center font-extrabold text-white text-sm select-none cursor-pointer"
                     >+</button>
                   </div>
@@ -981,6 +1210,31 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </p>
                 </div>
               </div>
+
+              {/* Save Bar for System & Hopper Tab */}
+              <div className="bg-[#060a12]/95 border border-slate-800 rounded-[5px] p-4 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={handleSaveSystemSettings}
+                    className="flex items-center gap-2 px-5 py-2.5 bg-[#00ffd0]/15 hover:bg-[#00ffd0]/25 border border-[#00ffd0]/60 hover:border-[#00ffd0] text-[#00ffd0] font-sans font-black text-[10px] tracking-widest uppercase rounded transition-all cursor-pointer shadow-[0_0_12px_rgba(0,255,208,0.18)]"
+                  >
+                    <Save size={14} />
+                    SIMPAN PENGATURAN SISTEM &amp; HOPPER
+                  </button>
+                  {isSystemDirty && (
+                    <span className="text-[9.5px] font-mono font-bold text-amber-300 bg-amber-950/60 border border-amber-500/40 px-2.5 py-1.5 rounded uppercase">
+                      Ada perubahan belum disimpan
+                    </span>
+                  )}
+                </div>
+                {systemSettingSavedMsg && (
+                  <div className="flex items-center gap-2 text-[10px] font-mono font-bold text-emerald-300 bg-emerald-950/70 border border-emerald-500/50 px-3 py-2 rounded uppercase">
+                    <CheckCircle2 size={14} className="text-emerald-400 shrink-0" />
+                    <span>{systemSettingSavedMsg}</span>
+                  </div>
+                )}
+              </div>
             </>
           ) : (
             <div className="space-y-6">
@@ -990,7 +1244,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </p>
                 <div className="px-3 py-1.5 rounded bg-cyan-950/40 border border-cyan-800/60 text-[9.5px] font-mono font-black text-cyan-300 uppercase">
                   {batchingPlantMode === 'SYSTEM_2'
-                    ? `MODE 2 AKTIF — AKUMULATIF AGGREGATE: ${((scaleCapacities?.pasir ?? 5000) + (scaleCapacities?.batu ?? 5000)).toLocaleString('id-ID')} KG`
+                    ? `MODE 2 AKTIF — AKUMULATIF AGGREGATE: ${((draftCapacities?.pasir ?? 5000) + (draftCapacities?.batu ?? 5000)).toLocaleString('id-ID')} KG`
                     : batchingPlantMode === 'SYSTEM_3'
                       ? 'MODE 3 AKTIF — LOSS-IN-WEIGHT (PASIR 15.000 KG / BATU 20.000 KG)'
                       : 'MODE 1 AKTIF — TIMBANGAN TERPISAH'}
@@ -1014,10 +1268,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         type="number"
                         min="1"
                         step="100"
-                        value={scaleCapacities?.pasir ?? (batchingPlantMode === 'SYSTEM_3' ? 15000 : 5000)}
+                        value={draftCapacities?.pasir ?? (batchingPlantMode === 'SYSTEM_3' ? 15000 : 5000)}
                         onChange={(e) => {
                           const val = Math.max(1, parseInt(e.target.value) || 0);
-                          setScaleCapacities?.(prev => ({ ...prev, pasir: val }));
+                          setDraftCapacities(prev => ({ ...prev, pasir: val }));
+                          setCapacitySavedMsg(null);
                         }}
                         className="bg-[#05080e] border border-cyan-900/40 hover:border-[#00ffd0]/45 focus:border-[#00ffd0] text-cyan-405 text-xs font-mono font-extrabold p-2 px-3 pr-10 rounded outline-none w-full transition-all"
                       />
@@ -1047,10 +1302,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         type="number"
                         min="1"
                         step="100"
-                        value={scaleCapacities?.batu ?? (batchingPlantMode === 'SYSTEM_3' ? 20000 : 5000)}
+                        value={draftCapacities?.batu ?? (batchingPlantMode === 'SYSTEM_3' ? 20000 : 5000)}
                         onChange={(e) => {
                           const val = Math.max(1, parseInt(e.target.value) || 0);
-                          setScaleCapacities?.(prev => ({ ...prev, batu: val }));
+                          setDraftCapacities(prev => ({ ...prev, batu: val }));
+                          setCapacitySavedMsg(null);
                         }}
                         className="bg-[#05080e] border border-cyan-900/40 hover:border-[#00ffd0]/45 focus:border-[#00ffd0] text-cyan-405 text-xs font-mono font-extrabold p-2 px-3 pr-10 rounded outline-none w-full transition-all"
                       />
@@ -1080,10 +1336,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         type="number"
                         min="1"
                         step="100"
-                        value={scaleCapacities?.semen ?? 2000}
+                        value={draftCapacities?.semen ?? 2000}
                         onChange={(e) => {
                           const val = Math.max(1, parseInt(e.target.value) || 0);
-                          setScaleCapacities?.(prev => ({ ...prev, semen: val }));
+                          setDraftCapacities(prev => ({ ...prev, semen: val }));
+                          setCapacitySavedMsg(null);
                         }}
                         className="bg-[#05080e] border border-cyan-900/40 hover:border-[#00ffd0]/45 focus:border-[#00ffd0] text-cyan-405 text-xs font-mono font-extrabold p-2 px-3 pr-10 rounded outline-none w-full transition-all"
                       />
@@ -1111,10 +1368,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         type="number"
                         min="1"
                         step="10"
-                        value={scaleCapacities?.air ?? 1000}
+                        value={draftCapacities?.air ?? 1000}
                         onChange={(e) => {
                           const val = Math.max(1, parseInt(e.target.value) || 0);
-                          setScaleCapacities?.(prev => ({ ...prev, air: val }));
+                          setDraftCapacities(prev => ({ ...prev, air: val }));
+                          setCapacitySavedMsg(null);
                         }}
                         className="bg-[#05080e] border border-cyan-900/40 hover:border-[#00ffd0]/45 focus:border-[#00ffd0] text-cyan-405 text-xs font-mono font-extrabold p-2 px-3 pr-10 rounded outline-none w-full transition-all"
                       />
@@ -1143,10 +1401,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         min="0.1"
                         max="10.0"
                         step="0.1"
-                        value={scaleCapacities?.mixerGeometris || 4.0}
+                        value={draftCapacities?.mixerGeometris || 4.0}
                         onChange={(e) => {
                           const val = Math.max(0.1, parseFloat(e.target.value) || 0);
-                          setScaleCapacities?.(prev => ({ ...prev, mixerGeometris: val }));
+                          setDraftCapacities(prev => ({ ...prev, mixerGeometris: val }));
+                          setCapacitySavedMsg(null);
                         }}
                         className="bg-[#05080e] border border-cyan-900/40 hover:border-[#00ffd0]/45 focus:border-[#00ffd0] text-[#00ffd0] text-xs font-mono font-extrabold p-2 px-3 pr-10 rounded outline-none w-full transition-all"
                       />
@@ -1175,10 +1434,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         min="0.1"
                         max="10.0"
                         step="0.1"
-                        value={scaleCapacities?.mixerMaxMixing || 3.5}
+                        value={draftCapacities?.mixerMaxMixing || 3.5}
                         onChange={(e) => {
                           const val = Math.max(0.1, parseFloat(e.target.value) || 0);
-                          setScaleCapacities?.(prev => ({ ...prev, mixerMaxMixing: val }));
+                          setDraftCapacities(prev => ({ ...prev, mixerMaxMixing: val }));
+                          setCapacitySavedMsg(null);
                         }}
                         className="bg-[#05080e] border border-cyan-900/40 hover:border-[#00ffd0]/45 focus:border-[#00ffd0] text-[#00ffd0] text-xs font-mono font-extrabold p-2 px-3 pr-10 rounded outline-none w-full transition-all"
                       />
@@ -1191,6 +1451,31 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </div>
               </div>
 
+              {/* Save Bar for Kapasitas Timbangan Tab */}
+              <div className="bg-[#060a12]/95 border border-slate-800 rounded-[5px] p-4 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={handleSaveCapacities}
+                    className="flex items-center gap-2 px-5 py-2.5 bg-[#00ffd0]/15 hover:bg-[#00ffd0]/25 border border-[#00ffd0]/60 hover:border-[#00ffd0] text-[#00ffd0] font-sans font-black text-[10px] tracking-widest uppercase rounded transition-all cursor-pointer shadow-[0_0_12px_rgba(0,255,208,0.18)]"
+                  >
+                    <Save size={14} />
+                    SIMPAN KAPASITAS TIMBANGAN
+                  </button>
+                  {isCapacityDirty && (
+                    <span className="text-[9.5px] font-mono font-bold text-amber-300 bg-amber-950/60 border border-amber-500/40 px-2.5 py-1.5 rounded uppercase">
+                      Ada perubahan belum disimpan
+                    </span>
+                  )}
+                </div>
+                {capacitySavedMsg && (
+                  <div className="flex items-center gap-2 text-[10px] font-mono font-bold text-emerald-300 bg-emerald-950/70 border border-emerald-500/50 px-3 py-2 rounded uppercase">
+                    <CheckCircle2 size={14} className="text-emerald-400 shrink-0" />
+                    <span>{capacitySavedMsg}</span>
+                  </div>
+                )}
+              </div>
+
               {/* Informational Guidelines Banner */}
               <div className="bg-[#050912]/80 border border-slate-900 rounded-[5px] p-4 text-[10px] font-mono uppercase space-y-2 leading-relaxed shadow-md">
                 <span className="text-[#00ffd0] font-bold block">INFO REKAYASA SISTEM SCADA:</span>
@@ -1201,7 +1486,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   TINGGI FILLING LEVEL ANIMASI (%) = (BERAT AKTUAL / KAPASITAS TIMBANGAN) x 100%
                 </div>
                 <p className="text-slate-500 text-[9px] lowercase leading-normal text-left">
-                  * perubahan kapasitas ini akan tersimpan permanen dan langsung disinkronkan ke seluruh visualisasi timbangan (System 1, System 2, dan System 3) secara real time tanpa perlu restart.
+                  * perubahan kapasitas ini akan tersimpan permanen setelah menekan tombol Simpan dan disinkronkan ke seluruh visualisasi timbangan (System 1, System 2, dan System 3).
                 </p>
               </div>
             </div>
@@ -1258,11 +1543,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <label className="text-[9px] font-sans font-black text-slate-400 uppercase">Nama Perusahaan</label>
                     <input
                       type="text"
-                      value={companyName}
+                      value={draftCompanyName}
                       onChange={(e) => {
-                        const val = e.target.value;
-                        setCompanyName(val);
-                        localStorage.setItem('company_name', val);
+                        setDraftCompanyName(e.target.value);
+                        setCompanySavedMsg(null);
                       }}
                       className="bg-[#05080e] border border-slate-800 focus:border-[#00ffd0] hover:border-slate-700 text-slate-200 p-2.5 rounded-[4px] text-xs font-mono font-bold uppercase transition-all outline-none"
                       placeholder="CONTOH: PT FARIKA RIAU PERKASA"
@@ -1273,11 +1557,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <label className="text-[9px] font-sans font-black text-slate-400 uppercase">Penegasan / Slogan Perusahaan</label>
                     <input
                       type="text"
-                      value={companyTagline}
+                      value={draftCompanyTagline}
                       onChange={(e) => {
-                        const val = e.target.value;
-                        setCompanyTagline(val);
-                        localStorage.setItem('company_tagline', val);
+                        setDraftCompanyTagline(e.target.value);
+                        setCompanySavedMsg(null);
                       }}
                       className="bg-[#05080e] border border-slate-800 focus:border-[#00ffd0] hover:border-slate-700 text-slate-200 p-2.5 rounded-[4px] text-xs font-mono font-bold uppercase transition-all outline-none"
                       placeholder="CONTOH: ONE STOP CONCRETE SOLUTION"
@@ -1289,7 +1572,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <div className="flex flex-col text-left">
                       <span className="text-[9.5px] font-sans font-black text-cyan-400 uppercase">SINKRONISASI AKTIF</span>
                       <span className="text-[8.5px] font-mono text-slate-400 uppercase mt-1 leading-relaxed">
-                        Perubahan profil ini disimpan secara lokal di mesin SCADA HMI dan akan langsung memperbarui header utama serta format cetak Bukti Timbang (Tiket Print).
+                        Tekan tombol Simpan untuk menyimpan profil &amp; logo perusahaan secara permanen serta memperbarui header utama dan format cetak Bukti Timbang.
                       </span>
                     </div>
                   </div>
@@ -1304,9 +1587,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <div className="flex items-center gap-4">
                     {/* Preview Logo */}
                     <div className="w-20 h-20 bg-white rounded-full border-2 border-slate-800 flex items-center justify-center p-1 shadow-md relative group shrink-0 overflow-hidden">
-                      {companyLogo ? (
+                      {draftCompanyLogo ? (
                         <img 
-                          src={companyLogo} 
+                          src={draftCompanyLogo} 
                           alt="Company Logo Preview" 
                           className="w-full h-full rounded-full object-cover bg-white"
                           referrerPolicy="no-referrer"
@@ -1338,8 +1621,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 const reader = new FileReader();
                                 reader.onload = (event) => {
                                   const result = event.target?.result as string;
-                                  setCompanyLogo(result);
-                                  localStorage.setItem('company_logo', result);
+                                  setDraftCompanyLogo(result);
+                                  setCompanySavedMsg(null);
                                 };
                                 reader.readAsDataURL(file);
                               }
@@ -1347,11 +1630,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           />
                         </label>
 
-                        {companyLogo && (
+                        {draftCompanyLogo && (
                           <button
+                            type="button"
                             onClick={() => {
-                              setCompanyLogo("");
-                              localStorage.removeItem('company_logo');
+                              setDraftCompanyLogo("");
+                              setCompanySavedMsg(null);
                             }}
                             className="bg-red-950/40 hover:bg-red-900 border border-red-900/60 text-red-400 hover:text-white text-[9px] font-sans font-black uppercase px-3 py-2 rounded transition-all cursor-pointer"
                           >
@@ -1367,21 +1651,46 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <span className="text-[8px] font-mono text-slate-500 uppercase tracking-widest block mb-1.5">Simulasi Print-Out Header:</span>
                     <div className="flex items-center gap-3 bg-white p-3 rounded text-slate-900 border border-slate-300">
                       <div className="w-10 h-10 rounded-full border-2 border-blue-800 flex items-center justify-center p-0.5 overflow-hidden">
-                        {companyLogo ? (
-                          <img src={companyLogo} alt="Logo" className="w-full h-full rounded-full object-cover" referrerPolicy="no-referrer" />
+                        {draftCompanyLogo ? (
+                          <img src={draftCompanyLogo} alt="Logo" className="w-full h-full rounded-full object-cover" referrerPolicy="no-referrer" />
                         ) : (
                           <span className="text-blue-800 text-[6px] font-bold leading-none tracking-tighter">FARIKA</span>
                         )}
                       </div>
                       <div className="text-left">
-                        <div className="text-[10px] font-black text-blue-900 uppercase leading-none">{companyName || 'PT FARIKA RIAU PERKASA'}</div>
-                        <div className="text-[7.5px] font-bold text-slate-700 uppercase mt-1 leading-none">{companyTagline || 'ONE STOP CONCRETE SOLUTION'}</div>
+                        <div className="text-[10px] font-black text-blue-900 uppercase leading-none">{draftCompanyName || 'PT FARIKA RIAU PERKASA'}</div>
+                        <div className="text-[7.5px] font-bold text-slate-700 uppercase mt-1 leading-none">{draftCompanyTagline || 'ONE STOP CONCRETE SOLUTION'}</div>
                       </div>
                     </div>
                   </div>
 
                 </div>
 
+              </div>
+
+              {/* Save Action Bar for Pengaturan Perusahaan */}
+              <div className="bg-[#060a12]/95 border border-slate-800 rounded-[5px] p-4 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={handleSaveCompanyProfile}
+                    className="flex items-center gap-2 px-5 py-2.5 bg-[#00ffd0]/15 hover:bg-[#00ffd0]/25 border border-[#00ffd0]/60 hover:border-[#00ffd0] text-[#00ffd0] font-sans font-black text-[10px] tracking-widest uppercase rounded transition-all cursor-pointer shadow-[0_0_12px_rgba(0,255,208,0.18)]"
+                  >
+                    <Save size={14} />
+                    SIMPAN PROFIL &amp; LOGO PERUSAHAAN
+                  </button>
+                  {isCompanyDirty && (
+                    <span className="text-[9.5px] font-mono font-bold text-amber-300 bg-amber-950/60 border border-amber-500/40 px-2.5 py-1.5 rounded uppercase">
+                      Ada perubahan belum disimpan
+                    </span>
+                  )}
+                </div>
+                {companySavedMsg && (
+                  <div className="flex items-center gap-2 text-[10px] font-mono font-bold text-emerald-300 bg-emerald-950/70 border border-emerald-500/50 px-3 py-2 rounded uppercase">
+                    <CheckCircle2 size={14} className="text-emerald-400 shrink-0" />
+                    <span>{companySavedMsg}</span>
+                  </div>
+                )}
               </div>
             </div>
 
@@ -1461,6 +1770,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </div>
 
                     <button
+                      type="button"
                       onClick={() => {
                         savePlantIdentity({
                           plantCompany: plantCompanyState,
@@ -1475,17 +1785,30 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         localStorage.setItem('plant_company', plantCompanyState);
                         localStorage.setItem('plant_address', plantAddressState);
                         localStorage.setItem('plant_registered', 'true');
+                        window.dispatchEvent(new Event("plant_identity_updated"));
                         
-                        alert("Sukses! Identitas plant berhasil diperbarui secara lokal.");
+                        const msg = `Identitas plant "${plantIdState} - ${plantNameState}" berhasil disimpan!`;
+                        setPlantIdentitySavedMsg(msg);
+                        setTimeout(() => {
+                          setPlantIdentitySavedMsg((curr) => (curr === msg ? null : curr));
+                        }, 4000);
                         setSyncHistoryLogs(prev => [
                           `[${new Date().toLocaleTimeString()}] IDENTITAS DIPERBARUI -> ID: ${plantIdState}, Lokasi: ${plantNameState}`,
                           ...prev
                         ]);
                       }}
-                      className="w-full bg-[#00ffd0]/10 hover:bg-[#00ffd0]/20 border border-[#00ffd0]/30 hover:border-[#00ffd0] text-[#00ffd0] font-sans font-black text-[10px] tracking-widest uppercase py-3 rounded transition-all cursor-pointer shadow-[0_0_8px_rgba(0,255,208,0.1)] hover:shadow-[0_0_15px_rgba(0,255,208,0.3)] font-black"
+                      className="w-full flex items-center justify-center gap-2 bg-[#00ffd0]/10 hover:bg-[#00ffd0]/20 border border-[#00ffd0]/30 hover:border-[#00ffd0] text-[#00ffd0] font-sans font-black text-[10px] tracking-widest uppercase py-3 rounded transition-all cursor-pointer shadow-[0_0_8px_rgba(0,255,208,0.1)] hover:shadow-[0_0_15px_rgba(0,255,208,0.3)]"
                     >
+                      <Save size={14} />
                       SIMPAN PERUBAHAN IDENTITAS PLANT
                     </button>
+
+                    {plantIdentitySavedMsg && (
+                      <div className="flex items-center gap-2 text-[10px] font-mono font-bold text-emerald-300 bg-emerald-950/70 border border-emerald-500/50 px-3 py-2 rounded uppercase">
+                        <CheckCircle2 size={14} className="text-emerald-400 shrink-0" />
+                        <span>{plantIdentitySavedMsg}</span>
+                      </div>
+                    )}
                     
                     <p className="text-[8px] font-mono text-slate-500 uppercase leading-relaxed text-center mt-1">
                       ⚠️ Mengubah ID plant akan mengelompokkan data cloud monitoring berikutnya ke ID cabang yang baru.
@@ -1571,7 +1894,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             `[${new Date().toLocaleTimeString()}] SINKRONISASI SELESAI. ${updatedQueue.length} records sukses disimpan ke Cloud.`,
                             ...prev
                           ]);
-                          alert(`Simulasi Sukses! ${updatedQueue.length} unit data produksi dan relai terkirim ke Cloud Monitoring Server.`);
+                          const msg = `Sinkronisasi selesai! ${updatedQueue.length} unit data tersimpan ke Cloud Monitoring.`;
+                          setCloudSyncSavedMsg(msg);
+                          setTimeout(() => {
+                            setCloudSyncSavedMsg((curr) => (curr === msg ? null : curr));
+                          }, 4500);
                         }, 1800);
                       }}
                       disabled={isSyncingSimulated}
@@ -1589,6 +1916,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         </>
                       )}
                     </button>
+
+                    {cloudSyncSavedMsg && (
+                      <div className="flex items-center gap-2 text-[10px] font-mono font-bold text-emerald-300 bg-emerald-950/70 border border-emerald-500/50 px-3 py-2 rounded uppercase">
+                        <CheckCircle2 size={14} className="text-emerald-400 shrink-0" />
+                        <span>{cloudSyncSavedMsg}</span>
+                      </div>
+                    )}
                     
                     <div className="p-3 bg-blue-950/10 border border-blue-900/25 rounded text-[8.5px] text-slate-400 font-mono uppercase leading-relaxed text-center animate-pulse">
                       🔐 Sistem HMI berjalan 100% offline secara lokal. Sinkronisasi dilakukan secara asinkron di latar belakang saat terminal memiliki akses internet.
