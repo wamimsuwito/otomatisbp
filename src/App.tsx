@@ -45,6 +45,8 @@ import { TabletPage } from "./components/admin/TabletPage";
 import { MimicControlPanel } from "./components/MimicControlPanel";
 import { MixingSequence } from "./components/admin/MixingSequenceConfig";
 import { BatchConfigModal } from "./components/BatchConfigModal";
+import { MoistureControlModal } from "./components/MoistureControlModal";
+import { QuarryAggregateModal } from "./components/QuarryAggregateModal";
 import { webSerialService, SerialStatus } from "./lib/webSerial";
 import { loadRelayConfig } from "./components/admin/relay-config/ConfigState";
 import { queueForCloudSync } from "./lib/syncService";
@@ -680,47 +682,18 @@ const ScadaDiagram = ({
   const targetSemenLocked = currentBatchTargetSemenRef.current || currentSemenTarget || 300;
   const targetAirLocked = currentBatchTargetAirRef.current || currentAirTarget || 150;
 
-  // Real-time material in mixer calculation based on scale-drain dynamics
+  // Real-time material in mixer calculation based strictly on actual dumped/entered material
   let currentMixerVolume = 0;
   let w_agg = aggregateInMixer || 0;
   let w_cement = semenInMixer || 0;
   let w_water = waterInMixer || 0;
 
-  // Aggregate in mixer fallback: if aggregateInMixer is 0 but scale actual is below target during hopper dump
-  if (w_agg === 0) {
-    if (mixerState === 'mixing' || mixerState === 'discharging_concrete') {
-      w_agg = targetAggLocked;
-    } else if (gatePasirHopperOpen || gateBatuHopperOpen || conveyorBottomActive || conveyorUpperActive) {
-      const pDrained = Math.max(0, scales.pasir.target - scales.pasir.actual);
-      const bDrained = Math.max(0, scales.batu.target - scales.batu.actual);
-      w_agg = Math.min(targetAggLocked, (pDrained + bDrained) > 0 ? (pDrained + bDrained) : (targetAggLocked * 0.7));
-    } else if (batchingMode !== 'AUTO' && (aggregateInMixer > 0 || mixerShaftActive)) {
-      w_agg = aggregateInMixer > 0 ? aggregateInMixer : targetAggLocked;
-    }
-  }
-
-  // Cement in mixer fallback
-  if (w_cement === 0) {
-    if (mixerState === 'mixing' || mixerState === 'discharging_concrete') {
-      w_cement = targetSemenLocked;
-    } else if (gateSemenHopperOpen) {
-      const cDrained = scales.semen.target > 0 ? Math.max(0, scales.semen.target - scales.semen.actual) : (targetSemenLocked * 0.8);
-      w_cement = Math.min(targetSemenLocked, cDrained || targetSemenLocked);
-    } else if (batchingMode !== 'AUTO' && (semenInMixer > 0 || (mixerShaftActive && (w_agg > 0 || aggregateInMixer > 0)))) {
-      w_cement = semenInMixer > 0 ? semenInMixer : targetSemenLocked;
-    }
-  }
-
-  // Water in mixer fallback
-  if (w_water === 0) {
-    if (mixerState === 'mixing' || mixerState === 'discharging_concrete') {
-      w_water = targetAirLocked;
-    } else if (gateWaterHopperOpen) {
-      const aDrained = scales.air.target > 0 ? Math.max(0, scales.air.target - scales.air.actual) : (targetAirLocked * 0.8);
-      w_water = Math.min(targetAirLocked, aDrained || targetAirLocked);
-    } else if (batchingMode !== 'AUTO' && (waterInMixer > 0 || (mixerShaftActive && (w_agg > 0 || aggregateInMixer > 0)))) {
-      w_water = waterInMixer > 0 ? waterInMixer : targetAirLocked;
-    }
+  // Only in AUTO mode once mixing/concrete-discharge has legitimately started (all hoppers finished dumping),
+  // apply a safety floor if any individual ref missed target weight. Never pre-fill on START, conveyor prestart, or motor-on.
+  if (isAuto && (mixerState === 'mixing' || mixerState === 'discharging_concrete')) {
+    if (w_agg === 0 && targetAggLocked > 0) w_agg = targetAggLocked;
+    if (w_cement === 0 && targetSemenLocked > 0) w_cement = targetSemenLocked;
+    if (w_water === 0 && targetAirLocked > 0) w_water = targetAirLocked;
   }
 
   const rawMaterialWeight = w_agg + w_cement + w_water;
@@ -873,32 +846,73 @@ const ScadaDiagram = ({
 
   // Real-time sand and stone particle tracking state for physical conveyor belt constraint simulation
   const [particles, setParticles] = useState<any[]>([]);
+  const particleIdRef = useRef<number>(0);
+
+  const isMixerActiveOrOccupied = mixerShaftActive || mixerDoorPercent > 0 || concreteDischargeActive || hasMaterial || (aggregateInMixer > 0) || (semenInMixer > 0) || (waterInMixer > 0);
+  const shouldRunParticles = isRunning || 
+    gatePasir1SiloOpen || gatePasir2SiloOpen || gateBatu1SiloOpen || gateBatu2SiloOpen || 
+    conveyorBottomActive || conveyorUpperActive || 
+    gatePasirHopperOpen || gateBatuHopperOpen || gateSemenHopperOpen || gateWaterHopperOpen ||
+    isMixerActiveOrOccupied;
+
+  const particleSimStateRef = useRef({
+    conveyorBottomActive,
+    conveyorUpperActive,
+    gatePasirHopperOpen,
+    gateBatuHopperOpen,
+    waitingHopperEnabled,
+    waitingHopperGateOpen,
+    waitingHopperState,
+    mixerShaftActive,
+    mixerDoorPercent,
+    concreteDischargeActive,
+    mixerDoorStateText,
+    hasMaterial,
+    mixerState,
+    isAuto,
+    isRunning,
+  });
+
+  particleSimStateRef.current = {
+    conveyorBottomActive,
+    conveyorUpperActive,
+    gatePasirHopperOpen,
+    gateBatuHopperOpen,
+    waitingHopperEnabled,
+    waitingHopperGateOpen,
+    waitingHopperState,
+    mixerShaftActive,
+    mixerDoorPercent,
+    concreteDischargeActive,
+    mixerDoorStateText,
+    hasMaterial,
+    mixerState,
+    isAuto,
+    isRunning,
+  };
 
   useEffect(() => {
-    const isMixerActiveOrOccupied = mixerShaftActive || mixerDoorPercent > 0 || concreteDischargeActive || hasMaterial || (aggregateInMixer > 0) || (semenInMixer > 0) || (waterInMixer > 0);
-    const shouldRunParticles = isRunning || 
-      gatePasir1SiloOpen || gatePasir2SiloOpen || gateBatu1SiloOpen || gateBatu2SiloOpen || 
-      conveyorBottomActive || conveyorUpperActive || 
-      gatePasirHopperOpen || gateBatuHopperOpen || gateSemenHopperOpen || gateWaterHopperOpen ||
-      isMixerActiveOrOccupied;
-
     if (!shouldRunParticles) {
-      if (particles.length > 0) setParticles([]);
+      setParticles(prev => (prev.length > 0 ? [] : prev));
       return;
     }
 
     let animationFrameId: number;
-    let lastTime = performance.now();
-    let particleIdCounter = 0;
+    let lastTime: number | null = null;
 
     const updateLoop = (now: number) => {
-      // Cap delta time to prevent massive jumps when browser tab is inactive
-      const delta = Math.min(0.04, (now - lastTime) / 1000);
+      if (lastTime === null) {
+        lastTime = now;
+      }
+      // Clamp delta strictly >= 0 to avoid backward motion when rAF timestamp lags performance.now()
+      const delta = Math.max(0, Math.min(0.04, (now - lastTime) / 1000));
       lastTime = now;
 
+      const sim = particleSimStateRef.current;
+
       // Handle real-time material drain during discharge when door is open
-      if (mixerDoorPercent > 0 || concreteDischargeActive || mixerDoorStateText === 'OPENED' || mixerState === 'discharging_concrete') {
-        const doorOpeningFactor = mixerDoorPercent > 0 ? mixerDoorPercent / 100 : 1.0;
+      if (sim.mixerDoorPercent > 0 || sim.concreteDischargeActive || sim.mixerDoorStateText === 'OPENED' || sim.mixerState === 'discharging_concrete') {
+        const doorOpeningFactor = sim.mixerDoorPercent > 0 ? sim.mixerDoorPercent / 100 : 1.0;
         const drainDelta = (doorOpeningFactor / 12.0) * delta;
         manualDrainFractionRef.current = Math.min(1.0, manualDrainFractionRef.current + drainDelta);
       }
@@ -906,8 +920,8 @@ const ScadaDiagram = ({
       setParticles((prevParticles) => {
         let nextParticles = prevParticles.map((p) => {
           if (p.stage === 'flat') {
-            if (conveyorBottomActive) {
-              const nextX = p.x + p.speed * 115 * delta;
+            if (sim.conveyorBottomActive) {
+              const nextX = Math.max(76, p.x + p.speed * 115 * delta);
               // Transition to transition_drop near the end of flat conveyor (wheels centered at 378, extends to 385+)
               if (nextX >= 383) {
                 return {
@@ -936,7 +950,7 @@ const ScadaDiagram = ({
 
             // If the particle drops below the slope plane or past the start pulley point, it lands on the inclined conveyor
             if (nextY >= beltY && nextX >= 400) {
-              if (conveyorUpperActive) {
+              if (sim.conveyorUpperActive) {
                 // Map the contact position smoothly to a relative progress value along the inclined belt (0 to 1)
                 const mappedProgress = Math.max(0, Math.min(1, (nextX - 400) / 212.5));
                 return {
@@ -963,8 +977,8 @@ const ScadaDiagram = ({
               vy: nextVy,
             };
           } else if (p.stage === 'inclined') {
-            if (conveyorUpperActive) {
-              const nextProgress = (p.progress ?? 0) + (p.speed * 0.45 * delta);
+            if (sim.conveyorUpperActive) {
+              const nextProgress = Math.max(0, (p.progress ?? 0) + (p.speed * 0.45 * delta));
               if (nextProgress >= 1.0) {
                 // Reach the end of inclined conveyor pulley (612.5, 290)
                 return {
@@ -1001,9 +1015,9 @@ const ScadaDiagram = ({
 
             // Capture particle into Waiting Hopper if chute gate is CLOSED
             if (nextY >= 347) {
-              const belongsInHopper = waitingHopperEnabled && 
-                                      (waitingHopperState === 'WAITING_HOPPER_FILLING' || waitingHopperState === 'WAITING_HOPPER_READY');
-              if (belongsInHopper && !waitingHopperGateOpen) {
+              const belongsInHopper = sim.waitingHopperEnabled && 
+                                      (sim.waitingHopperState === 'WAITING_HOPPER_FILLING' || sim.waitingHopperState === 'WAITING_HOPPER_READY');
+              if (belongsInHopper && !sim.waitingHopperGateOpen) {
                 return {
                   ...p,
                   stage: 'in_hopper',
@@ -1035,7 +1049,7 @@ const ScadaDiagram = ({
             };
           } else if (p.stage === 'in_hopper') {
             // Stay still on top of the gate until it OPENS
-            if (waitingHopperGateOpen) {
+            if (sim.waitingHopperGateOpen) {
               return {
                 ...p,
                 stage: 'falling_from_hopper',
@@ -1073,10 +1087,10 @@ const ScadaDiagram = ({
           } else if (p.stage === 'churning_in_mixer') {
             const nextLifespan = (p.lifespan ?? 8.5) - delta;
 
-            const isDischarging = mixerState === 'discharging_concrete' || mixerDoorPercent > 0 || concreteDischargeActive || mixerDoorStateText === 'OPENED';
-            const isFin = isAuto 
-              ? (nextLifespan <= 0 || mixerState === 'complete' || (!isRunning && !hasMaterial)) 
-              : (!hasMaterial && nextLifespan <= 0);
+            const isDischarging = sim.mixerState === 'discharging_concrete' || sim.mixerDoorPercent > 0 || sim.concreteDischargeActive || sim.mixerDoorStateText === 'OPENED';
+            const isFin = sim.isAuto 
+              ? (nextLifespan <= 0 || sim.mixerState === 'complete' || (!sim.isRunning && !sim.hasMaterial)) 
+              : (!sim.hasMaterial && nextLifespan <= 0);
             if (isFin) {
               return null; // clean up old/stale particles or on sequence termination
             }
@@ -1096,7 +1110,7 @@ const ScadaDiagram = ({
               };
             }
 
-            if (isMixerRotating) {
+            if (sim.mixerShaftActive) {
               // Orbital swirl around assigned shaft
               const nextAngle = (p.angle ?? 0) + (p.speed ?? 5) * delta;
               const targetX = p.centerX + Math.cos(nextAngle) * p.radius;
@@ -1110,7 +1124,7 @@ const ScadaDiagram = ({
                 angle: nextAngle,
                 x: Math.max(583, Math.min(772, targetX + jitterX)),
                 y: Math.max(355, Math.min(444, targetY + jitterY)),
-                lifespan: (nextLifespan <= 0 && hasMaterial) ? (7.0 + Math.random() * 3) : nextLifespan
+                lifespan: (nextLifespan <= 0 && sim.hasMaterial) ? (7.0 + Math.random() * 3) : nextLifespan
               };
             } else {
               // Standby/Dampened sinking down
@@ -1123,7 +1137,7 @@ const ScadaDiagram = ({
               return {
                 ...p,
                 y: Math.max(355, Math.min(currentMixerBottom, nextY + jitterY)),
-                lifespan: (nextLifespan <= 0 && hasMaterial) ? (7.0 + Math.random() * 3) : nextLifespan
+                lifespan: (nextLifespan <= 0 && sim.hasMaterial) ? (7.0 + Math.random() * 3) : nextLifespan
               };
             }
           }
@@ -1132,13 +1146,13 @@ const ScadaDiagram = ({
 
         // Seed and maintain churning aggregate particles inside mixer if material is present
         const currentChurningCount = nextParticles.filter(p => p.stage === 'churning_in_mixer').length;
-        if (hasMaterial && currentChurningCount < 16) {
+        if (sim.hasMaterial && currentChurningCount < 16) {
           const toAdd = Math.min(2, 16 - currentChurningCount);
           for (let i = 0; i < toAdd; i++) {
-            particleIdCounter++;
+            particleIdRef.current += 1;
             const isLeft = Math.random() < 0.5;
             nextParticles.push({
-              id: particleIdCounter + Math.random(),
+              id: particleIdRef.current,
               type: Math.random() < 0.6 ? 'sand' : 'stone',
               stage: 'churning_in_mixer',
               centerX: isLeft ? 637.5 : 717.5,
@@ -1154,15 +1168,15 @@ const ScadaDiagram = ({
         }
 
         // GREEN ZONE: Spawn sand and stone particles whenever the respective gates are open
-        if (conveyorBottomActive || gatePasirHopperOpen || gateBatuHopperOpen) {
+        if (sim.conveyorBottomActive || sim.gatePasirHopperOpen || sim.gateBatuHopperOpen) {
           const spawnCount = Math.random() < 0.5 ? 1 : 2;
 
           // Sand (PASIR) stream under TIMBANGAN PASIR (Discharges from center cx=143)
-          if (gatePasirHopperOpen) {
+          if (sim.gatePasirHopperOpen) {
             for (let i = 0; i < spawnCount; i++) {
-              particleIdCounter++;
+              particleIdRef.current += 1;
               nextParticles.push({
-                id: particleIdCounter + Math.random(),
+                id: particleIdRef.current,
                 type: 'sand',
                 x: 143 + (Math.random() - 0.5) * 14,
                 y: 412 + (Math.random() - 0.5) * 3,
@@ -1174,11 +1188,11 @@ const ScadaDiagram = ({
           }
 
           // Stone (BATU) stream under TIMBANGAN BATU (Discharges from center cx=303)
-          if (gateBatuHopperOpen) {
+          if (sim.gateBatuHopperOpen) {
             for (let i = 0; i < spawnCount; i++) {
-              particleIdCounter++;
+              particleIdRef.current += 1;
               nextParticles.push({
-                id: particleIdCounter + Math.random(),
+                id: particleIdRef.current,
                 type: 'stone',
                 x: 303 + (Math.random() - 0.5) * 14,
                 y: 411 + (Math.random() - 0.5) * 4,
@@ -1198,7 +1212,7 @@ const ScadaDiagram = ({
 
     animationFrameId = requestAnimationFrame(updateLoop);
     return () => cancelAnimationFrame(animationFrameId);
-  }, [isRunning, conveyorBottomActive, conveyorUpperActive, gatePasirHopperOpen, gateBatuHopperOpen, gateSemenHopperOpen, gateWaterHopperOpen, waitingHopperEnabled, waitingHopperGateOpen, waitingHopperState, mixerShaftActive, mixerDoorPercent, concreteDischargeActive, dischargeTimeSec, mixerDoorStateText, hasMaterial, aggregateInMixer, semenInMixer, waterInMixer, isPaused, mixerState, isAuto, gatePasir1SiloOpen, gatePasir2SiloOpen, gateBatu1SiloOpen, gateBatu2SiloOpen]);
+  }, [shouldRunParticles]);
 
   return (
     <div className="w-full h-full flex items-center justify-center bg-[#05080c] overflow-hidden lg:overflow-visible rounded-[4px] relative">
@@ -1877,7 +1891,7 @@ const ScadaDiagram = ({
                   fontSize="7px" 
                   fontWeight="black"
                 >
-                  {weightVal.toLocaleString('id-ID')} Kg
+                  {weightVal.toLocaleString('id-ID', { maximumFractionDigits: 1 })} Kg
                 </text>
                 
                 {/* Active Weighing overlay value inside Silo body */}
@@ -4714,6 +4728,12 @@ export default function App() {
   const [companyLogo, setCompanyLogo] = useState<string>(() => {
     return localStorage.getItem('company_logo') || "";
   });
+  const [batchingPlantName, setBatchingPlantName] = useState<string>(() => {
+    return localStorage.getItem('batching_plant_name') || "BATCHING PLANT BP-01 PKU";
+  });
+  const [batchingPlantCode, setBatchingPlantCode] = useState<string>(() => {
+    return localStorage.getItem('batching_plant_code') || "PKU-BP#1";
+  });
 
   // --- Plant Identity & Cloud Synchronization States ---
   const [plantId, setPlantId] = useState<string>(() => localStorage.getItem('plant_id') || 'PKU01');
@@ -4730,6 +4750,10 @@ export default function App() {
       setPlantCompany(localStorage.getItem('plant_company') || 'PT Farika Riau Perkasa');
       setPlantAddress(localStorage.getItem('plant_address') || '');
       setPlantRegistered(localStorage.getItem('plant_registered') === 'true');
+      setCompanyName(localStorage.getItem('company_name') || 'PT FARIKA RIAU PERKASA');
+      setCompanyTagline(localStorage.getItem('company_tagline') || 'ONE STOP CONCRETE SOLUTION');
+      setBatchingPlantName(localStorage.getItem('batching_plant_name') || 'BATCHING PLANT BP-01 PKU');
+      setBatchingPlantCode(localStorage.getItem('batching_plant_code') || 'PKU-BP#1');
     };
     window.addEventListener("plant_identity_updated", syncPlantInfo);
     return () => {
@@ -4753,10 +4777,24 @@ export default function App() {
     mixerDoorPercentRef.current = mixerDoorPercent;
   }, [mixerDoorPercent]);
   const [isPrint, setIsPrint] = useState(true);
-  const [moistureControl, setMoistureControl] = useState(false);
-  const [pasirMoisture, setPasirMoisture] = useState(0);
-  const [batuMoisture, setBatuMoisture] = useState(0);
-  const [airAdjustment, setAirAdjustment] = useState(0);
+  const [moistureControl, setMoistureControl] = useState<boolean>(() => {
+    return localStorage.getItem("moisture_control_enabled") === "true";
+  });
+  const [pasirMoisture, setPasirMoisture] = useState<number>(() => {
+    const saved = localStorage.getItem("moisture_pasir");
+    const parsed = saved ? parseFloat(saved) : 0;
+    return Number.isFinite(parsed) ? parsed : 0;
+  });
+  const [batuMoisture, setBatuMoisture] = useState<number>(() => {
+    const saved = localStorage.getItem("moisture_batu");
+    const parsed = saved ? parseFloat(saved) : 0;
+    return Number.isFinite(parsed) ? parsed : 0;
+  });
+  const [airAdjustment, setAirAdjustment] = useState<number>(() => {
+    const saved = localStorage.getItem("moisture_air");
+    const parsed = saved ? parseFloat(saved) : 0;
+    return Number.isFinite(parsed) ? parsed : 0;
+  });
   const [isMoistureOpen, setIsMoistureOpen] = useState(false);
   const [isQuarryOpen, setIsQuarryOpen] = useState(false);
   const [quarryPasir1, setQuarryPasir1] = useState(() => localStorage.getItem("quarry_pasir_1") || "Pasir Galunggung");
@@ -5328,6 +5366,16 @@ export default function App() {
       isManualGateOpenTimeValidRef.current = false;
       manualGateSequenceStateRef.current = 'IDLE';
 
+      // Pastikan animasi isi mixer kosong (0) saat mulai mode MANUAL
+      setMixerStateSync('waiting');
+      aggregateTransitQueueRef.current = [];
+      aggregateInMixerRef.current = 0;
+      semenInMixerRef.current = 0;
+      waterInMixerRef.current = 0;
+      setMixerDoorPercent(0);
+      setMixerDoorStateText("CLOSED");
+      setConcreteDischargeActive(false);
+
       setRelayLogs([
         {
           id: 'START-MANUAL-' + Math.random().toString(36).substring(7).toUpperCase(),
@@ -5417,6 +5465,16 @@ export default function App() {
       semiDoorDischargeActiveRef.current = false;
       semiDoorDischargeTimerRef.current = 0;
       manualLogSavedRef.current = false;
+
+      // Pastikan animasi isi mixer kosong (0) saat mulai mode SEMI_AUTO
+      setMixerStateSync('waiting');
+      aggregateTransitQueueRef.current = [];
+      aggregateInMixerRef.current = 0;
+      semenInMixerRef.current = 0;
+      waterInMixerRef.current = 0;
+      setMixerDoorPercent(0);
+      setMixerDoorStateText("CLOSED");
+      setConcreteDischargeActive(false);
 
       const generatedId = `BP-${new Date().getFullYear()}${String(new Date().getMonth()+1).padStart(2,'0')}-${Math.round(Math.random()*8999 + 1000)}`;
       setBatchId(generatedId);
@@ -5559,6 +5617,8 @@ export default function App() {
     setWaitingHopperWeightSync(0);
     aggregateTransitQueueRef.current = [];
     aggregateInMixerRef.current = 0;
+    semenInMixerRef.current = 0;
+    waterInMixerRef.current = 0;
     waitingHopperTimerRef.current = 0;
     waitingHopperPrechargeTimerRef.current = 0;
     setConveyorBottomPhaseSync('STANDBY');
@@ -6941,18 +7001,14 @@ export default function App() {
         // 5. Semen discharge
         if (!isSemenAuto && gateSemenHopperOpen) {
           const dec = (15 + Math.random() * 8) * 0.1;
-          const actualDrain = Math.min(next.semen.actual, dec);
           next.semen.actual = parseFloat(Math.max(0, next.semen.actual - dec).toFixed(1));
-          semenInMixerRef.current += actualDrain;
           changed = true;
         }
 
         // 6. Water discharge
         if (!isAirAuto && gateWaterHopperOpen) {
           const dec = (10 + Math.random() * 5) * 0.1;
-          const actualDrain = Math.min(next.air.actual, dec);
           next.air.actual = parseFloat(Math.max(0, next.air.actual - dec).toFixed(1));
-          waterInMixerRef.current += actualDrain;
           changed = true;
         }
 
@@ -6961,15 +7017,11 @@ export default function App() {
           const decPasir = (25 + Math.random() * 15) * 0.1;
           const decBatu = (30 + Math.random() * 20) * 0.1;
           if (gatePasirHopperOpen && !isPasirAuto) {
-            const actualDrain = Math.min(next.pasir.actual, decPasir);
             next.pasir.actual = parseFloat(Math.max(0, next.pasir.actual - decPasir).toFixed(1));
-            aggregateInMixerRef.current += actualDrain;
             changed = true;
           }
           if (gateBatuHopperOpen && !isBatuAuto) {
-            const actualDrain = Math.min(next.batu.actual, decBatu);
             next.batu.actual = parseFloat(Math.max(0, next.batu.actual - decBatu).toFixed(1));
-            aggregateInMixerRef.current += actualDrain;
             changed = true;
           }
         }
@@ -7055,22 +7107,42 @@ export default function App() {
         manualAirRef.current += diffAir;
       }
 
-      // Draining / Discharge tracking into mixer
-      if (diffPasir < 0 && (gatePasirHopperOpen || !isAuto)) {
+      // Draining / Discharge tracking into mixer (only when respective dump gate is actively open)
+      if (diffPasir < 0 && gatePasirHopperOpenRef.current) {
         aggregateInMixerRef.current += Math.abs(diffPasir);
       }
-      if (diffBatu < 0 && (gateBatuHopperOpen || !isAuto)) {
+      if (diffBatu < 0 && gateBatuHopperOpenRef.current) {
         aggregateInMixerRef.current += Math.abs(diffBatu);
       }
-      if (diffSemen < 0 && (gateSemenHopperOpen || !isAuto)) {
+      if (diffSemen < 0 && gateSemenHopperOpenRef.current) {
         semenInMixerRef.current += Math.abs(diffSemen);
       }
-      if (diffAir < 0 && (gateWaterHopperOpen || !isAuto)) {
+      if (diffAir < 0 && gateWaterHopperOpenRef.current) {
         waterInMixerRef.current += Math.abs(diffAir);
       }
     }
     prevScalesRef.current = scales;
   }, [scales, isRunning, isAuto, gatePasir1SiloOpen, gatePasir2SiloOpen, gateBatu1SiloOpen, gateBatu2SiloOpen]);
+
+  // Real-time deduction of active Cement Silo stock across AUTO, SEMI_AUTO, and MANUAL modes
+  const prevSemenForSiloRef = useRef<number>(scales.semen.actual);
+  useEffect(() => {
+    const prevVal = prevSemenForSiloRef.current;
+    const currVal = scales.semen.actual;
+    prevSemenForSiloRef.current = currVal;
+
+    const incSemen = currVal - prevVal;
+    if (incSemen > 0 && !gateSemenHopperOpenRef.current && (isRunningRef.current || screwSemenActive || joggingSemenRef.current)) {
+      const match = activeSiloSemenRef.current.match(/Silo\s*(\d+)/i) || activeSiloSemenRef.current.match(/(\d+)/);
+      const siloIdx = match ? parseInt(match[1], 10) - 1 : 2;
+      setSiloWeights(prevSilos => {
+        if (siloIdx < 0 || siloIdx >= prevSilos.length) return prevSilos;
+        const nextSilos = [...prevSilos];
+        nextSilos[siloIdx] = parseFloat(Math.max(0, nextSilos[siloIdx] - incSemen).toFixed(1));
+        return nextSilos;
+      });
+    }
+  }, [scales.semen.actual, screwSemenActive]);
 
   // MASTER TICK PLC SIMULATOR TIMER LOOP (100ms intervals)
   useEffect(() => {
@@ -7156,7 +7228,12 @@ export default function App() {
           setCurrentStep(step);
 
           setScalesSync(prev => {
-            const updated = { ...prev };
+            const updated = {
+              pasir: { ...prev.pasir },
+              batu: { ...prev.batu },
+              semen: { ...prev.semen },
+              air: { ...prev.air }
+            };
             let allComplete = true;
             const joggingSettings = getJoggingSettings();
 
@@ -8430,21 +8507,6 @@ export default function App() {
               actualAirRef.current = updated.air.actual;
             }
 
-            const actualIncSemen = updated.semen.actual - prev.semen.actual;
-            if (actualIncSemen > 0) {
-              const match = activeSiloSemenRef.current.match(/Silo\s*(\d+)/i);
-              const siloIdx = match ? parseInt(match[1], 10) - 1 : 2;
-              if (siloIdx >= 0 && siloIdx < 6) {
-                setTimeout(() => {
-                  setSiloWeights(prevSilos => {
-                    const nextSilos = [...prevSilos];
-                    nextSilos[siloIdx] = Math.max(0, nextSilos[siloIdx] - actualIncSemen);
-                    return nextSilos;
-                  });
-                }, 0);
-              }
-            }
-
             return updated;
           });
         }
@@ -9069,11 +9131,19 @@ export default function App() {
             } else if (aState.phase === 'draining') {
               setGateWaterHopperOpenSync(true);
               const drain = (4 + Math.random() * 2) * 0.1; // 0.4 - 0.6 kg/tick
+              const prevAirActual = nextScales.air.actual;
               if (operationModeRef.current !== 'PRODUKSI') {
-                nextScales.air.actual = Math.max(0, nextScales.air.actual - drain);
+                nextScales.air.actual = Math.max(0, prevAirActual - drain);
+              }
+              const aDrained = Math.max(0, prevAirActual - nextScales.air.actual);
+              if (aDrained > 0) {
+                waterInMixerRef.current += aDrained;
               }
 
               if (nextScales.air.actual <= 0.5) {
+                if (nextScales.air.actual > 0 && operationModeRef.current !== 'PRODUKSI') {
+                  waterInMixerRef.current += nextScales.air.actual;
+                }
                 nextScales.air.actual = 0;
                 setGateWaterHopperOpenSync(false);
                 aState.phase = 'done';
@@ -9102,11 +9172,19 @@ export default function App() {
             } else if (cState.phase === 'draining') {
               setGateSemenHopperOpenSync(true);
               const drain = (5 + Math.random() * 3) * 0.1; // 0.5 - 0.8 kg/tick
+              const prevSemenActual = nextScales.semen.actual;
               if (operationModeRef.current !== 'PRODUKSI') {
-                nextScales.semen.actual = Math.max(0, nextScales.semen.actual - drain);
+                nextScales.semen.actual = Math.max(0, prevSemenActual - drain);
+              }
+              const cDrained = Math.max(0, prevSemenActual - nextScales.semen.actual);
+              if (cDrained > 0) {
+                semenInMixerRef.current += cDrained;
               }
 
               if (nextScales.semen.actual <= 0.5) {
+                if (nextScales.semen.actual > 0 && operationModeRef.current !== 'PRODUKSI') {
+                  semenInMixerRef.current += nextScales.semen.actual;
+                }
                 nextScales.semen.actual = 0;
                 setGateSemenHopperOpenSync(false);
                 cState.phase = 'done';
@@ -9628,7 +9706,10 @@ export default function App() {
             } else {
               // Loop back to waiting state for next cycle's materials (which are already weighed overlappingly)
               setMixerStateSync('waiting');
+              aggregateTransitQueueRef.current = [];
               aggregateInMixerRef.current = 0;
+              semenInMixerRef.current = 0;
+              waterInMixerRef.current = 0;
               dischargeTimerMsRef.current = 0;
               mixingTimerMsRef.current = 0;
               doorStepRef.current = 1;
@@ -10147,14 +10228,14 @@ export default function App() {
               <div className="flex flex-col items-end text-right font-mono text-[9px] text-slate-500">
                 <span>No. Seri:</span>
                 <span className="text-[10.5px] font-mono font-black text-slate-900 uppercase">
-                  BP-PKU-BP#1-{log.id || '000000'}
+                  BP-{batchingPlantCode}-{log.id || '000000'}
                 </span>
               </div>
             </div>
 
             <div className="my-4 bg-slate-100 border border-slate-200 py-1.5 text-center flex items-center justify-center gap-3.5 rounded-[3px]">
               <span className="text-slate-800 font-sans font-black tracking-widest text-[12.5px] uppercase">
-                BUKTI TIMBANG (BP#1)
+                BUKTI TIMBANG ({batchingPlantCode})
               </span>
               <span className="text-[9px] font-mono font-black text-white bg-slate-900 border border-slate-800 px-2 py-0.5 rounded leading-none">
                 {modeLabel}
@@ -10298,352 +10379,6 @@ export default function App() {
     );
   };
 
-  const MoistureControlModal = ({
-    isOpen,
-    onClose,
-    onSave,
-    currentPasir,
-    currentBatu,
-    currentAir,
-    recipes,
-    selectedRecipe,
-    onRecipeChange,
-  }: {
-    isOpen: boolean;
-    onClose: () => void;
-    onSave: (p: number, b: number, a: number) => void;
-    currentPasir: number;
-    currentBatu: number;
-    currentAir: number;
-    recipes: Recipe[];
-    selectedRecipe: Recipe;
-    onRecipeChange: (r: Recipe) => void;
-  }) => {
-    const [localPasir, setLocalPasir] = useState<string>(currentPasir.toString());
-    const [localBatu, setLocalBatu] = useState<string>(currentBatu.toString());
-    const [localAir, setLocalAir] = useState<string>(currentAir.toString());
-
-    useEffect(() => {
-      if (isOpen) {
-        setLocalPasir(currentPasir.toString());
-        setLocalBatu(currentBatu.toString());
-        setLocalAir(currentAir.toString());
-      }
-    }, [isOpen, currentPasir, currentBatu, currentAir]);
-
-    if (!isOpen) return null;
-
-    const numPasir = parseFloat(localPasir) || 0;
-    const numBatu = parseFloat(localBatu) || 0;
-    const numAir = parseFloat(localAir) || 0;
-
-    const targetAirLocal = selectedRecipe?.targets.air || 160;
-    const targetPasirLocal = selectedRecipe?.targets.pasir || 450;
-    const targetBatuLocal = selectedRecipe?.targets.batu || 450;
-
-    // Adjustments:
-    // Positive input = add %, negative input = subtract %
-    const pasirSetelahAdjustment = Math.round(targetPasirLocal * (1 + numPasir / 100));
-    const batuSetelahAdjustment = Math.round(targetBatuLocal * (1 + numBatu / 100));
-    const airSetelahAdjustment = Math.round(targetAirLocal * (1 + numAir / 100));
-
-    return (
-      <div 
-        className="fixed inset-0 z-[1000] flex items-center justify-center p-2 bg-slate-950/85 backdrop-blur-xs select-none"
-        onClick={onClose}
-      >
-        <div 
-          className="bg-[#0c101d] border border-slate-700/60 p-4 rounded-[12px] shadow-[0_20px_50px_rgba(0,0,0,0.85)] flex flex-col gap-3.5 w-full max-w-sm max-h-[95vh] overflow-y-auto select-none text-left"
-          onClick={(e) => e.stopPropagation()}
-        >
-          {/* Header */}
-          <div className="flex items-center justify-between border-b border-slate-800 pb-2">
-            <h3 className="text-[15px] font-black uppercase text-white tracking-wide">MOISTURE CONTROL</h3>
-            <button 
-              onClick={onClose}
-              className="text-slate-400 hover:text-white transition-colors cursor-pointer"
-            >
-              <X size={18} />
-            </button>
-          </div>
-
-          {/* Form */}
-          <div className="flex flex-col gap-3 text-slate-200">
-            {/* Mutu Beton Dropdown */}
-            <div className="flex flex-col gap-1">
-              <label className="text-[12.5px] font-extrabold text-slate-300">Mutu Beton</label>
-              <div className="relative">
-                <select
-                  value={selectedRecipe?.id || ""}
-                  onChange={(e) => {
-                    const found = recipes.find(r => r.id === e.target.value);
-                    if (found) {
-                      onRecipeChange(found);
-                    }
-                  }}
-                  className="w-full h-[36px] bg-[#070b13] border border-slate-800 hover:border-slate-700 focus:border-cyan-400 focus:shadow-[0_0_8px_rgba(34,211,238,0.25)] text-white text-[12.5px] font-sans rounded-[8px] px-2.5 pr-8 outline-hidden appearance-none transition-all cursor-pointer"
-                >
-                  {recipes.map((r) => (
-                    <option key={r.id} value={r.id} className="text-white bg-[#0c101d] py-1 font-sans">
-                      {r.name}
-                    </option>
-                  ))}
-                </select>
-                <ChevronDown
-                  size={14}
-                  className="absolute right-3 top-[11px] text-slate-500 pointer-events-none"
-                />
-              </div>
-            </div>
-
-            {/* Pasir (Moisture %) */}
-            <div className="flex flex-col gap-1">
-              <label className="text-[12.5px] font-extrabold text-slate-300">Pasir (Moisture %)</label>
-              <div className="relative flex items-center bg-[#070b13] border border-cyan-500/80 focus-within:border-cyan-400 rounded-[8px] focus-within:shadow-[0_0_8px_rgba(34,211,238,0.25)] h-[36px] px-2.5 transition-colors">
-                <input
-                  type="number"
-                  step="any"
-                  value={localPasir}
-                  onChange={(e) => setLocalPasir(e.target.value)}
-                  className="w-full bg-transparent border-none text-white text-[14px] font-semibold font-mono focus:outline-none placeholder:text-slate-600"
-                  placeholder="0"
-                />
-                <span className="text-slate-400 font-mono text-[13.5px] pl-1.5">%</span>
-              </div>
-              <span className="text-[9px] italic text-slate-500 font-medium leading-none">Positif = tambah timbangan, negatif = kurang timbangan</span>
-            </div>
-
-            {/* Batu (Moisture %) */}
-            <div className="flex flex-col gap-1">
-              <label className="text-[12.5px] font-extrabold text-slate-300">Batu (Moisture %)</label>
-              <div className="relative flex items-center bg-[#070b13] border border-slate-800 focus-within:border-cyan-400 rounded-[8px] focus-within:border-cyan-500/50 focus-within:shadow-[0_0_8px_rgba(34,211,238,0.2)] h-[36px] px-2.5 transition-colors">
-                <input
-                  type="number"
-                  step="any"
-                  value={localBatu}
-                  onChange={(e) => setLocalBatu(e.target.value)}
-                  className="w-full bg-transparent border-none text-white text-[14px] font-semibold font-mono focus:outline-none placeholder:text-slate-600"
-                  placeholder="0"
-                />
-                <span className="text-slate-400 font-mono text-[13.5px] pl-1.5">%</span>
-              </div>
-              <span className="text-[9px] italic text-slate-500 font-medium leading-none">Positif = tambah timbangan, negatif = kurang timbangan</span>
-            </div>
-
-            {/* Air (Adjustment %) */}
-            <div className="flex flex-col gap-1">
-              <label className="text-[12.5px] font-extrabold text-slate-300">Air (Adjustment %)</label>
-              <div className="relative flex items-center bg-[#070b13] border border-slate-800 focus-within:border-cyan-400 rounded-[8px] focus-within:border-cyan-500/50 focus-within:shadow-[0_0_8px_rgba(34,211,238,0.2)] h-[36px] px-2.5 transition-colors">
-                <input
-                  type="number"
-                  step="any"
-                  value={localAir}
-                  onChange={(e) => setLocalAir(e.target.value)}
-                  className="w-full bg-transparent border-none text-white text-[14px] font-semibold font-mono focus:outline-none placeholder:text-slate-600"
-                  placeholder="0"
-                />
-                <span className="text-slate-400 font-mono text-[13.5px] pl-1.5">%</span>
-              </div>
-              <span className="text-[9px] italic text-slate-500 font-medium leading-none">Koreksi langsung pemakaian air (positif = tambah, negatif = kurang)</span>
-            </div>
-          </div>
-
-          {/* Divider */}
-          <div className="border-t border-slate-800/80 my-0.5" />
-
-          {/* Preview Panel */}
-          <div className="flex flex-col gap-1.5">
-            <h4 className="text-[11px] font-bold text-slate-400 text-left">Preview ({selectedRecipe?.name || "K300"})</h4>
-            <div className="bg-[#070b13]/60 border border-slate-800/60 p-2.5 rounded-[8px] flex flex-col gap-1.5 font-sans select-none text-[12px]">
-              <div className="flex items-center justify-between text-slate-300">
-                <span className="font-medium">Pasir setelah adj:</span>
-                <span className="font-mono font-black text-slate-200">
-                  {targetPasirLocal} kg → <span className={numPasir !== 0 ? "text-[#00ffd0]" : "text-slate-400"}>{pasirSetelahAdjustment} kg</span> ({numPasir >= 0 ? '+' : ''}{numPasir.toFixed(1)}%)
-                </span>
-              </div>
-              <div className="flex items-center justify-between text-slate-300">
-                <span className="font-medium">Batu setelah adj:</span>
-                <span className="font-mono font-black text-slate-200">
-                  {targetBatuLocal} kg → <span className={numBatu !== 0 ? "text-[#00ffd0]" : "text-slate-400"}>{batuSetelahAdjustment} kg</span> ({numBatu >= 0 ? '+' : ''}{numBatu.toFixed(1)}%)
-                </span>
-              </div>
-              <div className="flex items-center justify-between text-slate-200">
-                <span className="font-bold text-slate-300">Air setelah adjustment:</span>
-                <span className="font-mono font-black text-[#00ffd0] text-[14.5px] drop-shadow-[0_0_6px_rgba(0,255,208,0.25)]">
-                  {targetAirLocal} kg → <span>{airSetelahAdjustment} kg</span> ({numAir >= 0 ? '+' : ''}{numAir.toFixed(1)}%)
-                </span>
-              </div>
-            </div>
-          </div>
-
-          {/* Buttons */}
-          <div className="flex items-center justify-between mt-1 pt-2 border-t border-slate-800/40">
-            <button
-              onClick={() => {
-                setLocalPasir("0");
-                setLocalBatu("0");
-                setLocalAir("0");
-              }}
-              className="px-3.5 py-1.5 bg-transparent hover:bg-slate-850 border border-slate-800 text-slate-400 hover:text-white rounded-[6px] text-[11.5px] font-sans font-bold transition-all active:scale-95 cursor-pointer shrink-0"
-            >
-              Reset
-            </button>
-            <div className="flex items-center gap-2">
-              <button
-                onClick={onClose}
-                className="px-3.5 py-1.5 bg-[#0c1220]/80 hover:bg-slate-850 border border-slate-800 text-slate-500 hover:text-white rounded-[6px] text-[11.5px] font-sans font-bold transition-all active:scale-95 cursor-pointer"
-              >
-                Batal
-              </button>
-              <button
-                onClick={() => {
-                  onSave(numPasir, numBatu, numAir);
-                }}
-                className="px-4.5 py-1.5 bg-[#00e5ff] hover:bg-[#00ffd0] text-black rounded-[6px] text-[12px] font-sans font-extrabold transition-all active:scale-95 cursor-pointer shadow-md"
-              >
-                Simpan
-              </button>
-            </div>
-          </div>
-        </div>
-      </div>
-    );
-  };
-
-  const QuarryAggregateModal = ({
-    isOpen,
-    onClose,
-    onSave,
-    currentPasir1,
-    currentPasir2,
-    currentBatu1,
-    currentBatu2,
-  }: {
-    isOpen: boolean;
-    onClose: () => void;
-    onSave: (p1: string, p2: string, b1: string, b2: string) => void;
-    currentPasir1: string;
-    currentPasir2: string;
-    currentBatu1: string;
-    currentBatu2: string;
-  }) => {
-    const [localPasir1, setLocalPasir1] = useState(currentPasir1);
-    const [localPasir2, setLocalPasir2] = useState(currentPasir2);
-    const [localBatu1, setLocalBatu1] = useState(currentBatu1);
-    const [localBatu2, setLocalBatu2] = useState(currentBatu2);
-
-    useEffect(() => {
-      if (isOpen) {
-        setLocalPasir1(currentPasir1);
-        setLocalPasir2(currentPasir2);
-        setLocalBatu1(currentBatu1);
-        setLocalBatu2(currentBatu2);
-      }
-    }, [isOpen, currentPasir1, currentPasir2, currentBatu1, currentBatu2]);
-
-    if (!isOpen) return null;
-
-    return (
-      <div 
-        className="fixed inset-0 z-[1000] flex items-center justify-center p-2 bg-slate-950/85 backdrop-blur-xs select-none"
-        onClick={onClose}
-      >
-        <div 
-          className="bg-[#0c101d] border border-slate-700/60 p-5 rounded-[12px] shadow-[0_20px_50px_rgba(0,0,0,0.85)] flex flex-col gap-4 w-full max-w-sm max-h-[95vh] overflow-y-auto select-none text-left"
-          onClick={(e) => e.stopPropagation()}
-        >
-          {/* Header */}
-          <div className="flex items-center justify-between border-b border-slate-800 pb-2">
-            <h3 className="text-[15px] font-black uppercase text-white tracking-wide">QUARRY AGGREGATE</h3>
-            <button 
-              onClick={onClose}
-              className="text-slate-400 hover:text-white transition-colors cursor-pointer"
-            >
-              <X size={18} />
-            </button>
-          </div>
-
-          {/* Form */}
-          <div className="flex flex-col gap-3.5 text-slate-200">
-            {/* Pasir 1 */}
-            <div className="flex flex-col gap-1.5 font-sans">
-              <label className="text-[12.5px] font-extrabold text-[#00ffd0]">Pasir 1 / Pasir #1</label>
-              <div className="relative flex items-center bg-[#070b13] border border-slate-800 focus-within:border-cyan-400 rounded-[8px] focus-within:shadow-[0_0_8px_rgba(34,211,238,0.25)] h-[38px] px-2.5 transition-all">
-                <input
-                  type="text"
-                  value={localPasir1}
-                  onChange={(e) => setLocalPasir1(e.target.value)}
-                  className="w-full bg-transparent border-none text-white text-[13px] font-semibold focus:outline-none placeholder:text-slate-600 outline-none"
-                  placeholder="e.g., Pasir Galunggung"
-                />
-              </div>
-            </div>
-
-            {/* Pasir 2 */}
-            <div className="flex flex-col gap-1.5 font-sans">
-              <label className="text-[12.5px] font-extrabold text-[#00ffd0]">Pasir 2 / Pasir #2</label>
-              <div className="relative flex items-center bg-[#070b13] border border-slate-800 focus-within:border-cyan-400 rounded-[8px] focus-within:shadow-[0_0_8px_rgba(34,211,238,0.25)] h-[38px] px-2.5 transition-all">
-                <input
-                  type="text"
-                  value={localPasir2}
-                  onChange={(e) => setLocalPasir2(e.target.value)}
-                  className="w-full bg-transparent border-none text-white text-[13px] font-semibold focus:outline-none placeholder:text-slate-600 outline-none"
-                  placeholder="e.g., Pasir Sungai"
-                />
-              </div>
-            </div>
-
-            {/* Batu 1 */}
-            <div className="flex flex-col gap-1.5 font-sans">
-              <label className="text-[12.5px] font-extrabold text-[#00ffd0]">Batu 1 / Batu #1</label>
-              <div className="relative flex items-center bg-[#070b13] border border-slate-800 focus-within:border-cyan-400 rounded-[8px] focus-within:shadow-[0_0_8px_rgba(34,211,238,0.25)] h-[38px] px-2.5 transition-all">
-                <input
-                  type="text"
-                  value={localBatu1}
-                  onChange={(e) => setLocalBatu1(e.target.value)}
-                  className="w-full bg-transparent border-none text-white text-[13px] font-semibold focus:outline-none placeholder:text-slate-600 outline-none"
-                  placeholder="e.g., Batu Split 1-2"
-                />
-              </div>
-            </div>
-
-            {/* Batu 2 */}
-            <div className="flex flex-col gap-1.5 font-sans">
-              <label className="text-[12.5px] font-extrabold text-[#00ffd0]">Batu 2 / Batu #2</label>
-              <div className="relative flex items-center bg-[#070b13] border border-slate-800 focus-within:border-cyan-400 rounded-[8px] focus-within:shadow-[0_0_8px_rgba(34,211,238,0.25)] h-[38px] px-2.5 transition-all">
-                <input
-                  type="text"
-                  value={localBatu2}
-                  onChange={(e) => setLocalBatu2(e.target.value)}
-                  className="w-full bg-transparent border-none text-white text-[13px] font-semibold focus:outline-none placeholder:text-slate-600 outline-none"
-                  placeholder="e.g., Batu Split 2-3"
-                />
-              </div>
-            </div>
-          </div>
-
-          {/* Buttons */}
-          <div className="flex items-center justify-end gap-2 mt-2 pt-3 border-t border-slate-800/60 font-sans">
-            <button
-              onClick={onClose}
-              className="px-4 py-1.5 bg-[#0c1220]/80 hover:bg-slate-850 border border-slate-800 text-slate-500 hover:text-white rounded-[6px] text-[11.5px] font-bold transition-all active:scale-95 cursor-pointer"
-            >
-              Batal
-            </button>
-            <button
-              onClick={() => {
-                onSave(localPasir1, localPasir2, localBatu1, localBatu2);
-              }}
-              className="px-4.5 py-1.5 bg-[#00e5ff] hover:bg-[#00ffd0] text-black rounded-[6px] text-[12px] font-extrabold transition-all active:scale-95 cursor-pointer shadow-md"
-            >
-              Simpan
-            </button>
-          </div>
-        </div>
-      </div>
-    );
-  };
-
   // Compact Company Header
   const TopCompanyHeader = () => {
     return (
@@ -10665,10 +10400,10 @@ export default function App() {
 
         {/* Center: System Title & Buttons */}
         <div className="flex items-center gap-2 flex-1 justify-center px-4 max-w-full">
-          {/* Tagline / System Status */}
-          <div className="hidden lg:flex items-center gap-1.5 text-slate-400 text-[9px] font-mono font-bold tracking-widest uppercase border-r border-slate-800/80 pr-3.5 mr-1 leading-none">
+          {/* Tagline / Batching Plant Title */}
+          <div className="hidden lg:flex items-center gap-1.5 text-[#00ffd0] text-[9.5px] font-mono font-black tracking-widest uppercase border-r border-slate-800/80 pr-3.5 mr-1 leading-none">
             <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 shadow-[0_0_6px_#22d3ee]" />
-            <span>SCADA SYSTEM</span>
+            <span>{batchingPlantName}</span>
           </div>
 
           {/* Operation Mode Tag Status (Status Mode) */}
@@ -10776,7 +10511,7 @@ export default function App() {
 
           {/* Status Location */}
           <div className="bg-slate-800 border border-slate-700/60 text-slate-200 font-mono text-[9px] font-black px-2 py-1 rounded-[4px] uppercase select-none leading-none h-7 flex items-center shrink-0">
-            PKU-BP#1
+            {batchingPlantCode}
           </div>
         </div>
 
@@ -11372,6 +11107,10 @@ export default function App() {
           setCompanyTagline={setCompanyTagline}
           companyLogo={companyLogo}
           setCompanyLogo={setCompanyLogo}
+          batchingPlantName={batchingPlantName}
+          setBatchingPlantName={setBatchingPlantName}
+          batchingPlantCode={batchingPlantCode}
+          setBatchingPlantCode={setBatchingPlantCode}
           jumlahSilo={jumlahSilo}
           setJumlahSilo={setJumlahSilo}
           tanpaOperator={tanpaOperator}
@@ -11926,10 +11665,33 @@ export default function App() {
           isOpen={isMoistureOpen}
           onClose={() => setIsMoistureOpen(false)}
           onSave={(p, b, a) => {
+            const enabled = p !== 0 || b !== 0 || a !== 0;
             setPasirMoisture(p);
             setBatuMoisture(b);
             setAirAdjustment(a);
-            setMoistureControl(p !== 0 || b !== 0 || a !== 0);
+            setMoistureControl(enabled);
+            localStorage.setItem("moisture_pasir", p.toString());
+            localStorage.setItem("moisture_batu", b.toString());
+            localStorage.setItem("moisture_air", a.toString());
+            localStorage.setItem("moisture_control_enabled", enabled ? "true" : "false");
+
+            if (!isRunningRef.current && selectedRecipe) {
+              const vFactor = volumePerBatch || parseFloat((activeVolume / (totalCycles || 1)).toFixed(2)) || 1.0;
+              setScalesSync(prev => {
+                const next = { ...prev };
+                (Object.keys(next) as MaterialType[]).forEach(k => {
+                  let tWeight = Math.round((selectedRecipe.targets[k] || 0) * vFactor);
+                  if (enabled) {
+                    if (k === 'pasir') tWeight = Math.round(tWeight * (1 + p / 100));
+                    else if (k === 'batu') tWeight = Math.round(tWeight * (1 + b / 100));
+                    else if (k === 'air') tWeight = Math.round(tWeight * (1 + a / 100));
+                  }
+                  next[k] = { ...next[k], target: tWeight };
+                });
+                return next;
+              });
+            }
+
             setIsMoistureOpen(false);
           }}
           currentPasir={pasirMoisture}
@@ -12457,10 +12219,12 @@ export default function App() {
               const targetValueBatu1 = savedJmf?.batu1 || Math.round((selectedRecipe?.targets?.batu || 400) * 0.7);
               const targetValueBatu2 = savedJmf?.batu2 || Math.round((selectedRecipe?.targets?.batu || 400) * 0.3);
 
-              const adjustedTargetPasir1 = Math.round(targetValuePasir1 * tFactor);
-              const adjustedTargetPasir2 = Math.round(targetValuePasir2 * tFactor);
-              const adjustedTargetBatu1 = Math.round(targetValueBatu1 * tFactor);
-              const adjustedTargetBatu2 = Math.round(targetValueBatu2 * tFactor);
+              const pasirMFactor = moistureControl ? (1 + pasirMoisture / 100) : 1;
+              const batuMFactor = moistureControl ? (1 + batuMoisture / 100) : 1;
+              const adjustedTargetPasir1 = Math.round(targetValuePasir1 * tFactor * pasirMFactor);
+              const adjustedTargetPasir2 = Math.round(targetValuePasir2 * tFactor * pasirMFactor);
+              const adjustedTargetBatu1 = Math.round(targetValueBatu1 * tFactor * batuMFactor);
+              const adjustedTargetBatu2 = Math.round(targetValueBatu2 * tFactor * batuMFactor);
               
               return (
                 <div key={key} className="bg-[#121c32]/50 border border-slate-800 rounded-[5px] p-3 shadow-md flex flex-col justify-between overflow-hidden relative min-h-[148px] transition-all duration-250">

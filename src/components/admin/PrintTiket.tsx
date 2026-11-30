@@ -56,14 +56,17 @@ interface PrintTiketProps {
   companyName: string;
   companyTagline: string;
   companyLogo: string;
+  batchingPlantCode?: string;
 }
 
 export const PrintTiket: React.FC<PrintTiketProps> = ({
   logs,
   companyName,
   companyTagline,
-  companyLogo
+  companyLogo,
+  batchingPlantCode
 }) => {
+  const activeBpCode = batchingPlantCode || localStorage.getItem('batching_plant_code') || 'PKU-BP#1';
   const [searchTerm, setSearchTerm] = useState("");
   const [filterDay, setFilterDay] = useState("all");
   const [filterMonth, setFilterMonth] = useState("all");
@@ -319,14 +322,14 @@ export const PrintTiket: React.FC<PrintTiketProps> = ({
               <div className="flex flex-col items-end text-right font-mono text-[9px] text-slate-500 select-none">
                 <span>No. Seri:</span>
                 <span className="text-[10.5px] font-mono font-black text-slate-900 uppercase">
-                  BP-PKU-BP#1-{log.id || "000000"}
+                  BP-{activeBpCode}-{log.id || "000000"}
                 </span>
               </div>
             </div>
 
             <div className="my-4 bg-slate-100 border border-slate-200 py-1.5 text-center flex items-center justify-center gap-3.5 rounded-[3px] select-none">
               <span className="text-slate-800 font-sans font-black tracking-widest text-[12.5px] uppercase">
-                SALINAN BUKTI TIMBANG (BP#1)
+                SALINAN BUKTI TIMBANG ({activeBpCode})
               </span>
               <span className="text-[9px] font-mono font-black text-white bg-slate-900 border border-slate-800 px-2 py-0.5 rounded leading-none">
                 {isAutoMode ? "AUTO" : "MANUAL"}

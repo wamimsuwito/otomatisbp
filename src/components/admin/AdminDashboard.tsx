@@ -103,6 +103,10 @@ interface AdminDashboardProps {
   setCompanyTagline: (tagline: string) => void;
   companyLogo: string;
   setCompanyLogo: (logo: string) => void;
+  batchingPlantName?: string;
+  setBatchingPlantName?: (name: string) => void;
+  batchingPlantCode?: string;
+  setBatchingPlantCode?: (code: string) => void;
   jumlahSilo?: number;
   setJumlahSilo?: (num: number) => void;
   tanpaOperator?: boolean;
@@ -152,6 +156,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   setCompanyTagline,
   companyLogo,
   setCompanyLogo,
+  batchingPlantName = "BATCHING PLANT BP-01 PKU",
+  setBatchingPlantName,
+  batchingPlantCode = "PKU-BP#1",
+  setBatchingPlantCode,
   jumlahSilo = 6,
   setJumlahSilo,
   tanpaOperator = false,
@@ -189,6 +197,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [plantNameState, setPlantNameState] = useState(() => localStorage.getItem("plant_name") || "Pekanbaru");
   const [plantCompanyState, setPlantCompanyState] = useState(() => localStorage.getItem("plant_company") || "PT Farika Riau Perkasa");
   const [plantAddressState, setPlantAddressState] = useState(() => localStorage.getItem("plant_address") || "");
+  const [bpNameInput, setBpNameInput] = useState(() => localStorage.getItem("batching_plant_name") || batchingPlantName || "BATCHING PLANT BP-01 PKU");
+  const [bpCodeInput, setBpCodeInput] = useState(() => localStorage.getItem("batching_plant_code") || batchingPlantCode || "PKU-BP#1");
+  const [bpNamingSavedMsg, setBpNamingSavedMsg] = useState<string | null>(null);
   const [isSyncingSimulated, setIsSyncingSimulated] = useState(false);
   const [syncHistoryLogs, setSyncHistoryLogs] = useState<string[]>(() => {
     return [
@@ -377,46 +388,195 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
       case "Penamaan BP":
         return (
-          <div className="flex-1 bg-[#0b1329]/80 border border-[#1e293b]/70 rounded-[6px] p-6 flex flex-col justify-between overflow-hidden">
-            <div className="space-y-4">
-              <div className="flex items-center gap-2.5 text-[#00e5ff]">
-                <Settings size={20} className="animate-spin" />
-                <h4 className="text-sm font-sans font-black tracking-widest uppercase">
-                  PENGATURAN PENAMAAN BATCHING PLANT
-                </h4>
+          <div className="flex-1 bg-[#0b1329]/80 border border-[#1e293b]/70 rounded-[6px] p-6 flex flex-col justify-between overflow-y-auto scrollbar-thin">
+            <div className="space-y-5">
+              <div className="flex items-center justify-between flex-wrap gap-3 border-b border-slate-800 pb-3">
+                <div className="flex items-center gap-2.5 text-[#00e5ff]">
+                  <Settings size={20} className="animate-spin" style={{ animationDuration: '8s' }} />
+                  <h4 className="text-sm font-sans font-black tracking-widest uppercase">
+                    PENGATURAN PENAMAAN BATCHING PLANT
+                  </h4>
+                </div>
+                <span className="text-[9px] font-mono font-bold text-emerald-400 bg-emerald-950/60 border border-emerald-500/40 px-2.5 py-1 rounded uppercase">
+                  SIAP DIEDIT &amp; TERSINKRON KE MONITOR UTAMA
+                </span>
               </div>
-              <p className="text-[10px] font-mono text-slate-405 uppercase">
-                Ubah identitas system HMI dan Header yang ditayangkan pada Monitor Utama.
+
+              <p className="text-[10px] font-mono text-slate-400 uppercase leading-relaxed">
+                Ubah nama perusahaan, nama batching plant, kode unit BP, serta identitas lokasi yang ditampilkan pada Header Monitor Utama (Layar 1) dan Bukti Timbang.
               </p>
 
-              <div className="grid grid-cols-2 gap-4 pt-4">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
                 <div className="flex flex-col gap-1.5">
-                  <span className="text-[9px] font-sans font-bold text-slate-400 uppercase">Nama Perusahaan</span>
+                  <label className="text-[9px] font-sans font-bold text-slate-300 uppercase">
+                    Nama Perusahaan
+                  </label>
                   <input
                     type="text"
-                    defaultValue="PT. FARIKA RIAU PERKASA"
-                    disabled
-                    className="bg-[#05080e] border border-slate-800 text-slate-300 p-2.5 rounded-[4px] text-xs font-mono font-bold cursor-not-allowed uppercase"
+                    value={companyName}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setCompanyName(val);
+                      setPlantCompanyState(val);
+                      localStorage.setItem('company_name', val);
+                      setBpNamingSavedMsg(null);
+                    }}
+                    placeholder="CONTOH: PT FARIKA RIAU PERKASA"
+                    className="bg-[#05080e] border border-slate-700 focus:border-[#00ffd0] hover:border-slate-600 text-slate-100 p-2.5 rounded-[4px] text-xs font-mono font-bold uppercase outline-none transition-all"
                   />
                 </div>
+
                 <div className="flex flex-col gap-1.5">
-                  <span className="text-[9px] font-sans font-bold text-slate-400 uppercase">Nama Batching Plant</span>
+                  <label className="text-[9px] font-sans font-bold text-[#00ffd0] uppercase">
+                    Nama Batching Plant (Header Monitor Utama)
+                  </label>
                   <input
                     type="text"
-                    defaultValue="BATCHING PLANT BP-01 PKU"
-                    disabled
-                    className="bg-[#05080e] border border-slate-800 text-slate-300 p-2.5 rounded-[4px] text-xs font-mono font-bold cursor-not-allowed uppercase"
+                    value={bpNameInput}
+                    onChange={(e) => {
+                      setBpNameInput(e.target.value);
+                      setBpNamingSavedMsg(null);
+                    }}
+                    placeholder="CONTOH: BATCHING PLANT BP-01 PKU"
+                    className="bg-[#05080e] border border-cyan-800/70 focus:border-[#00ffd0] hover:border-cyan-600 text-[#00ffd0] p-2.5 rounded-[4px] text-xs font-mono font-black uppercase outline-none transition-all"
                   />
                 </div>
+
+                <div className="flex flex-col gap-1.5">
+                  <label className="text-[9px] font-sans font-bold text-slate-300 uppercase">
+                    Slogan / Subjudul Perusahaan
+                  </label>
+                  <input
+                    type="text"
+                    value={companyTagline}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setCompanyTagline(val);
+                      localStorage.setItem('company_tagline', val);
+                      setBpNamingSavedMsg(null);
+                    }}
+                    placeholder="CONTOH: ONE STOP CONCRETE SOLUTION"
+                    className="bg-[#05080e] border border-slate-700 focus:border-[#00ffd0] hover:border-slate-600 text-slate-200 p-2.5 rounded-[4px] text-xs font-mono font-bold uppercase outline-none transition-all"
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="flex flex-col gap-1.5">
+                    <label className="text-[9px] font-sans font-bold text-amber-400 uppercase">
+                      Kode Unit BP (Badge &amp; Tiket)
+                    </label>
+                    <input
+                      type="text"
+                      value={bpCodeInput}
+                      onChange={(e) => {
+                        setBpCodeInput(e.target.value);
+                        setBpNamingSavedMsg(null);
+                      }}
+                      placeholder="CONTOH: PKU-BP#1"
+                      className="bg-[#05080e] border border-slate-700 focus:border-amber-400 hover:border-slate-600 text-amber-400 p-2.5 rounded-[4px] text-xs font-mono font-black uppercase outline-none transition-all"
+                    />
+                  </div>
+
+                  <div className="flex flex-col gap-1.5">
+                    <label className="text-[9px] font-sans font-bold text-slate-300 uppercase">
+                      Lokasi / Cabang Plant
+                    </label>
+                    <input
+                      type="text"
+                      value={plantNameState}
+                      onChange={(e) => {
+                        setPlantNameState(e.target.value);
+                        setBpNamingSavedMsg(null);
+                      }}
+                      placeholder="CONTOH: PEKANBARU"
+                      className="bg-[#05080e] border border-slate-700 focus:border-[#00ffd0] hover:border-slate-600 text-slate-200 p-2.5 rounded-[4px] text-xs font-mono font-bold uppercase outline-none transition-all"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Pratinjau Header Monitor Utama */}
+              <div className="bg-[#05080e]/90 border border-slate-800 rounded-[5px] p-3.5 space-y-2">
+                <span className="text-[8.5px] font-mono font-bold text-slate-500 uppercase tracking-wider block">
+                  Pratinjau Header Monitor Utama (Layar 1):
+                </span>
+                <div className="flex items-center justify-between bg-[#0c1220] border border-slate-800 rounded px-3.5 py-2.5 gap-3 flex-wrap">
+                  <div className="flex flex-col text-left">
+                    <span className="text-[11px] font-sans font-black tracking-widest text-[#00e5ff] uppercase leading-none">
+                      {companyName || "PT FARIKA RIAU PERKASA"}
+                    </span>
+                    <span className="text-[8px] font-mono font-bold text-slate-400 uppercase mt-1 leading-none">
+                      {companyTagline || "ONE STOP CONCRETE SOLUTION"}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="text-[10px] font-mono font-black text-[#00ffd0] uppercase bg-cyan-950/60 border border-cyan-500/30 px-2.5 py-1 rounded">
+                      {bpNameInput || "BATCHING PLANT BP-01 PKU"}
+                    </span>
+                    <span className="text-[9px] font-mono font-black text-slate-200 bg-slate-800 border border-slate-700 px-2 py-1 rounded uppercase">
+                      {bpCodeInput || "PKU-BP#1"}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-3 flex-wrap pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const cleanCompany = (companyName || "PT FARIKA RIAU PERKASA").trim();
+                    const cleanTagline = (companyTagline || "ONE STOP CONCRETE SOLUTION").trim();
+                    const cleanBpName = (bpNameInput || "BATCHING PLANT BP-01 PKU").trim();
+                    const cleanBpCode = (bpCodeInput || "PKU-BP#1").trim();
+                    const cleanPlantLoc = (plantNameState || "Pekanbaru").trim();
+
+                    setCompanyName(cleanCompany);
+                    setCompanyTagline(cleanTagline);
+                    setBpNameInput(cleanBpName);
+                    setBpCodeInput(cleanBpCode);
+                    setPlantCompanyState(cleanCompany);
+                    setPlantNameState(cleanPlantLoc);
+                    setBatchingPlantName?.(cleanBpName);
+                    setBatchingPlantCode?.(cleanBpCode);
+
+                    localStorage.setItem('company_name', cleanCompany);
+                    localStorage.setItem('company_tagline', cleanTagline);
+                    localStorage.setItem('batching_plant_name', cleanBpName);
+                    localStorage.setItem('batching_plant_code', cleanBpCode);
+                    localStorage.setItem('plant_company', cleanCompany);
+                    localStorage.setItem('plant_name', cleanPlantLoc);
+                    localStorage.setItem('plant_registered', 'true');
+
+                    savePlantIdentity({
+                      plantCompany: cleanCompany,
+                      plantId: plantIdState,
+                      plantName: cleanPlantLoc,
+                      plantAddress: plantAddressState,
+                      registeredAt: new Date().toISOString()
+                    });
+
+                    window.dispatchEvent(new Event("plant_identity_updated"));
+                    setBpNamingSavedMsg(`Penamaan tersimpan: "${cleanBpName}" (${cleanBpCode})`);
+                  }}
+                  className="bg-[#00ffd0]/15 hover:bg-[#00ffd0]/25 border border-[#00ffd0]/50 hover:border-[#00ffd0] text-[#00ffd0] font-sans font-black text-[10px] tracking-widest uppercase px-5 py-2.5 rounded transition-all cursor-pointer shadow-[0_0_12px_rgba(0,255,208,0.15)]"
+                >
+                  SIMPAN PENAMAAN BATCHING PLANT
+                </button>
+
+                {bpNamingSavedMsg && (
+                  <span className="text-[10px] font-mono font-bold text-emerald-400 bg-emerald-950/60 border border-emerald-500/40 px-3 py-2 rounded uppercase">
+                    ✓ {bpNamingSavedMsg}
+                  </span>
+                )}
               </div>
             </div>
 
-            <div className="bg-[#1e1e10]/30 border-2 border-amber-500/30 rounded-[4px] p-3 flex items-start gap-2.5">
-              <AlertOctagon size={16} className="text-amber-500 shrink-0 mt-0.5" />
+            <div className="bg-[#071520]/60 border border-cyan-500/30 rounded-[4px] p-3 flex items-start gap-2.5 mt-4">
+              <Building2 size={16} className="text-[#00e5ff] shrink-0 mt-0.5" />
               <div className="flex flex-col text-left">
-                <span className="text-[9.5px] font-sans font-black text-amber-500 uppercase">HARDWARE INTERLOCK ACTIVE</span>
+                <span className="text-[9.5px] font-sans font-black text-[#00e5ff] uppercase">SINKRONISASI IDENTITAS PLANT AKTIF</span>
                 <span className="text-[8.5px] font-mono text-slate-400 uppercase mt-1 leading-relaxed">
-                  Konfigurasi penamaan terkunci oleh PLC hardware key. Hubungi vendor teknisi lapang untuk membuka gembok.
+                  Perubahan penamaan disimpan secara lokal di perangkat dan otomatis memperbarui header Monitor Utama, Dashboard Admin, serta header cetak Bukti Timbang.
                 </span>
               </div>
             </div>
@@ -1054,6 +1214,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             companyName={companyName}
             companyTagline={companyTagline}
             companyLogo={companyLogo}
+            batchingPlantCode={batchingPlantCode}
           />
         );
 
@@ -1461,10 +1622,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         <div className="flex items-center gap-3">
           <Layout size={18} className="text-[#00e5ff] drop-shadow-[0_0_5px_rgba(0,229,255,0.4)]" />
           <span className="text-[12px] font-sans font-black tracking-widest text-white uppercase flex items-center gap-2">
-            {uRole === "DIREKTUR" ? "BATCH PLANT - EXECUTIVE DASHBOARD" :
-             uRole === "SUPERVISOR" ? "BATCH PLANT - SUPERVISOR DASHBOARD" :
-             uRole === "LOGISTIK" ? "BATCH PLANT - LOGISTICS DASHBOARD" :
-             "BATCH PLANT - ADMINISTRATION DASHBOARD"}
+            {uRole === "DIREKTUR" ? `${batchingPlantName} - EXECUTIVE DASHBOARD` :
+             uRole === "SUPERVISOR" ? `${batchingPlantName} - SUPERVISOR DASHBOARD` :
+             uRole === "LOGISTIK" ? `${batchingPlantName} - LOGISTICS DASHBOARD` :
+             `${batchingPlantName} - ADMINISTRATION DASHBOARD`}
             <span className="text-[7.5px] font-mono font-bold text-cyan-400 bg-cyan-900/45 border border-cyan-800/50 px-1.5 py-0.5 rounded-[3.5px] uppercase select-none tracking-normal">
               {uRole} MODE
             </span>

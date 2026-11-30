@@ -48,7 +48,7 @@
  * - Pin A0 : Non-invasive AC Current Transformer (CT) - Ampere Mixer (Skala Linear)
  * - Pin A1 : Air Compressor Pressure Transducer (0-1.2 MPa / Skala 0.5V-4.5V = 0-150 PSI)
  * 
- * D. OUTPUT MODUL RELAY (AKTIF LOW BY DEFAULT)
+ * D. OUTPUT MODUL RELAY (LOW-LEVEL TRIGGER / AKTIF LOW: ON = LOW, OFF = HIGH)
  * - Pin 22 : Relay 1  (Mixer Shaft Motor)
  * - Pin 24 : Relay 2  (Konveyor Atas / Main Feeder)
  * - Pin 26 : Relay 3  (Konveyor Bawah / Bottom Conveyor)
@@ -78,7 +78,7 @@
  * - Pin 53 : Relay 27 (Spare 5)
  */
 
-// Konfigurasi Jenis Modul Relai (Ubah ke true jika menggunakan modul relay aktif LOW)
+// Konfigurasi Jenis Modul Relai (true = Low-Level Trigger / Active LOW: ON=LOW / OFF=HIGH)
 const bool ACTIVE_LOW_RELAYS = true; 
 
 // Output Relays Pin Mapping
@@ -122,10 +122,10 @@ void setup() {
   // Inisialisasi komunikasi Serial dengan Baud Rate tinggi
   Serial.begin(115200);
   
-  // Konfigurasi seluruh Pin Relai sebagai OUTPUT
+  // Konfigurasi seluruh Pin Relai sebagai OUTPUT (set HIGH lebih dulu sebelum OUTPUT agar modul Low-Level Trigger tidak berkedip saat boot)
   for (int i = 0; i < NUM_RELAYS; i++) {
-    pinMode(relayPins[i], OUTPUT);
     digitalWrite(relayPins[i], ACTIVE_LOW_RELAYS ? HIGH : LOW);
+    pinMode(relayPins[i], OUTPUT);
   }
   
   // Konfigurasi Pin Emergency Stop dengan Resistor Pull-Up Internal
