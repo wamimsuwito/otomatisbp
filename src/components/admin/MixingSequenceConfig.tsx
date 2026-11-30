@@ -157,7 +157,7 @@ const DischargeScheduler: React.FC<DischargeSchedulerProps> = ({ mixingSequence 
 
   const materialsList: { id: 'pasir' | 'air' | 'semen' | 'batu'; label: string; color: string }[] = [
     { id: 'pasir', label: 'PASIR', color: '#eab308' },  // Yellow
-    { id: 'air', label: 'AIR & ADITIF', color: '#2563eb' }, // Blue
+    { id: 'air', label: 'AIR (WATER)', color: '#2563eb' }, // Blue
     { id: 'semen', label: 'SEMEN', color: '#94a3b8' }, // Slate gray
     { id: 'batu', label: 'BATU CRUSHED', color: '#ef4444' } // Red
   ];
@@ -356,7 +356,7 @@ export const MixingSequenceTable: React.FC<MixingSequenceConfigProps> = ({
 
   const materials: { id: 'pasir' | 'air' | 'semen' | 'batu'; label: string }[] = [
     { id: 'pasir', label: 'PASIR (M1)' },
-    { id: 'air', label: 'AIR & ADITIF (M2)' },
+    { id: 'air', label: 'AIR (WATER) (M2)' },
     { id: 'semen', label: 'SEMEN (M3)' },
     { id: 'batu', label: 'BATU / KRIS (M4)' }
   ];

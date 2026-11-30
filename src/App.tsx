@@ -161,13 +161,31 @@ const RECIPES: Recipe[] = [
 ];
 
 const SCALE_CAPACITIES = {
-  pasir: 1000,          // Kapasitas loadcell timbangan pasir (kg)
-  batu: 1000,           // Kapasitas loadcell timbangan batu (kg)
-  accumulative: 2000,   // Kapasitas loadcell timbangan akumulatif pasir + batu (kg)
-  semen: 800,           // Kapasitas loadcell timbangan semen (kg)
-  air: 400,             // Kapasitas loadcell timbangan air & aditif (kg)
-  waiting_hopper: 2000, // Kapasitas fisik waiting hopper (kg)
+  pasir: 5000,          // Kapasitas loadcell timbangan pasir Mode 1/2 (kg)
+  batu: 5000,           // Kapasitas loadcell timbangan batu Mode 1/2 (kg)
+  accumulative: 10000,  // Kapasitas loadcell timbangan akumulatif pasir + batu Mode 2 (kg)
+  semen: 2000,          // Kapasitas loadcell timbangan semen (kg)
+  air: 1000,            // Kapasitas loadcell timbangan air (kg)
+  waiting_hopper: 10000, // Kapasitas fisik waiting hopper (kg)
 };
+
+type ScaleCapacitiesConfig = {
+  pasir: number;
+  batu: number;
+  semen: number;
+  air: number;
+  mixerGeometris: number;
+  mixerMaxMixing: number;
+};
+
+const getDefaultScaleCapacities = (mode: 'SYSTEM_1' | 'SYSTEM_2' | 'SYSTEM_3'): ScaleCapacitiesConfig => ({
+  pasir: mode === 'SYSTEM_3' ? 15000 : 5000,
+  batu: mode === 'SYSTEM_3' ? 20000 : 5000,
+  semen: 2000,
+  air: 1000,
+  mixerGeometris: 4.0,
+  mixerMaxMixing: 3.5,
+});
 
 // --- Components ---
 
@@ -370,7 +388,7 @@ const ScadaDiagram = ({
   waitingHopperWeight = 0,
   selectedRecipe = null,
   volumePerBatch = 1.0,
-  scaleCapacities = { pasir: 1000, batu: 1000, semen: 800, air: 400, mixerGeometris: 4.0, mixerMaxMixing: 3.5 },
+  scaleCapacities = { pasir: 5000, batu: 5000, semen: 2000, air: 1000, mixerGeometris: 4.0, mixerMaxMixing: 3.5 },
   mixerState = 'waiting',
   aggregateInMixer = 0,
   semenInMixer = 0,
@@ -823,11 +841,10 @@ const ScadaDiagram = ({
   const selectedSiloNumber = siloMatch ? parseInt(siloMatch[1], 10) : 3;
 
   // Dynamic state selectors for flow pathways
-  const isWaterOpen = isAuto ? isAir : valveWaterActive;
-  const isAdditiveOpen = isAuto ? isAir : valveWaterActive;
+  const isWaterOpen = isAuto ? isAir : (valveWaterActive || !!joggingAir);
   const isMixerRotating = mixerShaftActive;
 
-  const isWaterDischargeOpen = isAuto ? isAir : gateWaterHopperOpen;
+  const isWaterDischargeOpen = gateWaterHopperOpen;
 
   const isBottomConvRunning = isAuto
     ? (isRunning && !isPaused && conveyorBottomActive && productionState !== 'COMPLETE' && mixerState !== 'complete' && !isDone)
@@ -1291,22 +1308,45 @@ const ScadaDiagram = ({
         {/* Weighing Monitor panel removed from SVG and rendered as native React components in layout */}
         {/* --- AGGREGATE SECTION (LEFT) --- */}
         <g id="aggregate-bins">
-          {[
-            { x: 68, label: "PASIR 1", isPasir: true, active: isAuto ? (isRunning && !isPaused && gatePasir1SiloOpen) : gatePasir1SiloOpen, weightText: `${(8000 - scales.pasir.actual * 0.7).toFixed(0)} kg` },
-            { x: 148, label: "PASIR 2", isPasir: true, active: isAuto ? (isRunning && !isPaused && gatePasir2SiloOpen) : gatePasir2SiloOpen, weightText: `${(5000 - scales.pasir.actual * 0.3).toFixed(0)} kg` },
-            { x: 228, label: "BATU 1", isPasir: false, active: isAuto ? (isRunning && !isPaused && gateBatu1SiloOpen) : gateBatu1SiloOpen, weightText: `${(12000 - scales.batu.actual * 0.6).toFixed(0)} kg` },
-            { x: 308, label: "BATU 2", isPasir: false, active: isAuto ? (isRunning && !isPaused && gateBatu2SiloOpen) : gateBatu2SiloOpen, weightText: `${(6000 - scales.batu.actual * 0.4).toFixed(0)} kg` }
-          ].map((bin, i) => {
+          {(() => {
+            const sys3PasirCap = scaleCapacities.pasir || 15000;
+            const sys3BatuCap = scaleCapacities.batu || 20000;
+            const sys3Pasir1Cap = Math.round(sys3PasirCap * 0.7);
+            const sys3Pasir2Cap = Math.max(1, sys3PasirCap - sys3Pasir1Cap);
+            const sys3Batu1Cap = Math.round(sys3BatuCap * 0.6);
+            const sys3Batu2Cap = Math.max(1, sys3BatuCap - sys3Batu1Cap);
+            return [
+              { x: 68, label: "PASIR 1", isPasir: true, active: isAuto ? (isRunning && !isPaused && gatePasir1SiloOpen) : gatePasir1SiloOpen, remainingWeight: Math.max(0, sys3Pasir1Cap - scales.pasir.actual * 0.7), maxCap: sys3Pasir1Cap },
+              { x: 148, label: "PASIR 2", isPasir: true, active: isAuto ? (isRunning && !isPaused && gatePasir2SiloOpen) : gatePasir2SiloOpen, remainingWeight: Math.max(0, sys3Pasir2Cap - scales.pasir.actual * 0.3), maxCap: sys3Pasir2Cap },
+              { x: 228, label: "BATU 1", isPasir: false, active: isAuto ? (isRunning && !isPaused && gateBatu1SiloOpen) : gateBatu1SiloOpen, remainingWeight: Math.max(0, sys3Batu1Cap - scales.batu.actual * 0.6), maxCap: sys3Batu1Cap },
+              { x: 308, label: "BATU 2", isPasir: false, active: isAuto ? (isRunning && !isPaused && gateBatu2SiloOpen) : gateBatu2SiloOpen, remainingWeight: Math.max(0, sys3Batu2Cap - scales.batu.actual * 0.4), maxCap: sys3Batu2Cap }
+            ];
+          })().map((bin) => {
             const binId = bin.label.toLowerCase().includes("pasir") 
               ? (bin.label.includes("1") ? "pasir1" : "pasir2")
               : (bin.label.includes("1") ? "batu1" : "batu2");
+            const binFillRatio = batchingPlantMode === 'SYSTEM_3'
+              ? Math.min(1, Math.max(0, bin.remainingWeight / (bin.maxCap || 1)))
+              : 1;
+            const binFillH = binFillRatio * 100;
+            const weightText = `${bin.remainingWeight.toFixed(0)} kg`;
             return (
               <g 
                 key={bin.label}
                 className={!isAuto ? "cursor-pointer select-none" : ""}
                 {...getDeviceHandlers(binId)}
               >
-                <rect x={bin.x} y="175" width="70" height="100" fill="#2c3e50" stroke={theme.outline} strokeWidth="1.5" />
+                <rect x={bin.x} y="175" width="70" height="100" fill="#172230" stroke={theme.outline} strokeWidth="1.5" />
+                {binFillH > 0 && (
+                  <rect
+                    x={bin.x + 1}
+                    y={275 - binFillH}
+                    width="68"
+                    height={binFillH}
+                    fill={bin.isPasir ? "rgba(210, 180, 140, 0.22)" : "rgba(148, 163, 184, 0.22)"}
+                  />
+                )}
+                <rect x={bin.x} y="175" width="70" height="100" fill="none" stroke={theme.outline} strokeWidth="1.5" />
                 <path d={`M${bin.x} 275 L${bin.x + 35} 305 L${bin.x + 70} 275`} fill="#2c3e50" stroke={theme.outline} strokeWidth="1.5" />
                 <text x={bin.x + 35} y="202" textAnchor="middle" fill="#94a3b8" fontSize="7" fontWeight="black" letterSpacing="1">BIN</text>
                 <text 
@@ -1320,7 +1360,7 @@ const ScadaDiagram = ({
                   {getQuarryLabel(bin.label).toUpperCase()}
                 </text>
                 <text x={bin.x + 35} y="234" textAnchor="middle" fill={batchingPlantMode === 'SYSTEM_3' ? "#fbbf24" : "#888"} fontSize={batchingPlantMode === 'SYSTEM_3' ? "7.5" : "9"} fontWeight="bold">
-                  {batchingPlantMode === 'SYSTEM_3' ? bin.weightText : "100%"}
+                  {batchingPlantMode === 'SYSTEM_3' ? weightText : "100%"}
                 </text>
                 {batchingPlantMode === 'SYSTEM_3' && (
                   <text x={bin.x + 35} y="246" textAnchor="middle" fill="#f43f5e" fontSize="6.5" fontWeight="black" letterSpacing="0.2">LOSS-IN-WEIGHT</text>
@@ -1376,7 +1416,7 @@ const ScadaDiagram = ({
               const isOpen = gatePasirHopperOpen || gateBatuHopperOpen;
               // Sesuai prinsip loadcell, visual filling dihitung mutlak dari kapasitas maksimal timbangan akumulatif
               const fillRatio = Math.min(1, Math.max(0, accumActual / scaleCapacitiesAccumulative));
-              const rectH = fillRatio * 50;
+              const rectH = accumActual > 0 ? Math.max(2, fillRatio * 50) : 0;
               const cx = 223;
 
               // Calculate individual component targets for System 2 Accumulative Scale
@@ -1501,8 +1541,8 @@ const ScadaDiagram = ({
               }
             ].map((h) => {
               // Sesuai prinsip loadcell, visual filling dihitung mutlak dari kapasitas maksimal timbangan masing-masing
-              const fillRatio = Math.min(1, Math.max(0, h.actual / h.capacity));
-              const rectH = fillRatio * h.boxH;
+              const fillRatio = Math.min(1, Math.max(0, h.actual / (h.capacity || 5000)));
+              const rectH = h.actual > 0 ? Math.max(2, fillRatio * h.boxH) : 0;
               return (
                 <g 
                   key={h.label}
@@ -1771,7 +1811,7 @@ const ScadaDiagram = ({
                   fill="#050a12" 
                 />
                 
-                {/* Cylinder filled level state */}
+                {/* Cylinder filled level state (tangki tetap diam, tidak berkedip) */}
                 {fillRatio > 0 && (
                   <rect 
                     x={siloLeftX} 
@@ -1779,8 +1819,7 @@ const ScadaDiagram = ({
                     width="30" 
                     height={fillHeight} 
                     fill={isThisSiloSelected ? "#10b981" : "#475569"} 
-                    opacity={isThisSiloActive ? 0.85 : 0.6}
-                    className={isThisSiloActive ? "animate-[pulse_1.5s_infinite]" : ""}
+                    opacity={0.7}
                   />
                 )}
                 
@@ -1806,7 +1845,7 @@ const ScadaDiagram = ({
                   <path 
                     d={`M${siloLeftX + (15 - 15 * Math.min(1, weightVal / 5000))} ${130 + (20 * (1 - Math.min(1, weightVal / 5000)))} L${siloLeftX + 15} 150 L${siloLeftX + 15 + (15 * Math.min(1, weightVal / 5000))} ${130 + (20 * (1 - Math.min(1, weightVal / 5000)))}`} 
                     fill={isThisSiloSelected ? "#10b981" : "#475569"} 
-                    opacity={isThisSiloActive ? 0.85 : 0.6}
+                    opacity={0.7}
                   />
                 )}
 
@@ -1818,8 +1857,8 @@ const ScadaDiagram = ({
                   strokeWidth={isThisSiloSelected ? "1.5" : "1"} 
                 />
                 
-                {/* Cement Flow Path (Orthogonal lines with elbows) */}
-                {/* 1. Base Pipe casing (Always visible as semi-transparent green to match Image 1 standby) */}
+                {/* Cement Flow Path (Orthogonal lines with elbows) - Hanya bagian pipa yang berkedip saat menimbang/jogging */}
+                {/* 1. Base Pipe casing */}
                 <path 
                   d={`M${siloX} ${siloY} V200 H${672.5 + (i - (jumlahSilo - 1) / 2) * 12} V220`}
                   fill="none" 
@@ -1827,7 +1866,8 @@ const ScadaDiagram = ({
                   strokeWidth={isThisSiloActive ? "4" : "3"} 
                   strokeLinecap="round" 
                   strokeLinejoin="round" 
-                  opacity={isThisSiloActive ? "0.9" : "0.35"} 
+                  opacity={isThisSiloActive ? "0.95" : "0.35"}
+                  className={isThisSiloActive ? "animate-pulse" : ""}
                 />
 
                 {/* 2. Glow effect behind (only when active) */}
@@ -1839,8 +1879,8 @@ const ScadaDiagram = ({
                     strokeWidth="8" 
                     strokeLinecap="round" 
                     strokeLinejoin="round" 
-                    opacity="0.4"
-                    className="blur-[2px]"
+                    opacity="0.45"
+                    className="blur-[2px] animate-pulse"
                   />
                 )}
 
@@ -1866,7 +1906,6 @@ const ScadaDiagram = ({
                     fill={isThisSiloActive ? theme.flow : theme.red} 
                     stroke="#000" 
                     strokeWidth="1" 
-                    className={isThisSiloActive ? "animate-pulse" : ""}
                   />
                   <circle r="2" fill="#000" />
                 </g>
@@ -1924,13 +1963,11 @@ const ScadaDiagram = ({
             strokeLinecap="round" 
           />
           
-          {/* Cement Level Filling Animation */}
+          {/* Cement Level Filling Animation - Proporsional terhadap kapasitas maksimum timbangan semen */}
           {(() => {
-            const semenCap = scaleCapacities.semen || 800;
-            const semenTarget = scales.semen.target > 0 ? scales.semen.target : semenCap;
-            const fillRatio = Math.min(1, Math.max(0, scales.semen.actual / semenTarget));
-            // Pastikan isi semen terlihat jelas dari kerucut bawah hingga penuh sesuai persentase timbangan
-            const rectH = scales.semen.actual > 0 ? Math.max(12, fillRatio * 72) : 0;
+            const semenCap = scaleCapacities.semen || 2000;
+            const fillRatio = Math.min(1, Math.max(0, scales.semen.actual / semenCap));
+            const rectH = scales.semen.actual > 0 ? Math.max(3, fillRatio * 72) : 0;
             return (
               <>
                 <rect 
@@ -2008,7 +2045,7 @@ const ScadaDiagram = ({
           <text x="672.5" y="266" textAnchor="middle" fill={scales.semen.isActive || isSemen ? "#00ffd0" : "#94a3b8"} fontSize="6.5" fontWeight="black" className="select-none">
             {scales.semen.target > 0 
               ? `TGT: ${scales.semen.target.toFixed(0)} (${Math.round((scales.semen.actual / scales.semen.target) * 100)}%)` 
-              : `${Math.round((scales.semen.actual / (scaleCapacities.semen || 800)) * 100)}%`}
+              : `${Math.round((scales.semen.actual / (scaleCapacities.semen || 2000)) * 100)}%`}
           </text>
           
           <g 
@@ -2019,8 +2056,8 @@ const ScadaDiagram = ({
             <circle cx="672.5" cy="296" r="4" fill={gateSemenHopperOpen ? theme.flow : theme.red} />
           </g>
           
-          {/* Output to mixer */}
-          {/* 1. Base Pipe casing (Always visible as semi-transparent green to match style) */}
+          {/* Output to mixer - Hanya pipa yang berkedip saat aktif */}
+          {/* 1. Base Pipe casing */}
           <path 
             d="M672.5 296 V320"
             fill="none" 
@@ -2028,7 +2065,8 @@ const ScadaDiagram = ({
             strokeWidth={gateSemenHopperOpen ? "4" : "3"} 
             strokeLinecap="round" 
             strokeLinejoin="round" 
-            opacity={gateSemenHopperOpen ? "0.9" : "0.35"} 
+            opacity={gateSemenHopperOpen ? "0.95" : "0.35"}
+            className={gateSemenHopperOpen ? "animate-pulse" : ""}
           />
 
           {/* 2. Glow effect behind (only when active) */}
@@ -2040,8 +2078,8 @@ const ScadaDiagram = ({
               strokeWidth="8" 
               strokeLinecap="round" 
               strokeLinejoin="round" 
-              opacity="0.4"
-              className="blur-[2px]"
+              opacity="0.45"
+              className="blur-[2px] animate-pulse"
             />
           )}
 
@@ -2090,28 +2128,24 @@ const ScadaDiagram = ({
           )}
         </g>
 
-        {/* --- LIQUID TANKS (FAR RIGHT STYLE) --- */}
+        {/* --- LIQUID TANK (FAR RIGHT: AIR SAJA, TANPA TANGKI ADDITIVE) --- */}
         <g id="liquid-tanks">
           {[
-            { x: 860, label: "TANK AIR", color: theme.accentBlue },
-            { x: 920, label: "ADDITIVE", color: theme.accentGreen }
+            { x: 860, label: "TANK AIR", color: theme.accentBlue }
           ].map((t) => {
-            const isTankAir = t.label === "TANK AIR";
-            const isOpen = isTankAir ? isWaterOpen : isAdditiveOpen;
+            const isOpen = isWaterOpen;
             return (
               <g 
                 key={t.label}
-                className={(!isAuto && isTankAir) ? "cursor-pointer select-none" : ""}
-                {...(isTankAir ? getDeviceHandlers('valveIsiAir') : {})}
+                className={!isAuto ? "cursor-pointer select-none" : ""}
+                {...getDeviceHandlers('valveIsiAir')}
               >
                 <ellipse cx={t.x + 20} cy="40" rx="20" ry="8" fill="#2c3e50" stroke={theme.outline} />
                 <rect x={t.x} y="40" width="40" height="60" fill="#2c3e50" stroke={theme.outline} />
                 <ellipse cx={t.x + 20} cy="100" rx="20" ry="8" fill="#2c3e50" stroke={theme.outline} />
                 
-                {/* Active liquid level visually filling up and emptying */}
-                {isOpen && (
-                  <rect x={t.x + 5} y="60" width="30" height="35" fill={isTankAir ? "rgba(41,121,255,0.4)" : "rgba(0,230,118,0.35)"} />
-                )}
+                {/* Level air statis pada tangki (tangki tidak berkedip saat penimbangan/jogging) */}
+                <rect x={t.x + 5} y="56" width="30" height="40" fill="rgba(41,121,255,0.35)" />
                 
                 <text x={t.x + 20} y="123" textAnchor="middle" fill="#888" fontSize="8">{t.label}</text>
                 
@@ -2135,16 +2169,17 @@ const ScadaDiagram = ({
                   </text>
                 </g>
                 
-                {/* Pipes conveying liquids to water scale hopper */}
-                {/* 1. Base Pipe casing (Always visible as semi-transparent blue/green) */}
+                {/* Pipes conveying water to water scale hopper - Hanya bagian pipa yang berkedip */}
+                {/* 1. Base Pipe casing */}
                 <path 
                   d={`M${t.x + 20} 145 V200 H800 V220`}
                   fill="none" 
-                  stroke={isTankAir ? (isOpen ? "#00e5ff" : "#0284c7") : (isOpen ? "#00ff9c" : "#059669")} 
+                  stroke={isOpen ? "#00e5ff" : "#0284c7"} 
                   strokeWidth={isOpen ? "4" : "3"} 
                   strokeLinecap="round" 
                   strokeLinejoin="round" 
-                  opacity={isOpen ? "0.9" : "0.35"} 
+                  opacity={isOpen ? "0.95" : "0.35"}
+                  className={isOpen ? "animate-pulse" : ""}
                 />
 
                 {/* 2. Glow effect behind (only when active) */}
@@ -2152,12 +2187,12 @@ const ScadaDiagram = ({
                   <path 
                     d={`M${t.x + 20} 145 V200 H800 V220`}
                     fill="none" 
-                    stroke={isTankAir ? "#0284c7" : "#059669"} 
+                    stroke="#0284c7" 
                     strokeWidth="8" 
                     strokeLinecap="round" 
                     strokeLinejoin="round" 
-                    opacity="0.4"
-                    className="blur-[2px]"
+                    opacity="0.45"
+                    className="blur-[2px] animate-pulse"
                   />
                 )}
 
@@ -2192,13 +2227,11 @@ const ScadaDiagram = ({
             strokeLinecap="round" 
           />
           
-          {/* Water Level Filling Animation */}
+          {/* Water Level Filling Animation - Proporsional terhadap kapasitas maksimum timbangan air */}
           {(() => {
-            const airCap = scaleCapacities.air || 400;
-            const airTarget = scales.air.target > 0 ? scales.air.target : airCap;
-            const fillRatio = Math.min(1, Math.max(0, scales.air.actual / airTarget));
-            // Pastikan isi air terlihat jelas dari dasar kerucut hingga penuh sesuai persentase timbangan
-            const rectH = scales.air.actual > 0 ? Math.max(10, fillRatio * 58) : 0;
+            const airCap = scaleCapacities.air || 1000;
+            const fillRatio = Math.min(1, Math.max(0, scales.air.actual / airCap));
+            const rectH = scales.air.actual > 0 ? Math.max(3, fillRatio * 58) : 0;
             return (
               <>
                 <rect 
@@ -2268,14 +2301,14 @@ const ScadaDiagram = ({
           />
           <line x1="785" y1="260" x2="815" y2="260" stroke={theme.outline} strokeWidth="1" opacity="0.3" strokeLinecap="round" />
           
-          <text x="800" y="238" textAnchor="middle" fill="#00e5ff" fontSize="7" fontWeight="black" className="select-none">TIMBANGAN AIR</text>
+          <text x="800" y="238" textAnchor="middle" fill="#00e5ff" fontSize="6.8" fontWeight="black" className="select-none">AIR (WATER)</text>
           <text x="800" y="252" textAnchor="middle" fill={scales.air.actual > 0 ? "#38bdf8" : "#94a3b8"} fontSize="9" fontWeight="bold" className="font-mono select-none">
             {scales.air.actual.toFixed(0)} kg
           </text>
           <text x="800" y="264" textAnchor="middle" fill={scales.air.isActive || isAir ? "#00ffd0" : "#94a3b8"} fontSize="6.5" fontWeight="black" className="select-none">
             {scales.air.target > 0 
               ? `TGT: ${scales.air.target.toFixed(0)} (${Math.round((scales.air.actual / scales.air.target) * 100)}%)` 
-              : `${Math.round((scales.air.actual / (scaleCapacities.air || 400)) * 100)}%`}
+              : `${Math.round((scales.air.actual / (scaleCapacities.air || 1000)) * 100)}%`}
           </text>
           
           <g 
@@ -2283,11 +2316,11 @@ const ScadaDiagram = ({
             {...getDeviceHandlers('dischargeAir')}
           >
             <circle cx="800" cy="282" r="6" fill="#0a0f14" stroke={theme.outline} strokeWidth="1" />
-            <circle cx="800" cy="282" r="4" fill={isWaterDischargeOpen ? theme.flow : theme.red} className={isWaterDischargeOpen ? "animate-pulse" : ""} />
+            <circle cx="800" cy="282" r="4" fill={isWaterDischargeOpen ? theme.flow : theme.red} />
           </g>
           
-          {/* Outlet water pipeline discharging downstream - routed above 300 to cleanly bypass the integrated PLC panel */}
-          {/* 1. Base Pipe casing (Always visible as semi-transparent blue) */}
+          {/* Outlet water pipeline discharging downstream - Hanya pipa yang berkedip saat aktif */}
+          {/* 1. Base Pipe casing */}
           <path 
             d="M800 282 V292 H700 V320"
             fill="none" 
@@ -2295,7 +2328,8 @@ const ScadaDiagram = ({
             strokeWidth={gateWaterHopperOpen ? "4" : "3"} 
             strokeLinecap="round" 
             strokeLinejoin="round" 
-            opacity={gateWaterHopperOpen ? "0.9" : "0.35"} 
+            opacity={gateWaterHopperOpen ? "0.95" : "0.35"}
+            className={gateWaterHopperOpen ? "animate-pulse" : ""}
           />
 
           {/* 2. Glow effect behind (only when active) */}
@@ -2307,8 +2341,8 @@ const ScadaDiagram = ({
               strokeWidth="8" 
               strokeLinecap="round" 
               strokeLinejoin="round" 
-              opacity="0.4"
-              className="blur-[2px]"
+              opacity="0.45"
+              className="blur-[2px] animate-pulse"
             />
           )}
 
@@ -3531,45 +3565,69 @@ interface RelayLog {
 }
 
 export default function App() {
-  const [scaleCapacities, setScaleCapacities] = useState<{
-    pasir: number;
-    batu: number;
-    semen: number;
-    air: number;
-    mixerGeometris: number;
-    mixerMaxMixing: number;
-  }>(() => {
-    const saved = localStorage.getItem('scale_capacities_config');
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        if (parsed && typeof parsed.pasir === 'number') {
-          return {
-            pasir: parsed.pasir,
-            batu: parsed.batu,
-            semen: parsed.semen || 800,
-            air: parsed.air || 400,
-            mixerGeometris: typeof parsed.mixerGeometris === 'number' ? parsed.mixerGeometris : 4.0,
-            mixerMaxMixing: typeof parsed.mixerMaxMixing === 'number' ? parsed.mixerMaxMixing : 3.5,
-          };
-        }
-      } catch (e) {
-        console.error("Gagal load scale capacities: ", e);
-      }
-    }
-    return {
-      pasir: 1000,
-      batu: 1000,
-      semen: 800,
-      air: 400,
-      mixerGeometris: 4.0,
-      mixerMaxMixing: 3.5,
-    };
+  const [batchingPlantMode, setBatchingPlantMode] = useState<'SYSTEM_1' | 'SYSTEM_2' | 'SYSTEM_3'>(() => {
+    return (localStorage.getItem('batching_plant_mode') as 'SYSTEM_1' | 'SYSTEM_2' | 'SYSTEM_3') || 'SYSTEM_1';
   });
 
+  const [scaleCapacitiesByMode, setScaleCapacitiesByMode] = useState<
+    Record<'SYSTEM_1' | 'SYSTEM_2' | 'SYSTEM_3', ScaleCapacitiesConfig>
+  >(() => {
+    const baseByMode: Record<'SYSTEM_1' | 'SYSTEM_2' | 'SYSTEM_3', ScaleCapacitiesConfig> = {
+      SYSTEM_1: getDefaultScaleCapacities('SYSTEM_1'),
+      SYSTEM_2: getDefaultScaleCapacities('SYSTEM_2'),
+      SYSTEM_3: getDefaultScaleCapacities('SYSTEM_3'),
+    };
+    const savedV2 = localStorage.getItem('scale_capacities_by_mode_v2');
+    if (savedV2) {
+      try {
+        const parsed = JSON.parse(savedV2);
+        (['SYSTEM_1', 'SYSTEM_2', 'SYSTEM_3'] as const).forEach((m) => {
+          if (parsed?.[m] && typeof parsed[m].pasir === 'number') {
+            baseByMode[m] = { ...baseByMode[m], ...parsed[m] };
+          }
+        });
+        return baseByMode;
+      } catch (e) {
+        console.error("Gagal load scale capacities by mode: ", e);
+      }
+    }
+    // Preserve custom mixer specs if present from v1 config without inheriting old 1000/800/400 defaults
+    const legacySaved = localStorage.getItem('scale_capacities_config');
+    if (legacySaved) {
+      try {
+        const parsed = JSON.parse(legacySaved);
+        if (parsed) {
+          (['SYSTEM_1', 'SYSTEM_2', 'SYSTEM_3'] as const).forEach((m) => {
+            if (typeof parsed.mixerGeometris === 'number') {
+              baseByMode[m].mixerGeometris = parsed.mixerGeometris;
+            }
+            if (typeof parsed.mixerMaxMixing === 'number') {
+              baseByMode[m].mixerMaxMixing = parsed.mixerMaxMixing;
+            }
+          });
+        }
+      } catch {}
+    }
+    return baseByMode;
+  });
+
+  const scaleCapacities = scaleCapacitiesByMode[batchingPlantMode] || getDefaultScaleCapacities(batchingPlantMode);
+
+  const setScaleCapacities: React.Dispatch<React.SetStateAction<ScaleCapacitiesConfig>> = (updater) => {
+    setScaleCapacitiesByMode((prevAll) => {
+      const currentForMode = prevAll[batchingPlantMode] || getDefaultScaleCapacities(batchingPlantMode);
+      const nextForMode = typeof updater === 'function' ? updater(currentForMode) : updater;
+      return {
+        ...prevAll,
+        [batchingPlantMode]: nextForMode,
+      };
+    });
+  };
+
   useEffect(() => {
-    localStorage.setItem('scale_capacities_config', JSON.stringify(scaleCapacities));
-  }, [scaleCapacities]);
+    localStorage.setItem('scale_capacities_by_mode_v2', JSON.stringify(scaleCapacitiesByMode));
+    localStorage.setItem('scale_capacities_config', JSON.stringify(scaleCapacitiesByMode[batchingPlantMode]));
+  }, [scaleCapacitiesByMode, batchingPlantMode]);
 
   const scaleCapacitiesAccumulative = scaleCapacities.pasir + scaleCapacities.batu;
   const scaleCapacitiesWaitingHopper = scaleCapacities.pasir + scaleCapacities.batu;
@@ -4041,10 +4099,6 @@ export default function App() {
   const [activePins, setActivePins] = useState<Record<string, boolean>>({});
   const [alarmMessage, setAlarmMessage] = useState<string | null>(null);
   const [configTrigger, setConfigTrigger] = useState(0);
-
-  const [batchingPlantMode, setBatchingPlantMode] = useState<'SYSTEM_1' | 'SYSTEM_2' | 'SYSTEM_3'>(() => {
-    return (localStorage.getItem('batching_plant_mode') as 'SYSTEM_1' | 'SYSTEM_2' | 'SYSTEM_3') || 'SYSTEM_1';
-  });
 
   const [operationMode, setOperationMode] = useState<'SIMULASI' | 'PRODUKSI'>(() => {
     return (localStorage.getItem('operation_mode') || 'SIMULASI') as 'SIMULASI' | 'PRODUKSI';
@@ -6938,7 +6992,7 @@ export default function App() {
         const isPasirDosing = !isPasirAuto && (gatePasir1SiloOpen || gatePasir2SiloOpen || joggingPasir1Ref.current || joggingPasir2Ref.current);
         if (isPasirDosing) {
           const inc = (8 + Math.random() * 4) * 0.1; // 0.8 - 1.2 kg per tick
-          const limit = next.pasir.target > 0 ? next.pasir.target : (scaleCapacities.pasir || 1000);
+          const limit = next.pasir.target > 0 ? next.pasir.target : (scaleCapacities.pasir || 5000);
           next.pasir.actual = parseFloat(Math.min(limit, next.pasir.actual + inc).toFixed(1));
           next.pasir.isActive = true;
           if (next.pasir.actual >= limit && next.pasir.target > 0) next.pasir.isComplete = true;
@@ -6954,7 +7008,7 @@ export default function App() {
         const isBatuDosing = !isBatuAuto && (gateBatu1SiloOpen || gateBatu2SiloOpen || joggingBatu1Ref.current || joggingBatu2Ref.current);
         if (isBatuDosing) {
           const inc = (10 + Math.random() * 5) * 0.1; // 1.0 - 1.5 kg per tick
-          const limit = next.batu.target > 0 ? next.batu.target : (scaleCapacities.batu || 1000);
+          const limit = next.batu.target > 0 ? next.batu.target : (scaleCapacities.batu || 5000);
           next.batu.actual = parseFloat(Math.min(limit, next.batu.actual + inc).toFixed(1));
           next.batu.isActive = true;
           if (next.batu.actual >= limit && next.batu.target > 0) next.batu.isComplete = true;
@@ -6970,7 +7024,7 @@ export default function App() {
         const isSemenDosing = !isSemenAuto && !gateSemenHopperOpenRef.current && (screwSemenActive || joggingSemenRef.current);
         if (isSemenDosing) {
           const inc = (6 + Math.random() * 3) * 0.1; // 0.6 - 0.9 kg per tick
-          const limit = next.semen.target > 0 ? next.semen.target : (scaleCapacities.semen || 800);
+          const limit = next.semen.target > 0 ? next.semen.target : (scaleCapacities.semen || 2000);
           next.semen.actual = parseFloat(Math.min(limit, next.semen.actual + inc).toFixed(1));
           next.semen.isActive = true;
           if (next.semen.actual >= limit && next.semen.target > 0) next.semen.isComplete = true;
@@ -6986,7 +7040,7 @@ export default function App() {
         const isAirDosing = !isAirAuto && (valveWaterActive || joggingAirRef.current);
         if (isAirDosing) {
           const inc = (4 + Math.random() * 2) * 0.1; // 0.4 - 0.6 kg per tick
-          const limit = next.air.target > 0 ? next.air.target : (scaleCapacities.air || 400);
+          const limit = next.air.target > 0 ? next.air.target : (scaleCapacities.air || 1000);
           next.air.actual = parseFloat(Math.min(limit, next.air.actual + inc).toFixed(1));
           next.air.isActive = true;
           if (next.air.actual >= limit && next.air.target > 0) next.air.isComplete = true;
@@ -12190,12 +12244,12 @@ export default function App() {
             {(batchingPlantMode === 'SYSTEM_2' ? [
               { key: 'aggregate_combined', label: 'AGGREGATE (AKUMULATIF)', isCombined: true },
               { key: 'semen', label: 'SEMEN (CEMENT)' },
-              { key: 'air', label: 'AIR & ADITIF' }
+              { key: 'air', label: 'AIR (WATER)' }
             ] : [
               { key: 'pasir', label: 'PASIR (SAND)' },
               { key: 'batu', label: 'BATU (STONE)' },
               { key: 'semen', label: 'SEMEN (CEMENT)' },
-              { key: 'air', label: 'AIR & ADITIF' }
+              { key: 'air', label: 'AIR (WATER)' }
             ]).map((itemConf) => {
               const { key, label } = itemConf;
               let item: any;

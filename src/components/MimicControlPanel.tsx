@@ -1195,7 +1195,7 @@ export const MimicControlPanel: React.FC<MimicControlPanelProps> = ({
               { name: "TIMBANGAN PASIR", data: panelState.scales.pasir },
               { name: "TIMBANGAN BATU", data: panelState.scales.batu },
               { name: "TIMBANGAN SEMEN", data: panelState.scales.semen },
-              { name: "TIMBANGAN AIR", data: panelState.scales.air },
+              { name: "AIR (WATER)", data: panelState.scales.air },
             ].map((item) => (
               <div
                 key={item.name}

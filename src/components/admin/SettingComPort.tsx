@@ -108,7 +108,7 @@ export const SettingComPort: React.FC = () => {
         `[${new Date().toLocaleTimeString()}] PASIR ASSIGNED ON ${settings.pasir.port} (BAUD ${settings.pasir.baudRate})`,
         `[${new Date().toLocaleTimeString()}] BATU ASSIGNED ON ${settings.batu.port} (BAUD ${settings.batu.baudRate})`,
         `[${new Date().toLocaleTimeString()}] SEMEN ASSIGNED ON ${settings.semen.port} (BAUD ${settings.semen.baudRate})`,
-        `[${new Date().toLocaleTimeString()}] AIR & ADITIF ASSIGNED ON ${settings.airAditif.port} (BAUD ${settings.airAditif.baudRate})`,
+        `[${new Date().toLocaleTimeString()}] AIR (WATER) ASSIGNED ON ${settings.airAditif.port} (BAUD ${settings.airAditif.baudRate})`,
         `[${new Date().toLocaleTimeString()}] ARDUINO RELE CONTROLLER MAP TO ${settings.arduino.port} (BAUD ${settings.arduino.baudRate})`,
         `[${new Date().toLocaleTimeString()}] SERIAL LISTENER IS ACTIVE. READINGS STABLE.`
       ]);
@@ -250,7 +250,7 @@ export const SettingComPort: React.FC = () => {
                   { key: "pasir", label: "砂 PASIR (SAND)", subtitle: "Modbus Indicator 01" },
                   { key: "batu", label: "硎 BATU (STONE AGG)", subtitle: "Modbus Indicator 02" },
                   { key: "semen", label: "灰 SEMEN (CEMENT)", subtitle: "Modbus Indicator 03" },
-                  { key: "airAditif", label: "水 AIR & ADITIF (WATER)", subtitle: "Modbus Indicator 04" }
+                  { key: "airAditif", label: "水 AIR (WATER)", subtitle: "Modbus Indicator 04" }
                 ].map((row) => {
                   const mKey = row.key as keyof ComPortSettings;
                   const rowConfig = settings[mKey];

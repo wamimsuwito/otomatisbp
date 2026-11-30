@@ -984,9 +984,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </>
           ) : (
             <div className="space-y-6">
-              <p className="text-[10px] font-mono text-slate-400 uppercase leading-relaxed max-w-2xl">
-                Nilai kapasitas timbangan adalah rasio absolut pembagi level visualisasi SCADA (Maximum Scale Capacity) guna memastikan penunjukan grafis sesuai spesifikasi fisik loadcell di lapangan.
-              </p>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <p className="text-[10px] font-mono text-slate-400 uppercase leading-relaxed max-w-2xl">
+                  Nilai kapasitas timbangan adalah rasio absolut pembagi level visualisasi SCADA (Maximum Scale Capacity) guna memastikan penunjukan grafis sesuai spesifikasi fisik loadcell di lapangan.
+                </p>
+                <div className="px-3 py-1.5 rounded bg-cyan-950/40 border border-cyan-800/60 text-[9.5px] font-mono font-black text-cyan-300 uppercase">
+                  {batchingPlantMode === 'SYSTEM_2'
+                    ? `MODE 2 AKTIF — AKUMULATIF AGGREGATE: ${((scaleCapacities?.pasir ?? 5000) + (scaleCapacities?.batu ?? 5000)).toLocaleString('id-ID')} KG`
+                    : batchingPlantMode === 'SYSTEM_3'
+                      ? 'MODE 3 AKTIF — LOSS-IN-WEIGHT (PASIR 15.000 KG / BATU 20.000 KG)'
+                      : 'MODE 1 AKTIF — TIMBANGAN TERPISAH'}
+                </div>
+              </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
                 {/* Pasir */}
@@ -1005,7 +1014,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         type="number"
                         min="1"
                         step="100"
-                        value={scaleCapacities?.pasir || 1000}
+                        value={scaleCapacities?.pasir ?? (batchingPlantMode === 'SYSTEM_3' ? 15000 : 5000)}
                         onChange={(e) => {
                           const val = Math.max(1, parseInt(e.target.value) || 0);
                           setScaleCapacities?.(prev => ({ ...prev, pasir: val }));
@@ -1016,7 +1025,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </div>
                   </div>
                   <p className="text-[8px] font-mono text-slate-500 normal-case leading-relaxed">
-                    Kapasitas ini digunakan sebagai pembagi maksimum untuk menghitung tinggi level tumpukan pasir pada diagram utama.
+                    {batchingPlantMode === 'SYSTEM_3'
+                      ? 'Kapasitas total grup bin pasir pada Mode 3 Loss-In-Weight (Default: 15.000 kg).'
+                      : 'Kapasitas ini digunakan sebagai pembagi maksimum untuk menghitung tinggi level tumpukan pasir pada diagram utama (Default Mode 1 & 2: 5.000 kg).'}
                   </p>
                 </div>
 
@@ -1036,7 +1047,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         type="number"
                         min="1"
                         step="100"
-                        value={scaleCapacities?.batu || 1000}
+                        value={scaleCapacities?.batu ?? (batchingPlantMode === 'SYSTEM_3' ? 20000 : 5000)}
                         onChange={(e) => {
                           const val = Math.max(1, parseInt(e.target.value) || 0);
                           setScaleCapacities?.(prev => ({ ...prev, batu: val }));
@@ -1047,7 +1058,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </div>
                   </div>
                   <p className="text-[8px] font-mono text-slate-500 normal-case leading-relaxed">
-                    Kapasitas ini digunakan sebagai pembagi maksimum untuk menghitung tinggi level tumpukan batu pada diagram utama.
+                    {batchingPlantMode === 'SYSTEM_3'
+                      ? 'Kapasitas total grup bin batu pada Mode 3 Loss-In-Weight (Default: 20.000 kg).'
+                      : 'Kapasitas ini digunakan sebagai pembagi maksimum untuk menghitung tinggi level tumpukan batu pada diagram utama (Default Mode 1 & 2: 5.000 kg).'}
                   </p>
                 </div>
 
@@ -1067,7 +1080,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         type="number"
                         min="1"
                         step="100"
-                        value={scaleCapacities?.semen || 800}
+                        value={scaleCapacities?.semen ?? 2000}
                         onChange={(e) => {
                           const val = Math.max(1, parseInt(e.target.value) || 0);
                           setScaleCapacities?.(prev => ({ ...prev, semen: val }));
@@ -1078,7 +1091,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </div>
                   </div>
                   <p className="text-[8px] font-mono text-slate-500 normal-case leading-relaxed">
-                    Kapasitas ini digunakan sebagai pembagi maksimum untuk menghitung tinggi level pengisian tabung timbangan semen.
+                    Kapasitas ini digunakan sebagai pembagi maksimum untuk menghitung tinggi level pengisian tabung timbangan semen (Default: 2.000 kg).
                   </p>
                 </div>
 
@@ -1087,7 +1100,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <div className="flex justify-between items-center border-b border-slate-800 pb-2">
                     <span className="text-[10px] font-sans font-black text-emerald-450 uppercase flex items-center gap-1.5">
                       <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
-                      4. KAPASITAS TIMBANGAN AIR & ADDITIVE
+                      4. KAPASITAS TIMBANGAN AIR (WATER)
                     </span>
                     <span className="text-[7.5px] font-mono text-slate-500 font-bold uppercase">WATER SCALE</span>
                   </div>
@@ -1098,7 +1111,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         type="number"
                         min="1"
                         step="10"
-                        value={scaleCapacities?.air || 400}
+                        value={scaleCapacities?.air ?? 1000}
                         onChange={(e) => {
                           const val = Math.max(1, parseInt(e.target.value) || 0);
                           setScaleCapacities?.(prev => ({ ...prev, air: val }));
@@ -1109,7 +1122,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </div>
                   </div>
                   <p className="text-[8px] font-mono text-slate-500 normal-case leading-relaxed">
-                    Kapasitas ini digunakan sebagai pembagi maksimum untuk menghitung tinggi level air/additive dalam tabung timbangan air.
+                    Kapasitas ini digunakan sebagai pembagi maksimum untuk menghitung tinggi level air dalam tabung timbangan air (Default: 1.000 kg).
                   </p>
                 </div>
 
