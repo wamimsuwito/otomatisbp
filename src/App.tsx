@@ -133,10 +133,24 @@ interface BatchLog {
   productionMode?: string;
   startTime?: string;
   endTime?: string;
+  operatorName?: string;
   quarryPasir1?: string;
   quarryPasir2?: string;
   quarryBatu1?: string;
   quarryBatu2?: string;
+}
+
+interface TodayOperatorSummary {
+  operatorName: string;
+  recipes: { recipeName: string; volume: number }[];
+  totalVolume: number;
+}
+
+interface TodayProductionSummary {
+  operators: TodayOperatorSummary[];
+  mutuTotals: { recipeName: string; volume: number }[];
+  grandTotalVolume: number;
+  totalBatches: number;
 }
 
 interface Recipe {
@@ -187,6 +201,29 @@ const getDefaultScaleCapacities = (mode: 'SYSTEM_1' | 'SYSTEM_2' | 'SYSTEM_3'): 
   mixerGeometris: 4.0,
   mixerMaxMixing: 3.5,
 });
+
+interface MaterialMultiStagePlan {
+  fullTotal: number;
+  fullSub1: number;
+  fullSub2: number;
+  dischargedTotal: number;
+  dischargedSub1: number;
+  dischargedSub2: number;
+  remainingAtStageStart: number;
+  stageIndex: number;
+  stageTotalCount: number;
+  stageTarget: number;
+  stageSub1Target: number;
+  stageSub2Target: number;
+  isFinalStageForMat: boolean;
+}
+
+interface BatchMultiStageState {
+  pasir: MaterialMultiStagePlan;
+  batu: MaterialMultiStagePlan;
+  semen: MaterialMultiStagePlan;
+  air: MaterialMultiStagePlan;
+}
 
 // --- Components ---
 
@@ -361,7 +398,9 @@ const ScadaDiagram = ({
   screwSemenActive: rawScrewSemenActive = false,
   valveWaterActive: rawValveWaterActive = false,
   gatePasirHopperOpen: rawGatePasirHopperOpen = false,
+  gatePasir2HopperOpen: rawGatePasir2HopperOpen = false,
   gateBatuHopperOpen: rawGateBatuHopperOpen = false,
+  gateBatu2HopperOpen: rawGateBatu2HopperOpen = false,
   gateSemenHopperOpen: rawGateSemenHopperOpen = false,
   gateWaterHopperOpen: rawGateWaterHopperOpen = false,
   conveyorBottomActive = false,
@@ -382,6 +421,7 @@ const ScadaDiagram = ({
   jumlahSilo = 6,
   activePins = {},
   batchingPlantMode = 'SYSTEM_1',
+  system2WeighingMethod = 'kumulatif',
   batchingMode = 'AUTO',
   waitingHopperEnabled = false,
   waitingHopperState = 'WAITING_HOPPER_IDLE',
@@ -409,8 +449,14 @@ const ScadaDiagram = ({
   onManualDeviceToggle,
   airPressure = 0,
   setAirPressure,
-  operationMode = 'SIMULASI'
+  operationMode = 'SIMULASI',
+  multiStageInfo = null,
+  todayProductionSummary = { operators: [], mutuTotals: [], grandTotalVolume: 0, totalBatches: 0 },
+  todayDateLabel = ''
 }: { 
+  todayProductionSummary?: TodayProductionSummary;
+  todayDateLabel?: string;
+  multiStageInfo?: BatchMultiStageState | null;
   operationMode?: 'SIMULASI' | 'PRODUKSI';
   airPressure?: number;
   setAirPressure?: React.Dispatch<React.SetStateAction<number>>;
@@ -451,7 +497,9 @@ const ScadaDiagram = ({
   screwSemenActive?: boolean;
   valveWaterActive?: boolean;
   gatePasirHopperOpen?: boolean;
+  gatePasir2HopperOpen?: boolean;
   gateBatuHopperOpen?: boolean;
+  gateBatu2HopperOpen?: boolean;
   gateSemenHopperOpen?: boolean;
   gateWaterHopperOpen?: boolean;
   conveyorBottomActive?: boolean;
@@ -481,6 +529,7 @@ const ScadaDiagram = ({
   jumlahSilo?: number;
   activePins?: Record<string, boolean>;
   batchingPlantMode?: 'SYSTEM_1' | 'SYSTEM_2' | 'SYSTEM_3';
+  system2WeighingMethod?: 'kumulatif' | 'independen';
   batchingMode?: 'MANUAL' | 'SEMI_AUTO' | 'AUTO';
   waitingHopperEnabled?: boolean;
   waitingHopperState?: string;
@@ -499,7 +548,9 @@ const ScadaDiagram = ({
   onManualDeviceToggle?: (deviceKey: string, newValue?: boolean) => void;
 }) => {
   const gatePasirHopperOpen = rawGatePasirHopperOpen && !isPaused;
+  const gatePasir2HopperOpen = rawGatePasir2HopperOpen && !isPaused;
   const gateBatuHopperOpen = rawGateBatuHopperOpen && !isPaused;
+  const gateBatu2HopperOpen = rawGateBatu2HopperOpen && !isPaused;
   const gateSemenHopperOpen = rawGateSemenHopperOpen && !isPaused;
   const gateWaterHopperOpen = rawGateWaterHopperOpen && !isPaused;
   const waitingHopperGateOpen = rawWaitingHopperGateOpen && !isPaused;
@@ -509,6 +560,12 @@ const ScadaDiagram = ({
   const gateBatu2SiloOpen = rawGateBatu2SiloOpen && !isPaused;
   const screwSemenActive = rawScrewSemenActive && !isPaused;
   const valveWaterActive = rawValveWaterActive && !isPaused;
+  const [prodChartTab, setProdChartTab] = useState<'mutu' | 'operator'>('mutu');
+
+  const formatProdVol = (v: number) => {
+    const rounded = Math.round(v * 100) / 100;
+    return Number.isInteger(rounded) ? rounded.toString() : rounded.toFixed(1);
+  };
 
   const theme = {
     outline: "#00e5ff",
@@ -540,7 +597,9 @@ const ScadaDiagram = ({
         let target = compressorActive ? 88.5 : 0.0;
         const hasPneumaticDischarge = 
           gatePasirHopperOpen || 
+          gatePasir2HopperOpen ||
           gateBatuHopperOpen || 
+          gateBatu2HopperOpen ||
           gateSemenHopperOpen || 
           gateWaterHopperOpen || 
           waitingHopperGateOpen || 
@@ -562,7 +621,7 @@ const ScadaDiagram = ({
       }
     }, 200);
     return () => clearInterval(interval);
-  }, [compressorActive, gatePasirHopperOpen, gateBatuHopperOpen, gateSemenHopperOpen, gateWaterHopperOpen, waitingHopperGateOpen, mixerDoorPercent]);
+  }, [compressorActive, gatePasirHopperOpen, gatePasir2HopperOpen, gateBatuHopperOpen, gateBatu2HopperOpen, gateSemenHopperOpen, gateWaterHopperOpen, waitingHopperGateOpen, mixerDoorPercent]);
 
   const [selectedManualDevice, setSelectedManualDevice] = useState<{
     id: string;
@@ -593,7 +652,9 @@ const ScadaDiagram = ({
       case 'dischargeAir': return !!gateWaterHopperOpen;
       case 'dischargeSemen': return !!gateSemenHopperOpen;
       case 'dischargePasir': return !!gatePasirHopperOpen;
+      case 'dischargePasir2': return !!gatePasir2HopperOpen;
       case 'dischargeBatu': return !!gateBatuHopperOpen;
+      case 'dischargeBatu2': return !!gateBatu2HopperOpen;
       case 'admixIn': return !!admixInActive;
       case 'admixOut': return !!admixOutActive;
       case 'mixer': return !!mixerShaftActive;
@@ -666,9 +727,9 @@ const ScadaDiagram = ({
   const manualDrainFractionRef = useRef<number>(0);
   const lastMaterialWeightRef = useRef<number>(0);
 
-  const fallbackAgg = scales.pasir.target + scales.batu.target;
-  const fallbackSemen = scales.semen.target;
-  const fallbackAir = scales.air.target;
+  const fallbackAgg = (multiStageInfo ? (multiStageInfo.pasir.fullTotal + multiStageInfo.batu.fullTotal) : 0) || (scales.pasir.target + scales.batu.target);
+  const fallbackSemen = (multiStageInfo ? multiStageInfo.semen.fullTotal : 0) || scales.semen.target;
+  const fallbackAir = (multiStageInfo ? multiStageInfo.air.fullTotal : 0) || scales.air.target;
 
   const currentAggTarget = fallbackAgg || (selectedRecipe ? (selectedRecipe.targets.pasir + selectedRecipe.targets.batu) * volumePerBatch : 800);
   const currentSemenTarget = fallbackSemen || (selectedRecipe ? selectedRecipe.targets.semen * volumePerBatch : 300);
@@ -865,19 +926,23 @@ const ScadaDiagram = ({
   // Real-time sand and stone particle tracking state for physical conveyor belt constraint simulation
   const [particles, setParticles] = useState<any[]>([]);
   const particleIdRef = useRef<number>(0);
+  const particleSpawnAccRef = useRef({ sand1: 0, sand2: 0, stone1: 0, stone2: 0 });
 
   const isMixerActiveOrOccupied = mixerShaftActive || mixerDoorPercent > 0 || concreteDischargeActive || hasMaterial || (aggregateInMixer > 0) || (semenInMixer > 0) || (waterInMixer > 0);
   const shouldRunParticles = isRunning || 
     gatePasir1SiloOpen || gatePasir2SiloOpen || gateBatu1SiloOpen || gateBatu2SiloOpen || 
     conveyorBottomActive || conveyorUpperActive || 
-    gatePasirHopperOpen || gateBatuHopperOpen || gateSemenHopperOpen || gateWaterHopperOpen ||
+    gatePasirHopperOpen || gatePasir2HopperOpen || gateBatuHopperOpen || gateBatu2HopperOpen || gateSemenHopperOpen || gateWaterHopperOpen ||
     isMixerActiveOrOccupied;
 
   const particleSimStateRef = useRef({
     conveyorBottomActive,
     conveyorUpperActive,
     gatePasirHopperOpen,
+    gatePasir2HopperOpen,
     gateBatuHopperOpen,
+    gateBatu2HopperOpen,
+    batchingPlantMode,
     waitingHopperEnabled,
     waitingHopperGateOpen,
     waitingHopperState,
@@ -895,7 +960,10 @@ const ScadaDiagram = ({
     conveyorBottomActive,
     conveyorUpperActive,
     gatePasirHopperOpen,
+    gatePasir2HopperOpen,
     gateBatuHopperOpen,
+    gateBatu2HopperOpen,
+    batchingPlantMode,
     waitingHopperEnabled,
     waitingHopperGateOpen,
     waitingHopperState,
@@ -911,6 +979,7 @@ const ScadaDiagram = ({
 
   useEffect(() => {
     if (!shouldRunParticles) {
+      particleSpawnAccRef.current = { sand1: 0, sand2: 0, stone1: 0, stone2: 0 };
       setParticles(prev => (prev.length > 0 ? [] : prev));
       return;
     }
@@ -968,19 +1037,16 @@ const ScadaDiagram = ({
 
             // If the particle drops below the slope plane or past the start pulley point, it lands on the inclined conveyor
             if (nextY >= beltY && nextX >= 400) {
-              if (sim.conveyorUpperActive) {
-                // Map the contact position smoothly to a relative progress value along the inclined belt (0 to 1)
-                const mappedProgress = Math.max(0, Math.min(1, (nextX - 400) / 212.5));
-                return {
-                  ...p,
-                  stage: 'inclined',
-                  progress: mappedProgress,
-                  x: 400 + 212.5 * mappedProgress,
-                  y: 450 - 160 * mappedProgress,
-                };
-              } else {
-                return null; // disappear if the inclined conveyor is stopped
-              }
+              const mappedProgress = Math.max(0, Math.min(1, (nextX - 400) / 212.5));
+              const beltOffset = p.beltOffset ?? (1.0 + Math.random() * 4.2);
+              return {
+                ...p,
+                stage: 'inclined',
+                progress: mappedProgress,
+                beltOffset,
+                x: 400 + 212.5 * mappedProgress - 0.6 * beltOffset,
+                y: 450 - 160 * mappedProgress - 0.8 * beltOffset,
+              };
             }
 
             // Boundary safeguard: if the particle drops too low without contact, remove it
@@ -993,6 +1059,7 @@ const ScadaDiagram = ({
               x: nextX,
               y: nextY,
               vy: nextVy,
+              angleDeg: p.type === 'stone' ? ((p.angleDeg ?? 0) + 180 * delta) % 360 : p.angleDeg,
             };
           } else if (p.stage === 'inclined') {
             if (sim.conveyorUpperActive) {
@@ -1008,11 +1075,12 @@ const ScadaDiagram = ({
                   vy: 8,
                 };
               }
-              const x = 400 + (612.5 - 400) * nextProgress;
-              const y = 450 + (290 - 450) * nextProgress;
+              const offset = p.beltOffset ?? 2.2;
+              const x = 400 + (612.5 - 400) * nextProgress - 0.6 * offset;
+              const y = 450 + (290 - 450) * nextProgress - 0.8 * offset;
               return { ...p, x, y, progress: nextProgress };
             } else {
-              // Inclined belt stopped, keep particles in place
+              // Inclined belt stopped, keep particles resting in place
               return p;
             }
           } else if (p.stage === 'falling') {
@@ -1063,7 +1131,8 @@ const ScadaDiagram = ({
               ...p, 
               x: clampedX, 
               y: nextY, 
-              vy: nextVy 
+              vy: nextVy,
+              angleDeg: p.type === 'stone' ? ((p.angleDeg ?? 0) + 210 * delta) % 360 : p.angleDeg,
             };
           } else if (p.stage === 'in_hopper') {
             // Stay still on top of the gate until it OPENS
@@ -1166,12 +1235,15 @@ const ScadaDiagram = ({
         const currentChurningCount = nextParticles.filter(p => p.stage === 'churning_in_mixer').length;
         if (sim.hasMaterial && currentChurningCount < 16) {
           const toAdd = Math.min(2, 16 - currentChurningCount);
+          const sandChurnPalette = ['#e2c59c', '#d2b48c', '#b99768'];
+          const stoneChurnPalette = ['#9ca3af', '#7f8996', '#66717e', '#525b66', '#aeb7c2'];
           for (let i = 0; i < toAdd; i++) {
             particleIdRef.current += 1;
             const isLeft = Math.random() < 0.5;
+            const isSandType = Math.random() < 0.6;
             nextParticles.push({
               id: particleIdRef.current,
-              type: Math.random() < 0.6 ? 'sand' : 'stone',
+              type: isSandType ? 'sand' : 'stone',
               stage: 'churning_in_mixer',
               centerX: isLeft ? 637.5 : 717.5,
               angle: Math.random() * Math.PI * 2,
@@ -1180,46 +1252,136 @@ const ScadaDiagram = ({
               x: (isLeft ? 637.5 : 717.5) + (Math.random() - 0.5) * 30,
               y: 380 + Math.random() * 50,
               lifespan: 8.5,
-              size: 2.0 + Math.random() * 2.0
+              size: isSandType ? (0.7 + Math.random() * 0.7) : (2.1 + Math.random() * 1.6),
+              color: isSandType
+                ? sandChurnPalette[Math.floor(Math.random() * sandChurnPalette.length)]
+                : stoneChurnPalette[Math.floor(Math.random() * stoneChurnPalette.length)],
+              opacity: isSandType ? (0.7 + Math.random() * 0.25) : 0.94,
+              shapeIdx: Math.floor(Math.random() * 4),
+              angleDeg: Math.random() * 360
             });
           }
         }
 
-        // GREEN ZONE: Spawn sand and stone particles whenever the respective gates are open
-        if (sim.conveyorBottomActive || sim.gatePasirHopperOpen || sim.gateBatuHopperOpen) {
-          const spawnCount = Math.random() < 0.5 ? 1 : 2;
+        // GREEN ZONE: Time-normalized sand & stone spawning so particles never flood or evict downstream grains on upper belt
+        const acc = particleSpawnAccRef.current;
+        if (sim.gatePasirHopperOpen) {
+          acc.sand1 += 44 * delta;
+        } else {
+          acc.sand1 = 0;
+        }
+        if (sim.gatePasir2HopperOpen && sim.batchingPlantMode === 'SYSTEM_1') {
+          acc.sand2 += 44 * delta;
+        } else {
+          acc.sand2 = 0;
+        }
+        if (sim.gateBatuHopperOpen) {
+          acc.stone1 += 24 * delta;
+        } else {
+          acc.stone1 = 0;
+        }
+        if (sim.gateBatu2HopperOpen && sim.batchingPlantMode === 'SYSTEM_1') {
+          acc.stone2 += 24 * delta;
+        } else {
+          acc.stone2 = 0;
+        }
 
-          // Sand (PASIR) stream under TIMBANGAN PASIR (Discharges from center cx=143)
-          if (sim.gatePasirHopperOpen) {
-            for (let i = 0; i < spawnCount; i++) {
+        if (nextParticles.length < 520 && (sim.gatePasirHopperOpen || sim.gatePasir2HopperOpen || sim.gateBatuHopperOpen || sim.gateBatu2HopperOpen)) {
+          const sandPalette = ['#f5e3c6', '#e6c89e', '#d6b688', '#c4a272', '#a88759'];
+          const stonePalette = ['#9ca3af', '#7f8996', '#66717e', '#525b66', '#aeb7c2'];
+
+          // Sand (PASIR) stream under TIMBANGAN PASIR (System 1 twin gates: cx1=123, cx2=163; else cx=143)
+          const sand1Count = Math.min(4, Math.floor(acc.sand1));
+          acc.sand1 -= sand1Count;
+          if (sand1Count > 0) {
+            const sandX1 = sim.batchingPlantMode === 'SYSTEM_1' ? 123 : 143;
+            for (let i = 0; i < sand1Count; i++) {
               particleIdRef.current += 1;
               nextParticles.push({
                 id: particleIdRef.current,
                 type: 'sand',
-                x: 143 + (Math.random() - 0.5) * 14,
-                y: 412 + (Math.random() - 0.5) * 3,
-                speed: 0.95 + Math.random() * 0.35,
+                x: sandX1 + (Math.random() - 0.5) * 14,
+                y: 411 + (Math.random() - 0.5) * 4.5,
+                speed: 0.92 + Math.random() * 0.38,
                 stage: 'flat',
-                size: 1.5 + Math.random() * 1.5,
+                beltOffset: 0.8 + Math.random() * 4.4,
+                size: 0.65 + Math.random() * 0.72,
+                color: sandPalette[Math.floor(Math.random() * sandPalette.length)],
+                opacity: 0.75 + Math.random() * 0.25,
               });
             }
           }
 
-          // Stone (BATU) stream under TIMBANGAN BATU (Discharges from center cx=303)
-          if (sim.gateBatuHopperOpen) {
-            for (let i = 0; i < spawnCount; i++) {
+          const sand2Count = Math.min(4, Math.floor(acc.sand2));
+          acc.sand2 -= sand2Count;
+          if (sand2Count > 0) {
+            for (let i = 0; i < sand2Count; i++) {
+              particleIdRef.current += 1;
+              nextParticles.push({
+                id: particleIdRef.current,
+                type: 'sand',
+                x: 163 + (Math.random() - 0.5) * 14,
+                y: 411 + (Math.random() - 0.5) * 4.5,
+                speed: 0.92 + Math.random() * 0.38,
+                stage: 'flat',
+                beltOffset: 0.8 + Math.random() * 4.4,
+                size: 0.65 + Math.random() * 0.72,
+                color: sandPalette[Math.floor(Math.random() * sandPalette.length)],
+                opacity: 0.75 + Math.random() * 0.25,
+              });
+            }
+          }
+
+          // Stone (BATU) stream under TIMBANGAN BATU (System 1 twin gates: cx1=283, cx2=323; else cx=303)
+          const stone1Count = Math.min(3, Math.floor(acc.stone1));
+          acc.stone1 -= stone1Count;
+          if (stone1Count > 0) {
+            const stoneX1 = sim.batchingPlantMode === 'SYSTEM_1' ? 283 : 303;
+            for (let i = 0; i < stone1Count; i++) {
               particleIdRef.current += 1;
               nextParticles.push({
                 id: particleIdRef.current,
                 type: 'stone',
-                x: 303 + (Math.random() - 0.5) * 14,
-                y: 411 + (Math.random() - 0.5) * 4,
-                speed: 0.95 + Math.random() * 0.35,
+                x: stoneX1 + (Math.random() - 0.5) * 12,
+                y: 410 + (Math.random() - 0.5) * 4.5,
+                speed: 0.92 + Math.random() * 0.36,
                 stage: 'flat',
-                size: 2.5 + Math.random() * 2.0,
+                beltOffset: 1.0 + Math.random() * 4.0,
+                size: 2.0 + Math.random() * 1.7,
+                color: stonePalette[Math.floor(Math.random() * stonePalette.length)],
+                opacity: 0.92 + Math.random() * 0.08,
+                shapeIdx: Math.floor(Math.random() * 4),
+                angleDeg: Math.random() * 360,
               });
             }
           }
+
+          const stone2Count = Math.min(3, Math.floor(acc.stone2));
+          acc.stone2 -= stone2Count;
+          if (stone2Count > 0) {
+            for (let i = 0; i < stone2Count; i++) {
+              particleIdRef.current += 1;
+              nextParticles.push({
+                id: particleIdRef.current,
+                type: 'stone',
+                x: 323 + (Math.random() - 0.5) * 12,
+                y: 410 + (Math.random() - 0.5) * 4.5,
+                speed: 0.92 + Math.random() * 0.36,
+                stage: 'flat',
+                beltOffset: 1.0 + Math.random() * 4.0,
+                size: 2.0 + Math.random() * 1.7,
+                color: stonePalette[Math.floor(Math.random() * stonePalette.length)],
+                opacity: 0.92 + Math.random() * 0.08,
+                shapeIdx: Math.floor(Math.random() * 4),
+                angleDeg: Math.random() * 360,
+              });
+            }
+          }
+        }
+
+        // Keep total particles bounded without deleting grains already traveling on the upper inclined conveyor
+        if (nextParticles.length > 560) {
+          nextParticles = nextParticles.slice(nextParticles.length - 560);
         }
 
         return nextParticles;
@@ -1253,10 +1415,10 @@ const ScadaDiagram = ({
             <feComposite in="SourceGraphic" in2="blur" operator="over" />
           </filter>
           <clipPath id="pasir-clip">
-            <path d="M68 335 L218 335 L168 385 L118 385 Z" />
+            <path d="M68 335 L218 335 L183 385 L103 385 Z" />
           </clipPath>
           <clipPath id="batu-clip">
-            <path d="M228 335 L378 335 L328 385 L278 385 Z" />
+            <path d="M228 335 L378 335 L343 385 L263 385 Z" />
           </clipPath>
           <clipPath id="accum-clip">
             <path d="M68 335 L378 335 L328 385 L118 385 Z" />
@@ -1301,6 +1463,21 @@ const ScadaDiagram = ({
             <stop offset="0%" stopColor="#334155" />
             <stop offset="50%" stopColor="#64748b" />
             <stop offset="100%" stopColor="#1e293b" />
+          </linearGradient>
+          <linearGradient id="sand-stream-grad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="#ebd5b3" stopOpacity="0.88" />
+            <stop offset="55%" stopColor="#d2b48c" stopOpacity="0.72" />
+            <stop offset="100%" stopColor="#a8885e" stopOpacity="0.18" />
+          </linearGradient>
+          <linearGradient id="sand-hopper-grad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="#e3c9a4" />
+            <stop offset="60%" stopColor="#cfa97b" />
+            <stop offset="100%" stopColor="#ab8659" />
+          </linearGradient>
+          <linearGradient id="stone-hopper-grad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="#94a0ad" />
+            <stop offset="55%" stopColor="#6f7a87" />
+            <stop offset="100%" stopColor="#4c5561" />
           </linearGradient>
         </defs>
 
@@ -1379,24 +1556,140 @@ const ScadaDiagram = ({
                 
                 {/* Particle Stream falling from silo/bin gate down to scales hopper when bin gate is active */}
                 {bin.active && (
-                  <g>
-                    {[...Array(6)].map((_, idx) => (
-                       <motion.circle
-                        key={idx}
-                        cx={bin.x + 35 + (Math.sin(idx) * 2.5)}
-                        cy={311}
-                        r={bin.isPasir ? 1.5 : 2.5}
-                        fill={bin.isPasir ? "#d2b48c" : "#808080"}
-                        animate={{ cy: [311, batchingPlantMode === 'SYSTEM_3' ? 415 : 335], opacity: [1, 1, 0] }}
-                        transition={{ 
-                          duration: batchingPlantMode === 'SYSTEM_3' ? 0.4 + Math.random() * 0.2 : 0.25 + Math.random() * 0.15, 
-                          repeat: Infinity, 
-                          delay: idx * 0.04, 
-                          ease: "linear" 
-                        }}
-                      />
-                    ))}
-                  </g>
+                  bin.isPasir ? (
+                    <g>
+                      {(() => {
+                        const targetY = batchingPlantMode === 'SYSTEM_3' ? 415 : 335;
+                        const gateX = bin.x + 35;
+                        const sandColors = ['#f0dec2', '#e2c59c', '#d2b48c', '#bfa074', '#9c7e54'];
+                        return (
+                          <>
+                            {/* Tapered core fine-sand veil */}
+                            <path
+                              d={`M${gateX - 4} 311 L${gateX + 4} 311 L${gateX + 7} ${targetY} L${gateX - 7} ${targetY} Z`}
+                              fill="url(#sand-stream-grad)"
+                              opacity={0.75}
+                            />
+                            {/* Fast vertical granular streaks */}
+                            {[-2.2, 0, 2.2].map((dx, sIdx) => (
+                              <motion.line
+                                key={`bin-sand-streak-${sIdx}`}
+                                x1={gateX + dx}
+                                y1={311}
+                                x2={gateX + dx * 1.4}
+                                y2={targetY}
+                                stroke={sIdx === 1 ? '#f3e3c9' : '#c9a679'}
+                                strokeWidth="0.7"
+                                strokeDasharray="1.5 2.5"
+                                animate={{ strokeDashoffset: [0, -16] }}
+                                transition={{ duration: 0.22, repeat: Infinity, ease: 'linear', delay: sIdx * 0.05 }}
+                              />
+                            ))}
+                            {/* 16 fine sand micro-grains with gravity acceleration and cone dispersion */}
+                            {[...Array(16)].map((_, idx) => {
+                              const offsetSeed = ((idx * 7) % 13) / 12 - 0.5;
+                              const startX = gateX + offsetSeed * 6;
+                              const endX = gateX + offsetSeed * 13;
+                              const dur = (batchingPlantMode === 'SYSTEM_3' ? 0.34 : 0.20) + ((idx % 5) * 0.025);
+                              return (
+                                <motion.circle
+                                  key={`bin-sand-grain-${idx}`}
+                                  cx={startX}
+                                  cy={311}
+                                  r={0.45 + (idx % 3) * 0.22}
+                                  fill={sandColors[idx % sandColors.length]}
+                                  animate={{
+                                    cx: [startX, endX],
+                                    cy: [311, targetY],
+                                    opacity: [0.95, 0.85, 0.1]
+                                  }}
+                                  transition={{
+                                    duration: dur,
+                                    repeat: Infinity,
+                                    delay: idx * 0.018,
+                                    ease: 'easeIn'
+                                  }}
+                                />
+                              );
+                            })}
+                            {/* Subtle fine sand landing mist */}
+                            <motion.ellipse
+                              cx={gateX}
+                              cy={targetY - 1}
+                              rx={9}
+                              ry={2.2}
+                              fill="#e2c59c"
+                              animate={{ rx: [6, 11, 6], opacity: [0.16, 0.34, 0.16] }}
+                              transition={{ duration: 0.45, repeat: Infinity, ease: 'easeInOut' }}
+                            />
+                          </>
+                        );
+                      })()}
+                    </g>
+                  ) : (
+                    <g>
+                      {(() => {
+                        const targetY = batchingPlantMode === 'SYSTEM_3' ? 415 : 335;
+                        const gateX = bin.x + 35;
+                        const stoneColors = ['#9ca3af', '#7f8996', '#66717e', '#525b66', '#aeb7c2'];
+                        const stoneShapes = [
+                          '-2.4,-0.8 0.3,-2.6 2.6,-0.5 1.5,2.3 -1.8,2.0',
+                          '-2.7,0.3 -0.8,-2.4 2.1,-1.8 2.4,1.3 -0.5,2.5',
+                          '-2.1,-1.8 1.3,-2.4 2.7,0.5 0.5,2.6 -2.4,1.3',
+                          '-1.6,-2.4 1.9,-1.6 2.5,1.1 0.0,2.7 -2.7,0.5'
+                        ];
+                        return (
+                          <>
+                            {/* 10 angular tumbling crushed stones falling from stone bin */}
+                            {[...Array(10)].map((_, idx) => {
+                              const offsetSeed = ((idx * 5) % 9) / 8 - 0.5;
+                              const startX = gateX + offsetSeed * 8;
+                              const endX = gateX + offsetSeed * 14;
+                              const startRot = (idx * 47) % 360;
+                              const scale = 0.78 + (idx % 3) * 0.22;
+                              return (
+                                <motion.g
+                                  key={`bin-stone-rock-${idx}`}
+                                  style={{ transformOrigin: '0px 0px' }}
+                                  initial={{ x: startX, y: 311, rotate: startRot, opacity: 1 }}
+                                  animate={{
+                                    x: [startX, endX],
+                                    y: [311, targetY],
+                                    rotate: [startRot, startRot + (idx % 2 === 0 ? 110 : -95)],
+                                    opacity: [1, 0.95, 0.25]
+                                  }}
+                                  transition={{
+                                    duration: (batchingPlantMode === 'SYSTEM_3' ? 0.36 : 0.22) + ((idx % 4) * 0.03),
+                                    repeat: Infinity,
+                                    delay: idx * 0.028,
+                                    ease: 'easeIn'
+                                  }}
+                                >
+                                  <polygon
+                                    points={stoneShapes[idx % stoneShapes.length]}
+                                    transform={`scale(${scale})`}
+                                    fill={stoneColors[idx % stoneColors.length]}
+                                    stroke="#1e293b"
+                                    strokeWidth="0.45"
+                                  />
+                                </motion.g>
+                              );
+                            })}
+                            {/* Subtle quarry dust haze on impact */}
+                            <motion.ellipse
+                              cx={gateX}
+                              cy={targetY - 1}
+                              rx={8}
+                              ry={2}
+                              fill="#94a3b8"
+                              animate={{ rx: [5, 10, 5], opacity: [0.1, 0.24, 0.1] }}
+                              transition={{ duration: 0.45, repeat: Infinity, ease: 'easeInOut' }}
+                            />
+                          </>
+                        );
+                      })()}
+                    </g>
+                  )
                 )}
               </g>
             );
@@ -1411,16 +1704,33 @@ const ScadaDiagram = ({
             }
             
             if (batchingPlantMode === 'SYSTEM_2') {
-              // SYSTEM 2 = ACCUMULATIVE AGGREGATE SCALE
+              // SYSTEM 2 = AGGREGATE SCALE TUNGGAL (KUMULATIF atau INDEPENDEN)
               const accumActual = scales.pasir.actual + scales.batu.actual;
               const accumTarget = scales.pasir.target + scales.batu.target;
               const isOpen = gatePasirHopperOpen || gateBatuHopperOpen;
-              // Sesuai prinsip loadcell, visual filling dihitung mutlak dari kapasitas maksimal timbangan akumulatif
-              const fillRatio = Math.min(1, Math.max(0, accumActual / scaleCapacitiesAccumulative));
+              const isIndependenSys2 = system2WeighingMethod === 'independen';
+              const isPasirPhaseSys2 = isIndependenSys2 && (scales.pasir.target > 0 || scales.pasir.actual > 0);
+              const isBatuPhaseSys2 = isIndependenSys2 && !isPasirPhaseSys2 && (scales.batu.target > 0 || scales.batu.actual > 0);
+              const sys2FillCap = isIndependenSys2
+                ? (isPasirPhaseSys2
+                    ? (scaleCapacities.pasir || 5000)
+                    : isBatuPhaseSys2
+                      ? (scaleCapacities.batu || 5000)
+                      : Math.max(scaleCapacities.pasir || 5000, scaleCapacities.batu || 5000))
+                : scaleCapacitiesAccumulative;
+              // Sesuai prinsip loadcell, visual filling dihitung mutlak dari kapasitas maksimal timbangan
+              const fillRatio = Math.min(1, Math.max(0, accumActual / sys2FillCap));
               const rectH = accumActual > 0 ? Math.max(2, fillRatio * 50) : 0;
               const cx = 223;
+              const sys2ScaleHeader = isIndependenSys2
+                ? (isPasirPhaseSys2
+                    ? 'TIMBANGAN AGGREGATE (INDEPENDEN: PASIR)'
+                    : isBatuPhaseSys2
+                      ? 'TIMBANGAN AGGREGATE (INDEPENDEN: BATU)'
+                      : 'TIMBANGAN AGGREGATE (INDEPENDEN)')
+                : 'TIMBANGAN AGGREGATE';
 
-              // Calculate individual component targets for System 2 Accumulative Scale
+              // Calculate individual component targets for System 2 Scale
               const tFactor = parseFloat((activeVolume / (totalCycles || 1)).toFixed(2)) || 1.0;
               const savedJmf = selectedRecipe?.jobMixDetails;
               const targetValuePasir1 = savedJmf?.pasir1 || Math.round((selectedRecipe?.targets?.pasir || 400) * 0.7);
@@ -1451,15 +1761,26 @@ const ScadaDiagram = ({
                   
                   {/* Outline above */}
                   <path d="M68 335 L378 335 L328 385 L118 385 Z" fill="none" stroke={theme.outline} strokeWidth="1.5" />
-                  <text x={cx} y="353" textAnchor="middle" fill="#00e5ff" fontSize="9" fontWeight="black" letterSpacing="0.8" className="select-none">TIMBANGAN AGGREGATE</text>
+                  {multiStageInfo && (isIndependenSys2 || multiStageInfo.pasir.stageTotalCount > 1 || multiStageInfo.batu.stageTotalCount > 1) && (
+                    <text x={cx} y="329" textAnchor="middle" fill="#fbbf24" fontSize="6.8" fontWeight="black" className="font-mono select-none">
+                      {isIndependenSys2
+                        ? (isPasirPhaseSys2
+                            ? `INDEPENDEN: PASIR TAHAP ${multiStageInfo.pasir.stageIndex}/${multiStageInfo.pasir.stageTotalCount} (TOT: ${multiStageInfo.pasir.fullTotal.toFixed(0)} KG)`
+                            : isBatuPhaseSys2
+                              ? `INDEPENDEN: BATU TAHAP ${Math.max(1, multiStageInfo.batu.stageIndex)}/${multiStageInfo.batu.stageTotalCount} (TOT: ${multiStageInfo.batu.fullTotal.toFixed(0)} KG)`
+                              : `MODE INDEPENDEN: PASIR -> DISCHARGE KOSONG -> BATU`)
+                        : `MULTI-TIMBANG AGG TAHAP ${Math.max(multiStageInfo.pasir.stageIndex, multiStageInfo.batu.stageIndex)}/${Math.max(multiStageInfo.pasir.stageTotalCount, multiStageInfo.batu.stageTotalCount)} (TOT: ${(multiStageInfo.pasir.fullTotal + multiStageInfo.batu.fullTotal).toFixed(0)} KG)`}
+                    </text>
+                  )}
+                  <text x={cx} y="353" textAnchor="middle" fill="#00e5ff" fontSize={isIndependenSys2 ? "7.8" : "9"} fontWeight="black" letterSpacing="0.8" className="select-none">{sys2ScaleHeader}</text>
                   <text x={cx} y="371" textAnchor="middle" fill="#fbbf24" fontSize="10.5" fontWeight="bold" className="font-mono select-none">{accumActual.toFixed(0)} / {accumTarget.toFixed(0)} kg</text>
 
                   {/* Individual targets visual overlay on left and right sides of scale */}
                   <g className="font-sans select-none" fontSize="7.2" fontWeight="black">
-                    <text x="112" y="354" textAnchor="middle" fill="#94a3b8">PS1: <tspan fill="#00ff9c">{adjustedTargetPasir1}</tspan> kg</text>
-                    <text x="112" y="366" textAnchor="middle" fill="#94a3b8">PS2: <tspan fill="#00ff9c">{adjustedTargetPasir2}</tspan> kg</text>
-                    <text x="334" y="354" textAnchor="middle" fill="#94a3b8">BT1: <tspan fill="#00ff9c">{adjustedTargetBatu1}</tspan> kg</text>
-                    <text x="334" y="366" textAnchor="middle" fill="#94a3b8">BT2: <tspan fill="#00ff9c">{adjustedTargetBatu2}</tspan> kg</text>
+                    <text x="112" y="354" textAnchor="middle" fill="#94a3b8">PS1: <tspan fill="#00ff9c">{multiStageInfo ? multiStageInfo.pasir.fullSub1 : adjustedTargetPasir1}</tspan> kg</text>
+                    <text x="112" y="366" textAnchor="middle" fill="#94a3b8">PS2: <tspan fill="#00ff9c">{multiStageInfo ? multiStageInfo.pasir.fullSub2 : adjustedTargetPasir2}</tspan> kg</text>
+                    <text x="334" y="354" textAnchor="middle" fill="#94a3b8">BT1: <tspan fill="#00ff9c">{multiStageInfo ? multiStageInfo.batu.fullSub1 : adjustedTargetBatu1}</tspan> kg</text>
+                    <text x="334" y="366" textAnchor="middle" fill="#94a3b8">BT2: <tspan fill="#00ff9c">{multiStageInfo ? multiStageInfo.batu.fullSub2 : adjustedTargetBatu2}</tspan> kg</text>
                   </g>
                   
                   {/* Sliding Gate Pneumatic mechanism */}
@@ -1483,46 +1804,108 @@ const ScadaDiagram = ({
                     <circle cx={cx} cy="375" r="3.5" fill={isOpen ? theme.flow : theme.red} />
                   </g>
                   
-                  {/* Cascade particles */}
+                  {/* Cascade particles: Fine sand stream + gravel pebbles */}
                   {isOpen && (
                     <g>
-                      {[...Array(12)].map((_, idx) => (
-                        <motion.circle
-                          key={idx}
-                          cx={cx - 20 + (idx * 3.6) + Math.sin(idx) * 2}
-                          cy={389}
-                          r={idx % 2 === 0 ? 1.5 : 2.5}
-                          fill={idx % 2 === 0 ? "#d2b48c" : "#808080"}
-                          animate={{ cy: [389, 415], opacity: [1, 1, 0] }}
-                          transition={{ 
-                            duration: 0.25 + Math.random() * 0.15, 
-                            repeat: Infinity, 
-                            delay: idx * 0.03, 
-                            ease: "linear" 
-                          }}
-                        />
-                      ))}
+                      {/* Core fine sand curtain */}
+                      <path
+                        d={`M${cx - 12} 388 L${cx + 12} 388 L${cx + 18} 415 L${cx - 18} 415 Z`}
+                        fill="url(#sand-stream-grad)"
+                        opacity={0.55}
+                      />
+                      {/* Fine sand micro-grains */}
+                      {[...Array(14)].map((_, idx) => {
+                        const sandColors = ['#f0dec2', '#e2c59c', '#d2b48c', '#bfa074', '#9c7e54'];
+                        const seed = ((idx * 5) % 11) / 10 - 0.5;
+                        const startX = cx + seed * 20;
+                        const endX = cx + seed * 32;
+                        return (
+                          <motion.circle
+                            key={`accum-sand-${idx}`}
+                            cx={startX}
+                            cy={389}
+                            r={0.45 + (idx % 3) * 0.22}
+                            fill={sandColors[idx % sandColors.length]}
+                            animate={{ cx: [startX, endX], cy: [389, 415], opacity: [0.95, 0.85, 0.1] }}
+                            transition={{
+                              duration: 0.2 + ((idx % 4) * 0.025),
+                              repeat: Infinity,
+                              delay: idx * 0.02,
+                              ease: 'easeIn'
+                            }}
+                          />
+                        );
+                      })}
+                      {/* Angular crushed stone pieces */}
+                      {(() => {
+                        const stoneColors = ['#9ca3af', '#7f8996', '#66717e', '#525b66', '#aeb7c2'];
+                        const stoneShapes = [
+                          '-2.4,-0.8 0.3,-2.6 2.6,-0.5 1.5,2.3 -1.8,2.0',
+                          '-2.7,0.3 -0.8,-2.4 2.1,-1.8 2.4,1.3 -0.5,2.5',
+                          '-2.1,-1.8 1.3,-2.4 2.7,0.5 0.5,2.6 -2.4,1.3',
+                          '-1.6,-2.4 1.9,-1.6 2.5,1.1 0.0,2.7 -2.7,0.5'
+                        ];
+                        return [...Array(8)].map((_, idx) => {
+                          const seed = ((idx * 3) % 7) / 6 - 0.5;
+                          const startX = cx + seed * 22;
+                          const endX = cx + seed * 32;
+                          const startRot = (idx * 53) % 360;
+                          const scale = 0.78 + (idx % 3) * 0.2;
+                          return (
+                            <motion.g
+                              key={`accum-stone-${idx}`}
+                              style={{ transformOrigin: '0px 0px' }}
+                              initial={{ x: startX, y: 389, rotate: startRot, opacity: 1 }}
+                              animate={{
+                                x: [startX, endX],
+                                y: [389, 415],
+                                rotate: [startRot, startRot + (idx % 2 === 0 ? 115 : -90)],
+                                opacity: [1, 0.95, 0.2]
+                              }}
+                              transition={{
+                                duration: 0.22 + ((idx % 4) * 0.03),
+                                repeat: Infinity,
+                                delay: idx * 0.03,
+                                ease: 'easeIn'
+                              }}
+                            >
+                              <polygon
+                                points={stoneShapes[idx % stoneShapes.length]}
+                                transform={`scale(${scale})`}
+                                fill={stoneColors[idx % stoneColors.length]}
+                                stroke="#1e293b"
+                                strokeWidth="0.45"
+                              />
+                            </motion.g>
+                          );
+                        });
+                      })()}
                     </g>
                   )}
                 </g>
               );
             }
             
-            // SYSTEM 1 = DUAL AGGREGATE SCALE
+            // SYSTEM 1 = DUAL AGGREGATE SCALE WITH TWIN DISCHARGE GATES (PINTU 1 & PINTU 2)
             return [
               { 
                 x: 68, 
                 label: "TIMBANGAN PASIR", 
                 isPasir: true, 
                 isWeighing: isPasirActive, 
-                isOpen: gatePasirHopperOpen, 
+                isOpen1: gatePasirHopperOpen,
+                isOpen2: gatePasir2HopperOpen,
+                action1: "dischargePasir",
+                action2: "dischargePasir2",
                 clipId: "pasir-clip", 
-                fillColor: "#d2b48c", 
+                fillColor: "url(#sand-hopper-grad)", 
                 boxH: 50, 
                 boxY: 385, 
                 actual: scales.pasir.actual, 
                 target: scales.pasir.target, 
                 cx: 143,
+                cx1: 123,
+                cx2: 163,
                 capacity: scaleCapacities.pasir
               },
               { 
@@ -1530,28 +1913,30 @@ const ScadaDiagram = ({
                 label: "TIMBANGAN BATU", 
                 isPasir: false, 
                 isWeighing: isBatuActive, 
-                isOpen: gateBatuHopperOpen, 
+                isOpen1: gateBatuHopperOpen,
+                isOpen2: gateBatu2HopperOpen,
+                action1: "dischargeBatu",
+                action2: "dischargeBatu2",
                 clipId: "batu-clip", 
-                fillColor: "#808080", 
+                fillColor: "url(#stone-hopper-grad)", 
                 boxH: 50, 
                 boxY: 385, 
                 actual: scales.batu.actual, 
                 target: scales.batu.target, 
                 cx: 303,
+                cx1: 283,
+                cx2: 323,
                 capacity: scaleCapacities.batu
               }
             ].map((h) => {
               // Sesuai prinsip loadcell, visual filling dihitung mutlak dari kapasitas maksimal timbangan masing-masing
               const fillRatio = Math.min(1, Math.max(0, h.actual / (h.capacity || 5000)));
               const rectH = h.actual > 0 ? Math.max(2, fillRatio * h.boxH) : 0;
+              const anyGateOpen = h.isOpen1 || h.isOpen2;
               return (
-                <g 
-                  key={h.label}
-                  className={!isAuto ? "cursor-pointer select-none" : ""}
-                  {...getDeviceHandlers(h.isPasir ? "dischargePasir" : "dischargeBatu")}
-                >
+                <g key={h.label}>
                   {/* Hopper Body Background */}
-                  <path d={`M${h.x} 335 L${h.x + 150} 335 L${h.x + 100} 385 L${h.x + 50} 385 Z`} fill="#0f131a" stroke={theme.outline} strokeWidth="1.5" />
+                  <path d={`M${h.x} 335 L${h.x + 150} 335 L${h.x + 115} 385 L${h.x + 35} 385 Z`} fill="#0f131a" stroke={theme.outline} strokeWidth="1.5" />
                   
                   {/* Realtime Smooth Level Fill */}
                   <rect 
@@ -1561,64 +1946,204 @@ const ScadaDiagram = ({
                     height={rectH} 
                     fill={h.fillColor} 
                     clipPath={`url(#${h.clipId})`} 
-                    opacity="0.8" 
+                    opacity="0.86" 
                   />
                   
                   {/* Re-render the outline above of the level fill so it looks clean */}
-                  <path d={`M${h.x} 335 L${h.x + 150} 335 L${h.x + 100} 385 L${h.x + 50} 385 Z`} fill="none" stroke={theme.outline} strokeWidth="1.5" />
+                  <path d={`M${h.x} 335 L${h.x + 150} 335 L${h.x + 115} 385 L${h.x + 35} 385 Z`} fill="none" stroke={vibratorActive && anyGateOpen ? "#fbbf24" : theme.outline} strokeWidth={vibratorActive && anyGateOpen ? "2" : "1.5"} />
+                  {(() => {
+                    const mStage = h.isPasir ? multiStageInfo?.pasir : multiStageInfo?.batu;
+                    if (!mStage || mStage.stageTotalCount <= 1) return null;
+                    return (
+                      <text x={h.x + 75} y="329" textAnchor="middle" fill="#fbbf24" fontSize="6.5" fontWeight="black" className="font-mono select-none">
+                        TAHAP {mStage.stageIndex}/{mStage.stageTotalCount} • TOT {mStage.fullTotal.toFixed(0)} KG
+                      </text>
+                    );
+                  })()}
                   <text x={h.x + 75} y="349" textAnchor="middle" fill="#00e5ff" fontSize="8" fontWeight="black" letterSpacing="0.5" className="select-none">TIMBANGAN</text>
                   <text x={h.x + 75} y="359" textAnchor="middle" fill="#00e5ff" fontSize="8" fontWeight="black" letterSpacing="0.5" className="select-none">{h.isPasir ? "PASIR" : "BATU"}</text>
                   <text x={h.x + 75} y="371" textAnchor="middle" fill="#fbbf24" fontSize="8.5" fontWeight="bold" className="font-mono select-none">{h.actual.toFixed(0)} kg</text>
                   <text x={h.x + 75} y="380" textAnchor="middle" fill="#94a3b8" fontSize="6.5" fontWeight="black" className="select-none">TARGET: {h.target.toFixed(0)}</text>
-   
-                  {/* Sliding Gate Pneumatic mechanism */}
-                  <g>
-                    {/* Pneumatic Cylinder actuator */}
-                    <rect x={h.cx - 42} y="380" width="18" height="6" rx="1.5" fill="#475569" stroke={h.isOpen ? theme.flow : "#334155"} strokeWidth="1" />
-                    <line x1={h.cx - 24} y1="383" x2={h.isOpen ? h.cx - 25 : h.cx - 15} y2="383" stroke="#cbd5e1" strokeWidth="2" />
-                    
-                    {/* Slits/Guides */}
-                    <line x1={h.cx - 25} y1="386" x2={h.cx + 25} y2="386" stroke="#475569" strokeWidth="1.5" />
-                    
-                    {/* Sliding Gate Blade */}
-                    <rect 
-                       x={h.isOpen ? h.cx - 35 : h.cx - 15} 
-                       y="385" 
-                       width="30" 
-                       height="3" 
-                       fill={h.isOpen ? theme.flow : theme.red} 
-                       stroke="#000" 
-                       strokeWidth="0.5" 
-                    />
-                    
-                    {/* Gate status and indicators */}
-                    <text x={h.cx} y="402" textAnchor="middle" fill={h.isOpen ? theme.flow : theme.red} fontSize="7.5" fontWeight="black" className="">
-                       {h.isOpen ? "DISCHARGING" : "GATE CLOSED"}
-                    </text>
-                    <circle cx={h.cx} cy="375" r="3.5" fill={h.isOpen ? theme.flow : theme.red} />
-                  </g>
-   
-                  {/* Aggregate Cascade Particles falling from hoppers down to bottom belt conveyor when discharge is active */}
-                  {h.isOpen && (
-                    <g>
-                      {[...Array(8)].map((_, idx) => (
-                        <motion.circle
-                          key={idx}
-                          cx={h.cx - 12 + (idx * 3.2) + Math.sin(idx) * 2}
-                          cy={389}
-                          r={h.isPasir ? 1.5 : 2.5}
-                          fill={h.isPasir ? "#d2b48c" : "#808080"}
-                          animate={{ cy: [389, 415], opacity: [1, 1, 0] }}
-                          transition={{ 
-                            duration: 0.25 + Math.random() * 0.15, 
-                            repeat: Infinity, 
-                            delay: idx * 0.04, 
-                            ease: "linear" 
-                          }}
-                        />
-                      ))}
+
+                  {/* Twin Sliding Pneumatic Gates (Pintu 1 & Pintu 2) */}
+                  {[
+                    { gcx: h.cx1, isOpen: h.isOpen1, label: "P1", action: h.action1 },
+                    { gcx: h.cx2, isOpen: h.isOpen2, label: "P2", action: h.action2 }
+                  ].map((g) => (
+                    <g
+                      key={g.label}
+                      className={!isAuto ? "cursor-pointer select-none" : ""}
+                      {...getDeviceHandlers(g.action)}
+                    >
+                      <rect x={g.gcx - 16} y="381" width="32" height="19" fill="transparent" />
+                      <line x1={g.gcx - 14} y1="386" x2={g.gcx + 14} y2="386" stroke="#475569" strokeWidth="1.5" />
+                      <rect
+                        x={g.isOpen ? g.gcx - 20 : g.gcx - 10}
+                        y="385"
+                        width="20"
+                        height="3"
+                        fill={g.isOpen ? theme.flow : theme.red}
+                        stroke="#000"
+                        strokeWidth="0.5"
+                      />
+                      <circle cx={g.gcx - 9} cy="378" r="2.6" fill={g.isOpen ? theme.flow : theme.red} />
+                      <text x={g.gcx + 2} y="380.5" textAnchor="start" fill={g.isOpen ? theme.flow : "#94a3b8"} fontSize="6.5" fontWeight="black" className="select-none">
+                        {g.label}
+                      </text>
+                      <text x={g.gcx} y="399" textAnchor="middle" fill={g.isOpen ? theme.flow : theme.red} fontSize="6" fontWeight="black" className="select-none">
+                        {g.isOpen ? "OPEN" : "CLS"}
+                      </text>
+                      {g.isOpen && (
+                        h.isPasir ? (
+                          <g>
+                            {(() => {
+                              const spread = vibratorActive ? 10 : 7.5;
+                              const sandColors = ['#f0dec2', '#e2c59c', '#d2b48c', '#bfa074', '#9c7e54'];
+                              return (
+                                <>
+                                  {/* Tapered core fine sand curtain pouring from gate */}
+                                  <path
+                                    d={`M${g.gcx - 5.5} 388 L${g.gcx + 5.5} 388 L${g.gcx + spread} 415 L${g.gcx - spread} 415 Z`}
+                                    fill="url(#sand-stream-grad)"
+                                    opacity={vibratorActive ? 0.88 : 0.78}
+                                  />
+                                  {/* Vertical fine flow streaks */}
+                                  {[-3, 0, 3].map((dx, sIdx) => (
+                                    <motion.line
+                                      key={`hopper-sand-streak-${g.label}-${sIdx}`}
+                                      x1={g.gcx + dx}
+                                      y1={388}
+                                      x2={g.gcx + dx * (vibratorActive ? 1.55 : 1.25)}
+                                      y2={415}
+                                      stroke={sIdx === 1 ? '#f5e6cf' : '#c7a477'}
+                                      strokeWidth="0.7"
+                                      strokeDasharray="1.4 2.4"
+                                      animate={{ strokeDashoffset: [0, -14] }}
+                                      transition={{ duration: 0.18, repeat: Infinity, ease: 'linear', delay: sIdx * 0.04 }}
+                                    />
+                                  ))}
+                                  {/* 18 micro-grains of fine sand with cone scatter & gravity acceleration */}
+                                  {[...Array(18)].map((_, idx) => {
+                                    const seed = ((idx * 7) % 13) / 12 - 0.5;
+                                    const startX = g.gcx + seed * 9;
+                                    const endX = g.gcx + seed * (vibratorActive ? 19 : 14);
+                                    return (
+                                      <motion.circle
+                                        key={`hopper-sand-grain-${g.label}-${idx}`}
+                                        cx={startX}
+                                        cy={388.5}
+                                        r={0.42 + (idx % 3) * 0.22}
+                                        fill={sandColors[idx % sandColors.length]}
+                                        animate={{
+                                          cx: [startX, endX],
+                                          cy: [388.5, 415],
+                                          opacity: [0.95, 0.85, 0.12]
+                                        }}
+                                        transition={{
+                                          duration: (vibratorActive ? 0.18 : 0.22) + ((idx % 5) * 0.02),
+                                          repeat: Infinity,
+                                          delay: idx * 0.014,
+                                          ease: 'easeIn'
+                                        }}
+                                      />
+                                    );
+                                  })}
+                                  {/* Fine sand landing dust puff on conveyor belt */}
+                                  <motion.ellipse
+                                    cx={g.gcx}
+                                    cy={413.5}
+                                    rx={vibratorActive ? 12 : 9}
+                                    ry={2.4}
+                                    fill="#e8d0ae"
+                                    animate={{
+                                      rx: vibratorActive ? [9, 15, 9] : [7, 11, 7],
+                                      opacity: vibratorActive ? [0.22, 0.48, 0.22] : [0.16, 0.34, 0.16]
+                                    }}
+                                    transition={{ duration: vibratorActive ? 0.26 : 0.42, repeat: Infinity, ease: 'easeInOut' }}
+                                  />
+                                </>
+                              );
+                            })()}
+                          </g>
+                        ) : (
+                          <g>
+                            {(() => {
+                              const stoneColors = ['#9ca3af', '#7f8996', '#66717e', '#525b66', '#aeb7c2'];
+                              const stoneShapes = [
+                                '-2.4,-0.8 0.3,-2.6 2.6,-0.5 1.5,2.3 -1.8,2.0',
+                                '-2.7,0.3 -0.8,-2.4 2.1,-1.8 2.4,1.3 -0.5,2.5',
+                                '-2.1,-1.8 1.3,-2.4 2.7,0.5 0.5,2.6 -2.4,1.3',
+                                '-1.6,-2.4 1.9,-1.6 2.5,1.1 0.0,2.7 -2.7,0.5'
+                              ];
+                              return (
+                                <>
+                                  {/* 12 angular tumbling crushed stones pouring out of hopper gate */}
+                                  {[...Array(12)].map((_, idx) => {
+                                    const seed = ((idx * 5) % 11) / 10 - 0.5;
+                                    const startX = g.gcx + seed * 10;
+                                    const endX = g.gcx + seed * (vibratorActive ? 21 : 15);
+                                    const startRot = (idx * 43) % 360;
+                                    const scale = 0.75 + (idx % 4) * 0.18;
+                                    return (
+                                      <motion.g
+                                        key={`hopper-stone-rock-${g.label}-${idx}`}
+                                        style={{ transformOrigin: '0px 0px' }}
+                                        initial={{ x: startX, y: 388.5, rotate: startRot, opacity: 1 }}
+                                        animate={{
+                                          x: [startX, endX],
+                                          y: [388.5, 415],
+                                          rotate: [startRot, startRot + (idx % 2 === 0 ? 130 : -110)],
+                                          opacity: [1, 0.95, 0.2]
+                                        }}
+                                        transition={{
+                                          duration: (vibratorActive ? 0.19 : 0.23) + ((idx % 4) * 0.025),
+                                          repeat: Infinity,
+                                          delay: idx * 0.022,
+                                          ease: 'easeIn'
+                                        }}
+                                      >
+                                        <polygon
+                                          points={stoneShapes[idx % stoneShapes.length]}
+                                          transform={`scale(${scale})`}
+                                          fill={stoneColors[idx % stoneColors.length]}
+                                          stroke="#1e293b"
+                                          strokeWidth="0.45"
+                                        />
+                                      </motion.g>
+                                    );
+                                  })}
+                                  {/* Quarry dust impact puff on bottom conveyor */}
+                                  <motion.ellipse
+                                    cx={g.gcx}
+                                    cy={413.5}
+                                    rx={vibratorActive ? 12 : 9}
+                                    ry={2.2}
+                                    fill="#94a3b8"
+                                    animate={{
+                                      rx: vibratorActive ? [9, 15, 9] : [7, 11, 7],
+                                      opacity: vibratorActive ? [0.16, 0.36, 0.16] : [0.1, 0.24, 0.1]
+                                    }}
+                                    transition={{ duration: vibratorActive ? 0.28 : 0.44, repeat: Infinity, ease: 'easeInOut' }}
+                                  />
+                                </>
+                              );
+                            })()}
+                          </g>
+                        )
+                      )}
                     </g>
-                  )}
+                  ))}
+
+                  {/* Status summary & Vibrator active badge */}
+                  <text x={h.cx} y="409" textAnchor="middle" fill={anyGateOpen ? theme.flow : "#64748b"} fontSize="6.5" fontWeight="black" className="select-none">
+                    {h.isOpen1 && h.isOpen2
+                      ? (vibratorActive ? "P1+P2 OPEN + VIBRATOR" : "P1+P2 DISCHARGING")
+                      : h.isOpen1
+                      ? "P1 DISCHARGING"
+                      : h.isOpen2
+                      ? "P2 DISCHARGING"
+                      : "GATES CLOSED"}
+                  </text>
                 </g>
               );
             });
@@ -1714,33 +2239,78 @@ const ScadaDiagram = ({
         </g>
 
         {/* PHYSICAL AGGREGATE LAYER ON BELTS & CASCADE INTO MIXER */}
-        <g id="conveyor-aggregates-layer">
-          {/* Non-falling particles (moving on bottom, dropping, or moving up the inclined conveyor) */}
-          {particles.filter(p => p.stage !== 'falling' && p.stage !== 'churning_in_mixer').map((p) => (
-            <circle
-              key={p.id}
-              cx={p.x}
-              cy={p.y}
-              r={p.size}
-              fill={p.type === 'sand' ? '#d2b48c' : '#808080'}
-              opacity={0.95}
-            />
-          ))}
+        {(() => {
+          const stoneUnitShapes = [
+            '-0.9,-0.3 0.1,-1.0 1.0,-0.2 0.6,0.9 -0.7,0.8',
+            '-1.0,0.1 -0.3,-0.9 0.8,-0.7 0.9,0.5 -0.2,0.9',
+            '-0.8,-0.7 0.5,-0.9 1.0,0.2 0.2,1.0 -0.9,0.5',
+            '-0.6,-0.9 0.7,-0.6 0.9,0.4 0.0,1.0 -1.0,0.2'
+          ];
+          return (
+            <g id="conveyor-aggregates-layer">
+              {/* Non-falling particles (moving on bottom, dropping, or moving up the inclined conveyor) */}
+              {particles.filter(p => p.stage !== 'falling' && p.stage !== 'churning_in_mixer').map((p) => (
+                p.type === 'stone' ? (
+                  <polygon
+                    key={p.id}
+                    points={stoneUnitShapes[(p.shapeIdx ?? 0) % 4]}
+                    transform={`translate(${p.x}, ${p.y}) rotate(${Math.round(p.angleDeg ?? 0)}) scale(${p.size})`}
+                    fill={p.color || '#788290'}
+                    stroke="#1e293b"
+                    strokeWidth={0.18}
+                    opacity={p.opacity ?? 0.95}
+                  />
+                ) : (p.stage === 'drop_flat_to_inclined' || p.stage === 'falling_from_hopper') ? (
+                  <ellipse
+                    key={p.id}
+                    cx={p.x}
+                    cy={p.y}
+                    rx={p.size * 0.8}
+                    ry={p.size * 1.45}
+                    fill={p.color || '#d2b48c'}
+                    opacity={p.opacity ?? 0.9}
+                  />
+                ) : (
+                  <circle
+                    key={p.id}
+                    cx={p.x}
+                    cy={p.y}
+                    r={p.size}
+                    fill={p.color || '#d2b48c'}
+                    opacity={p.opacity ?? 0.95}
+                  />
+                )
+              ))}
 
-          {/* Falling particles constrained absolutely inside the chute drop boundary */}
-          <g clipPath="url(#mixer-funnel-clip)">
-            {particles.filter(p => p.stage === 'falling').map((p) => (
-              <circle
-                key={p.id}
-                cx={p.x}
-                cy={p.y}
-                r={p.size}
-                fill={p.type === 'sand' ? '#d2b48c' : '#808080'}
-                opacity={0.9}
-              />
-            ))}
-          </g>
-        </g>
+              {/* Falling particles constrained absolutely inside the chute drop boundary */}
+              <g clipPath="url(#mixer-funnel-clip)">
+                {particles.filter(p => p.stage === 'falling').map((p) => (
+                  p.type === 'stone' ? (
+                    <polygon
+                      key={p.id}
+                      points={stoneUnitShapes[(p.shapeIdx ?? 0) % 4]}
+                      transform={`translate(${p.x}, ${p.y}) rotate(${Math.round(p.angleDeg ?? 0)}) scale(${p.size})`}
+                      fill={p.color || '#788290'}
+                      stroke="#1e293b"
+                      strokeWidth={0.18}
+                      opacity={p.opacity ?? 0.92}
+                    />
+                  ) : (
+                    <ellipse
+                      key={p.id}
+                      cx={p.x}
+                      cy={p.y}
+                      rx={p.size * 0.8}
+                      ry={p.size * 1.55}
+                      fill={p.color || '#d2b48c'}
+                      opacity={p.opacity ?? 0.88}
+                    />
+                  )
+                ))}
+              </g>
+            </g>
+          );
+        })()}
 
         {/* --- SILO SECTION (TOP RIGHT) --- */}
         <g id="silos">
@@ -2039,6 +2609,11 @@ const ScadaDiagram = ({
           />
           <line x1="655" y1="270" x2="690" y2="270" stroke={theme.outline} strokeWidth="1" opacity="0.3" strokeLinecap="round" />
           
+          {multiStageInfo?.semen && multiStageInfo.semen.stageTotalCount > 1 && (
+            <text x="672.5" y="214" textAnchor="middle" fill="#fbbf24" fontSize="6.2" fontWeight="black" className="font-mono select-none">
+              TAHAP {multiStageInfo.semen.stageIndex}/{multiStageInfo.semen.stageTotalCount} ({multiStageInfo.semen.fullTotal.toFixed(0)} KG)
+            </text>
+          )}
           <text x="672.5" y="238" textAnchor="middle" fill="#00e5ff" fontSize="7" fontWeight="black" letterSpacing="0.5" className="select-none">TIMBANGAN SEMEN</text>
           <text x="672.5" y="254" textAnchor="middle" fill={scales.semen.actual > 0 ? "#fbbf24" : "#94a3b8"} fontSize="9" fontWeight="bold" className="font-mono select-none">
             {scales.semen.actual.toFixed(0)} kg
@@ -2302,6 +2877,11 @@ const ScadaDiagram = ({
           />
           <line x1="785" y1="260" x2="815" y2="260" stroke={theme.outline} strokeWidth="1" opacity="0.3" strokeLinecap="round" />
           
+          {multiStageInfo?.air && multiStageInfo.air.stageTotalCount > 1 && (
+            <text x="800" y="214" textAnchor="middle" fill="#fbbf24" fontSize="6.2" fontWeight="black" className="font-mono select-none">
+              TAHAP {multiStageInfo.air.stageIndex}/{multiStageInfo.air.stageTotalCount} ({multiStageInfo.air.fullTotal.toFixed(0)} KG)
+            </text>
+          )}
           <text x="800" y="238" textAnchor="middle" fill="#00e5ff" fontSize="6.8" fontWeight="black" className="select-none">AIR (WATER)</text>
           <text x="800" y="252" textAnchor="middle" fill={scales.air.actual > 0 ? "#38bdf8" : "#94a3b8"} fontSize="9" fontWeight="bold" className="font-mono select-none">
             {scales.air.actual.toFixed(0)} kg
@@ -2383,6 +2963,23 @@ const ScadaDiagram = ({
               ))}
             </g>
           )}
+        </g>
+
+        {/* Mixer Truck (positioned behind mixer & discharge chute so concrete pours cleanly into hopper) */}
+        <g 
+          id="truck" 
+          transform="translate(670, 484.5) scale(0.68)" 
+          onClick={onTruckClick}
+          className="cursor-pointer"
+        >
+          <image 
+            href={truckImage || "./truck.png"} 
+            x="-12.5" 
+            y="-10" 
+            width="245" 
+            height="155" 
+            preserveAspectRatio="xMidYMid meet"
+          />
         </g>
 
         {/* --- MIXER (CENTER BOTTOM) --- */}
@@ -3039,49 +3636,49 @@ const ScadaDiagram = ({
               {mixerDoorPercent > 0 ? `DOOR: ${mixerDoorPercent}%` : "DOOR: CLOSED"}
             </text>
 
-            {/* Phased Concrete Stream Flow Animation */}
+            {/* Phased Concrete Stream Flow Animation (shortened cleanly to pour into truck mixer hopper without covering truck body) */}
             {concreteDischargeActive && mixerDoorPercent > 0 && (
               <g>
-                {/* Core grey fluid stream. Width reacts to opening percentage! */}
+                {/* Core grey fluid stream exiting chute mouth (y=36..49) */}
                 <motion.rect
                   x={-((mixerDoorPercent / 100) * 7.5)} 
-                  y="1" 
+                  y="36" 
                   width={(mixerDoorPercent / 100) * 15} 
-                  height="82"
+                  height="13"
                   fill="#64748b" 
-                  opacity="0.85"
+                  opacity="0.88"
                   className="blur-[0.5px]"
                   animate={{ opacity: [0.75, 0.95, 0.75] }}
                   transition={{ duration: 0.25, repeat: Infinity }}
                 />
                 
-                {/* Semen stream lines scaling with door opening */}
+                {/* Concrete stream texture lines scaling with door opening */}
                 {[...Array(4)].map((_, idx) => (
                   <motion.line
                      key={idx}
-                     x1={-6 + (idx * 4)} 
-                     y1={1} 
-                     x2={-6 + (idx * 4)} 
-                     y2={82}
-                     stroke="#a1a1aa" 
-                     strokeWidth={0.8 + (mixerDoorPercent / 100) * 1.0}
-                     strokeDasharray="4 4"
-                     animate={{ strokeDashoffset: [0, -12] }}
+                     x1={-5.5 + (idx * 3.6)} 
+                     y1={36} 
+                     x2={-5.5 + (idx * 3.6)} 
+                     y2={49}
+                     stroke="#cbd5e1" 
+                     strokeWidth={0.8 + (mixerDoorPercent / 100) * 0.9}
+                     strokeDasharray="3 3"
+                     animate={{ strokeDashoffset: [0, -10] }}
                      transition={{ duration: 0.2, repeat: Infinity, ease: "linear", delay: idx * 0.05 }}
                   />
                 ))}
 
-                {/* Splashes at the outlet input of truck mixer */}
-                <g transform="translate(0, 82)">
+                {/* Compact splashes right at the hopper rim of truck mixer */}
+                <g transform="translate(0, 48)">
                   {[...Array(5)].map((_, idx) => (
                     <motion.circle
                       key={idx}
-                      cx={-5 + idx * 2.5 + Math.sin(idx) * 1.5}
-                      cy={2}
-                      r="1.2"
-                      fill="#71717a"
-                      animate={{ cy: [2, 8], cx: [-5 + idx * 2.5, -8 + idx * 4], opacity: [1, 0] }}
-                      transition={{ duration: 0.25, repeat: Infinity, delay: idx * 0.04, ease: "easeOut" }}
+                      cx={-4.5 + idx * 2.2 + Math.sin(idx) * 1.2}
+                      cy={0}
+                      r="1.1"
+                      fill="#94a3b8"
+                      animate={{ cy: [0, 4], cx: [-4.5 + idx * 2.2, -7 + idx * 3.5], opacity: [0.95, 0] }}
+                      transition={{ duration: 0.24, repeat: Infinity, delay: idx * 0.04, ease: "easeOut" }}
                     />
                   ))}
                 </g>
@@ -3091,23 +3688,6 @@ const ScadaDiagram = ({
             {/* Concrete Output indicators */}
             <circle cy="38" r="3" fill={concreteDischargeActive ? theme.flow : theme.red} />
           </g>
-        </g>
-
-        {/* Mixer Truck */}
-        <g 
-          id="truck" 
-          transform="translate(660, 495) scale(0.68)" 
-          onClick={onTruckClick}
-          className="cursor-pointer"
-        >
-          <image 
-            href={truckImage || "./truck.png"} 
-            x="-12.5" 
-            y="-10" 
-            width="245" 
-            height="155" 
-            preserveAspectRatio="xMidYMid meet"
-          />
         </g>
 
         {/* Deleted AMPERE MIXER as requested by user */}
@@ -3332,6 +3912,244 @@ const ScadaDiagram = ({
         })()}
 
 
+
+          {/* BOTTOM-LEFT DASHBOARD: PRODUKSI HARI INI (PER OPERATOR & MUTU) + GRAFIK PRODUKSI */}
+          <foreignObject x="52" y="436" width="348" height="170">
+            <div className="w-full h-full bg-[#070b13]/95 border border-slate-800 rounded-[6px] shadow-[0_8px_24px_rgba(0,0,0,0.65)] flex flex-col overflow-hidden text-white select-none">
+              {/* Header */}
+              <div className="bg-[#0b1329] border-b border-slate-800 px-2.5 py-1 flex items-center justify-between shrink-0">
+                <div className="flex items-center gap-1.5">
+                  <span className="w-1.5 h-1.5 rounded-full bg-[#00ffd0] animate-pulse shrink-0" />
+                  <span className="text-[9.5px] font-sans font-black tracking-wider text-[#00ffd0] uppercase">
+                    PRODUKSI HARI INI
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  {todayDateLabel && (
+                    <span className="text-[8px] font-mono font-bold text-slate-400">
+                      {todayDateLabel}
+                    </span>
+                  )}
+                  <span className="px-1.5 py-0.5 rounded bg-cyan-950/70 border border-cyan-500/30 text-[7.5px] font-mono font-bold text-cyan-300">
+                    {todayProductionSummary.totalBatches} MIX
+                  </span>
+                </div>
+              </div>
+
+              {/* Body per Operator */}
+              <div className="flex-1 overflow-y-auto px-2 py-1.5 space-y-1.5 scrollbar-thin">
+                {todayProductionSummary.operators.length === 0 ? (
+                  <div className="h-full flex flex-col items-center justify-center text-center px-3 py-4">
+                    <span className="text-[9px] font-mono font-bold text-slate-500 uppercase tracking-wider">
+                      BELUM ADA PRODUKSI HARI INI
+                    </span>
+                    <span className="text-[7.5px] font-sans text-slate-600 mt-0.5">
+                      Rekap otomatis muncul saat operator menyelesaikan mixing
+                    </span>
+                  </div>
+                ) : (
+                  todayProductionSummary.operators.map((opGroup, opIdx) => (
+                    <div
+                      key={`${opGroup.operatorName}-${opIdx}`}
+                      className="bg-[#0b1329]/75 border border-slate-800/90 rounded-[4px] overflow-hidden"
+                    >
+                      <div className="bg-slate-900/90 px-2 py-0.5 flex items-center justify-between border-b border-slate-800/80">
+                        <span className="text-[8.5px] font-sans font-black text-cyan-300 uppercase truncate max-w-[205px]">
+                          OP : {opGroup.operatorName}
+                        </span>
+                        <span className="text-[8.5px] font-mono font-black text-[#00ff9c] shrink-0">
+                          TOTAL: {formatProdVol(opGroup.totalVolume)} M³
+                        </span>
+                      </div>
+                      <div className="px-2 py-0.5 bg-[#060a14] border-b border-slate-800/50 flex justify-between text-[7px] font-mono font-bold text-slate-500 uppercase">
+                        <span>MUTU BETON</span>
+                        <span>VOLUME</span>
+                      </div>
+                      <div className="divide-y divide-slate-800/45">
+                        {opGroup.recipes.map((rec) => (
+                          <div
+                            key={`${opGroup.operatorName}-${rec.recipeName}`}
+                            className="px-2 py-0.5 flex items-center justify-between text-[8.5px] font-mono"
+                          >
+                            <span className="text-slate-200 font-bold truncate max-w-[215px]">
+                              {rec.recipeName}
+                            </span>
+                            <span className="text-amber-400 font-extrabold shrink-0">
+                              {formatProdVol(rec.volume)} M³
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              {/* Footer Grand Total */}
+              <div className="bg-[#0b1329] border-t border-slate-800 px-2.5 py-1 flex items-center justify-between shrink-0">
+                <span className="text-[8.5px] font-sans font-black tracking-wide text-slate-300 uppercase">
+                  TOTAL PRODUKSI HARI INI
+                </span>
+                <span className="text-[10.5px] font-mono font-black text-[#00ffd0]">
+                  {formatProdVol(todayProductionSummary.grandTotalVolume)} M³
+                </span>
+              </div>
+            </div>
+          </foreignObject>
+
+          {/* GRAFIK PRODUKSI HARI INI */}
+          <foreignObject x="410" y="456" width="242" height="150">
+            <div className="w-full h-full bg-[#070b13]/95 border border-slate-800 rounded-[6px] shadow-[0_8px_24px_rgba(0,0,0,0.65)] flex flex-col overflow-hidden p-2 text-white select-none">
+              <div className="flex items-center justify-between border-b border-slate-800 pb-1 mb-1 shrink-0">
+                <div className="flex items-center gap-1.5">
+                  <BarChart3 className="w-3 h-3 text-[#00ffd0] shrink-0" />
+                  <span className="text-[8.5px] font-sans font-black tracking-wider text-cyan-400 uppercase">
+                    GRAFIK PRODUKSI
+                  </span>
+                </div>
+                <div className="flex items-center bg-slate-900/90 border border-slate-800 rounded p-0.5 gap-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setProdChartTab('mutu')}
+                    className={`px-1.5 py-0.5 rounded text-[7px] font-mono font-black uppercase transition-colors cursor-pointer ${
+                      prodChartTab === 'mutu'
+                        ? 'bg-cyan-500/20 text-[#00ffd0] border border-cyan-500/40'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    MUTU
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setProdChartTab('operator')}
+                    className={`px-1.5 py-0.5 rounded text-[7px] font-mono font-black uppercase transition-colors cursor-pointer ${
+                      prodChartTab === 'operator'
+                        ? 'bg-emerald-500/20 text-[#00ff9c] border border-emerald-500/40'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    OP
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex-1 min-h-0 flex items-center justify-center">
+                {(() => {
+                  const chartItems =
+                    prodChartTab === 'mutu'
+                      ? todayProductionSummary.mutuTotals.map((m) => ({
+                          label: m.recipeName.replace(/^Beton\s+/i, ''),
+                          value: m.volume
+                        }))
+                      : todayProductionSummary.operators.map((op) => ({
+                          label: op.operatorName.split(' ')[0] || op.operatorName,
+                          value: op.totalVolume
+                        }));
+
+                  if (chartItems.length === 0) {
+                    return (
+                      <div className="w-full h-full flex flex-col items-center justify-center border border-dashed border-slate-800/80 rounded bg-[#05080f]/60">
+                        <span className="text-[8px] font-mono font-bold text-slate-500 uppercase">
+                          MENUNGGU DATA PRODUKSI
+                        </span>
+                      </div>
+                    );
+                  }
+
+                  const visibleItems = chartItems.slice(0, 6);
+                  const maxVal = Math.max(1, ...visibleItems.map((i) => i.value));
+                  const svgW = 224;
+                  const svgH = 104;
+                  const padL = 24;
+                  const padR = 6;
+                  const padT = 14;
+                  const padB = 20;
+                  const plotW = svgW - padL - padR;
+                  const plotH = svgH - padT - padB;
+                  const slotW = plotW / visibleItems.length;
+                  const barW = Math.min(26, Math.max(12, slotW * 0.56));
+                  const barColors = ['#00ffd0', '#38bdf8', '#10b981', '#f59e0b', '#a78bfa', '#fb7185'];
+
+                  return (
+                    <svg viewBox={`0 0 ${svgW} ${svgH}`} className="w-full h-full">
+                      {[0, 0.5, 1].map((ratio, rIdx) => {
+                        const gy = padT + plotH - ratio * plotH;
+                        const tickVal = maxVal * ratio;
+                        return (
+                          <g key={`grid-${rIdx}`}>
+                            <line
+                              x1={padL}
+                              y1={gy}
+                              x2={svgW - padR}
+                              y2={gy}
+                              stroke="#1e293b"
+                              strokeWidth="0.8"
+                              strokeDasharray={ratio === 0 ? undefined : "2.5 2.5"}
+                            />
+                            <text
+                              x={padL - 3}
+                              y={gy + 2.5}
+                              textAnchor="end"
+                              fill="#64748b"
+                              fontSize="6.5"
+                              fontFamily="monospace"
+                              fontWeight="bold"
+                            >
+                              {formatProdVol(tickVal)}
+                            </text>
+                          </g>
+                        );
+                      })}
+
+                      {visibleItems.map((item, idx) => {
+                        const cx = padL + slotW * idx + slotW / 2;
+                        const barH = Math.max(3, (item.value / maxVal) * plotH);
+                        const bx = cx - barW / 2;
+                        const by = padT + plotH - barH;
+                        const col = barColors[idx % barColors.length];
+                        const shortLbl = item.label.length > 7 ? item.label.slice(0, 7) : item.label;
+                        return (
+                          <g key={`bar-${idx}`}>
+                            <rect
+                              x={bx}
+                              y={by}
+                              width={barW}
+                              height={barH}
+                              rx="2"
+                              fill={col}
+                              opacity="0.88"
+                            />
+                            <text
+                              x={cx}
+                              y={by - 3}
+                              textAnchor="middle"
+                              fill="#e2e8f0"
+                              fontSize="6.8"
+                              fontFamily="monospace"
+                              fontWeight="bold"
+                            >
+                              {formatProdVol(item.value)}
+                            </text>
+                            <text
+                              x={cx}
+                              y={svgH - 6}
+                              textAnchor="middle"
+                              fill="#94a3b8"
+                              fontSize="6.5"
+                              fontFamily="sans-serif"
+                              fontWeight="bold"
+                            >
+                              {shortLbl.toUpperCase()}
+                            </text>
+                          </g>
+                        );
+                      })}
+                    </svg>
+                  );
+                })()}
+              </div>
+            </div>
+          </foreignObject>
 
         {/* PLC Control panel removed from SVG view and rendered as clean native components underneath */}      </svg>
 
@@ -3569,6 +4387,15 @@ export default function App() {
   const [batchingPlantMode, setBatchingPlantMode] = useState<'SYSTEM_1' | 'SYSTEM_2' | 'SYSTEM_3'>(() => {
     return (localStorage.getItem('batching_plant_mode') as 'SYSTEM_1' | 'SYSTEM_2' | 'SYSTEM_3') || 'SYSTEM_1';
   });
+  const [system2WeighingMethod, setSystem2WeighingMethod] = useState<'kumulatif' | 'independen'>(() => {
+    return (localStorage.getItem('system2_weighing_method') as 'kumulatif' | 'independen') || 'kumulatif';
+  });
+  const system2WeighingMethodRef = useRef<'kumulatif' | 'independen'>(system2WeighingMethod);
+  system2WeighingMethodRef.current = system2WeighingMethod;
+
+  useEffect(() => {
+    localStorage.setItem('system2_weighing_method', system2WeighingMethod);
+  }, [system2WeighingMethod]);
 
   const [scaleCapacitiesByMode, setScaleCapacitiesByMode] = useState<
     Record<'SYSTEM_1' | 'SYSTEM_2' | 'SYSTEM_3', ScaleCapacitiesConfig>
@@ -3613,6 +4440,10 @@ export default function App() {
   });
 
   const scaleCapacities = scaleCapacitiesByMode[batchingPlantMode] || getDefaultScaleCapacities(batchingPlantMode);
+  const scaleCapacitiesRef = useRef<ScaleCapacitiesConfig>(scaleCapacities);
+  scaleCapacitiesRef.current = scaleCapacities;
+  const batchingPlantModeRef = useRef<'SYSTEM_1' | 'SYSTEM_2' | 'SYSTEM_3'>(batchingPlantMode);
+  batchingPlantModeRef.current = batchingPlantMode;
 
   const setScaleCapacities: React.Dispatch<React.SetStateAction<ScaleCapacitiesConfig>> = (updater) => {
     setScaleCapacitiesByMode((prevAll) => {
@@ -3629,6 +4460,25 @@ export default function App() {
     localStorage.setItem('scale_capacities_by_mode_v2', JSON.stringify(scaleCapacitiesByMode));
     localStorage.setItem('scale_capacities_config', JSON.stringify(scaleCapacitiesByMode[batchingPlantMode]));
   }, [scaleCapacitiesByMode, batchingPlantMode]);
+
+  useEffect(() => {
+    const handleStorageCapSync = (e: StorageEvent) => {
+      if (e.key === 'scale_capacities_by_mode_v2' && e.newValue) {
+        try {
+          const parsed = JSON.parse(e.newValue);
+          if (parsed && typeof parsed === 'object') {
+            setScaleCapacitiesByMode((prev) => ({
+              SYSTEM_1: { ...prev.SYSTEM_1, ...(parsed.SYSTEM_1 || {}) },
+              SYSTEM_2: { ...prev.SYSTEM_2, ...(parsed.SYSTEM_2 || {}) },
+              SYSTEM_3: { ...prev.SYSTEM_3, ...(parsed.SYSTEM_3 || {}) },
+            }));
+          }
+        } catch {}
+      }
+    };
+    window.addEventListener('storage', handleStorageCapSync);
+    return () => window.removeEventListener('storage', handleStorageCapSync);
+  }, []);
 
   const scaleCapacitiesAccumulative = scaleCapacities.pasir + scaleCapacities.batu;
   const scaleCapacitiesWaitingHopper = scaleCapacities.pasir + scaleCapacities.batu;
@@ -3668,9 +4518,17 @@ export default function App() {
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
+        const initialQPasir1 = localStorage.getItem("quarry_pasir_1") || "Pasir Galunggung";
+        const initialQPasir2 = localStorage.getItem("quarry_pasir_2") || "Pasir Sungai";
+        const initialQBatu1 = localStorage.getItem("quarry_batu_1") || "Batu Split 1-2";
+        const initialQBatu2 = localStorage.getItem("quarry_batu_2") || "Batu Split 2-3";
         return parsed.map((l: any) => ({
           ...l,
-          timestamp: new Date(l.timestamp)
+          timestamp: new Date(l.timestamp),
+          quarryPasir1: l.quarryPasir1 !== undefined ? l.quarryPasir1 : initialQPasir1,
+          quarryPasir2: l.quarryPasir2 !== undefined ? l.quarryPasir2 : initialQPasir2,
+          quarryBatu1: l.quarryBatu1 !== undefined ? l.quarryBatu1 : initialQBatu1,
+          quarryBatu2: l.quarryBatu2 !== undefined ? l.quarryBatu2 : initialQBatu2
         }));
       } catch (e) {
         console.error("Gagal load logs dari localStorage: ", e);
@@ -3831,7 +4689,9 @@ export default function App() {
   const [valveWaterActive, setValveWaterActive] = useState(false);
   
   const [gatePasirHopperOpen, setGatePasirHopperOpen] = useState(false);
+  const [gatePasir2HopperOpen, setGatePasir2HopperOpen] = useState(false);
   const [gateBatuHopperOpen, setGateBatuHopperOpen] = useState(false);
+  const [gateBatu2HopperOpen, setGateBatu2HopperOpen] = useState(false);
   const [gateSemenHopperOpen, setGateSemenHopperOpen] = useState(false);
   const [gateWaterHopperOpen, setGateWaterHopperOpen] = useState(false);
 
@@ -3910,11 +4770,167 @@ export default function App() {
   const semenWeighedRef = useRef(false);
   const airWeighedRef = useRef(false);
 
+  // Empty thresholds: aggregate <= 20 kg = 0 (empty), cement & water <= 5 kg/L = 0 (empty)
+  const EMPTY_THRESHOLD_PASIR = 20;
+  const EMPTY_THRESHOLD_BATU = 20;
+  const EMPTY_THRESHOLD_SEMEN = 5;
+  const EMPTY_THRESHOLD_AIR = 5;
+
   // Synchronous, zero-lag Ref source-of-truth for physical relay synchronization
   const gatePasirHopperOpenRef = useRef(false);
+  const gatePasir2HopperOpenRef = useRef(false);
   const gateBatuHopperOpenRef = useRef(false);
+  const gateBatu2HopperOpenRef = useRef(false);
   const gateSemenHopperOpenRef = useRef(false);
   const gateWaterHopperOpenRef = useRef(false);
+
+  // System 1 Smart 2-Door Alternating + Stagnant Detection + 20% Vibrator Controller
+  type System1DoorPhase = 'idle' | 'pintu1' | 'pintu2' | 'both_vib' | 'done';
+  interface System1DoorTracker {
+    phase: System1DoorPhase;
+    startWeight: number;
+    targetWeight: number;
+    lastSampleWeight: number;
+    stagnantTimerMs: number;
+    elapsedInPhaseMs: number;
+    vibCycleMs: number;
+  }
+  const system1DoorTrackersRef = useRef<Record<'pasir' | 'batu', System1DoorTracker>>({
+    pasir: { phase: 'idle', startWeight: 0, targetWeight: 0, lastSampleWeight: 0, stagnantTimerMs: 0, elapsedInPhaseMs: 0, vibCycleMs: 0 },
+    batu: { phase: 'idle', startWeight: 0, targetWeight: 0, lastSampleWeight: 0, stagnantTimerMs: 0, elapsedInPhaseMs: 0, vibCycleMs: 0 }
+  });
+  const resetSystem1DoorTrackers = () => {
+    system1DoorTrackersRef.current = {
+      pasir: { phase: 'idle', startWeight: 0, targetWeight: 0, lastSampleWeight: 0, stagnantTimerMs: 0, elapsedInPhaseMs: 0, vibCycleMs: 0 },
+      batu: { phase: 'idle', startWeight: 0, targetWeight: 0, lastSampleWeight: 0, stagnantTimerMs: 0, elapsedInPhaseMs: 0, vibCycleMs: 0 }
+    };
+  };
+
+  const stepSystem1DoorController = (
+    mat: 'pasir' | 'batu',
+    currentActual: number,
+    targetWeight: number
+  ): { door1: boolean; door2: boolean; vib: boolean; isDone: boolean } => {
+    const emptyLimit = mat === 'pasir' ? EMPTY_THRESHOLD_PASIR : EMPTY_THRESHOLD_BATU;
+    const matLabel = mat === 'pasir' ? 'PASIR' : 'BATU';
+    const t = system1DoorTrackersRef.current[mat];
+
+    const pushLog = (msg: string, type: 'on' | 'off' | 'info' | 'done' = 'info') => {
+      setRelayLogs(l => [
+        {
+          id: `SYS1-${matLabel}-${Math.random().toString(36).substring(7).toUpperCase()}`,
+          timestamp: new Date(),
+          message: msg,
+          type
+        },
+        ...l
+      ]);
+    };
+
+    if (t.phase === 'idle') {
+      t.startWeight = currentActual;
+      t.targetWeight = targetWeight > 0 ? targetWeight : currentActual;
+      t.lastSampleWeight = currentActual;
+      t.stagnantTimerMs = 0;
+      t.elapsedInPhaseMs = 0;
+      t.vibCycleMs = 0;
+
+      if (currentActual <= emptyLimit) {
+        t.phase = 'done';
+        pushLog(`[SYSTEM 1 ${matLabel}] Berat <= ${emptyLimit} kg (Kosong/Zero).`, 'done');
+        return { door1: false, door2: false, vib: false, isDone: true };
+      }
+
+      if (currentActual <= t.targetWeight * 0.20) {
+        t.phase = 'both_vib';
+        pushLog(`[SYSTEM 1 ${matLabel}] Sisa <= 20% target -> Pintu 1 & 2 BUKA BERSAMAAN + Vibrator (3s ON / 1s OFF).`, 'on');
+        return { door1: true, door2: true, vib: true, isDone: false };
+      }
+
+      t.phase = 'pintu1';
+      pushLog(`[SYSTEM 1 ${matLabel}] Pintu Discharge 1 BUKA (Awal: ${Math.round(currentActual)} kg, Target: ${Math.round(t.targetWeight)} kg).`, 'on');
+      return { door1: true, door2: false, vib: false, isDone: false };
+    }
+
+    if (t.phase === 'done') {
+      return { door1: false, door2: false, vib: false, isDone: true };
+    }
+
+    if (currentActual <= emptyLimit) {
+      t.phase = 'done';
+      pushLog(`[SYSTEM 1 ${matLabel}] Sisa <= ${emptyLimit} kg (Dianggap Kosong = 0 kg) -> Pintu 1 & 2 TUTUP, Vibrator OFF.`, 'done');
+      return { door1: false, door2: false, vib: false, isDone: true };
+    }
+
+    // Track weight stagnation (deadband 3.0 kg to filter loadcell vibration noise)
+    const dropSinceSample = t.lastSampleWeight - currentActual;
+    if (dropSinceSample >= 3.0) {
+      t.lastSampleWeight = currentActual;
+      t.stagnantTimerMs = 0;
+    } else {
+      t.stagnantTimerMs += 100;
+    }
+    t.elapsedInPhaseMs += 100;
+
+    const twentyPctWeight = t.targetWeight * 0.20;
+
+    if (t.phase === 'pintu1') {
+      if (currentActual <= twentyPctWeight) {
+        t.phase = 'both_vib';
+        t.vibCycleMs = 0;
+        t.elapsedInPhaseMs = 0;
+        pushLog(`[SYSTEM 1 ${matLabel}] Sisa <= 20% target -> Pintu 1 & 2 BUKA BERSAMAAN + Vibrator (3s ON / 1s OFF).`, 'on');
+        return { door1: true, door2: true, vib: true, isDone: false };
+      }
+
+      const droppedRatio = t.startWeight > 0 ? (t.startWeight - currentActual) / t.startWeight : 1;
+      if (droppedRatio >= 0.50) {
+        t.phase = 'pintu2';
+        t.stagnantTimerMs = 0;
+        t.lastSampleWeight = currentActual;
+        t.elapsedInPhaseMs = 0;
+        pushLog(`[SYSTEM 1 ${matLabel}] Material turun 50% -> Pintu 1 TUTUP, Pintu Discharge 2 BUKA otomatis.`, 'info');
+        return { door1: false, door2: true, vib: false, isDone: false };
+      }
+
+      if (t.stagnantTimerMs >= 2000) {
+        const droppedPct = Math.max(0, Math.round(droppedRatio * 100));
+        t.phase = 'pintu2';
+        t.stagnantTimerMs = 0;
+        t.lastSampleWeight = currentActual;
+        t.elapsedInPhaseMs = 0;
+        pushLog(`[SYSTEM 1 ${matLabel}] Material turun baru ${droppedPct}% & tidak berkurang (stagnan) -> Pintu 1 TUTUP, Pintu Discharge 2 BUKA otomatis.`, 'info');
+        return { door1: false, door2: true, vib: false, isDone: false };
+      }
+
+      return { door1: true, door2: false, vib: false, isDone: false };
+    }
+
+    if (t.phase === 'pintu2') {
+      if (currentActual <= twentyPctWeight) {
+        t.phase = 'both_vib';
+        t.vibCycleMs = 0;
+        t.elapsedInPhaseMs = 0;
+        pushLog(`[SYSTEM 1 ${matLabel}] Sisa <= 20% target (${Math.round(currentActual)} kg) -> Pintu 1 & 2 BUKA BERSAMAAN + Vibrator (3s ON / 1s OFF).`, 'on');
+        return { door1: true, door2: true, vib: true, isDone: false };
+      }
+
+      if (t.stagnantTimerMs >= 2500) {
+        t.phase = 'both_vib';
+        t.vibCycleMs = 0;
+        t.elapsedInPhaseMs = 0;
+        pushLog(`[SYSTEM 1 ${matLabel}] Aliran Pintu 2 tertahan (${Math.round(currentActual)} kg) -> Pintu 1 & 2 BUKA BERSAMAAN + Vibrator.`, 'on');
+        return { door1: true, door2: true, vib: true, isDone: false };
+      }
+
+      return { door1: false, door2: true, vib: false, isDone: false };
+    }
+
+    // phase === 'both_vib': kedua pintu wajib terbuka bersamaan, vibrator ON 3s / OFF 1s berulang
+    const vibOn = (t.vibCycleMs % 4000) < 3000;
+    t.vibCycleMs += 100;
+    return { door1: true, door2: true, vib: vibOn, isDone: false };
+  };
 
   const [conveyorBottomPhase, setConveyorBottomPhase] = useState<'STANDBY' | 'PRESTART' | 'TRANSFER' | 'POSTRUN'>('STANDBY');
   const conveyorBottomPhaseRef = useRef<'STANDBY' | 'PRESTART' | 'TRANSFER' | 'POSTRUN'>('STANDBY');
@@ -3939,6 +4955,18 @@ export default function App() {
       setConveyorBottomActive(active);
     }
   };
+  const setGatePasir2HopperOpenSync = (val: boolean) => {
+    if (val && actualPasir1Ref.current + actualPasir2Ref.current === 0 && scalesRef.current.pasir.actual > 2) {
+      const pTot = Math.round(scalesRef.current.pasir.actual);
+      const p1Tgt = selectedRecipe?.jobMixDetails?.pasir1 ?? Math.round((selectedRecipe?.targets.pasir ?? 400) * 0.7);
+      const pTotTgt = selectedRecipe?.targets.pasir ?? 450;
+      const p1Ratio = pTotTgt > 0 ? p1Tgt / pTotTgt : 0.7;
+      actualPasir1Ref.current = Math.round(pTot * p1Ratio);
+      actualPasir2Ref.current = Math.max(0, pTot - actualPasir1Ref.current);
+    }
+    gatePasir2HopperOpenRef.current = val;
+    setGatePasir2HopperOpen(val);
+  };
   const setGateBatuHopperOpenSync = (val: boolean) => {
     if (val && actualBatu1Ref.current + actualBatu2Ref.current === 0 && scalesRef.current.batu.actual > 2) {
       const bTot = Math.round(scalesRef.current.batu.actual);
@@ -3955,6 +4983,18 @@ export default function App() {
       conveyorBottomActiveRef.current = active;
       setConveyorBottomActive(active);
     }
+  };
+  const setGateBatu2HopperOpenSync = (val: boolean) => {
+    if (val && actualBatu1Ref.current + actualBatu2Ref.current === 0 && scalesRef.current.batu.actual > 2) {
+      const bTot = Math.round(scalesRef.current.batu.actual);
+      const b1Tgt = selectedRecipe?.jobMixDetails?.batu1 ?? Math.round((selectedRecipe?.targets.batu ?? 400) * 0.7);
+      const bTotTgt = selectedRecipe?.targets.batu ?? 450;
+      const b1Ratio = bTotTgt > 0 ? b1Tgt / bTotTgt : 0.7;
+      actualBatu1Ref.current = Math.round(bTot * b1Ratio);
+      actualBatu2Ref.current = Math.max(0, bTot - actualBatu1Ref.current);
+    }
+    gateBatu2HopperOpenRef.current = val;
+    setGateBatu2HopperOpen(val);
   };
   const setGateSemenHopperOpenSync = (val: boolean) => {
     if (val && actualSemenRef.current === 0 && scalesRef.current.semen.actual > 2) {
@@ -4069,8 +5109,13 @@ export default function App() {
   const forceStopBottomConveyor = () => {
     gatePasirHopperOpenRef.current = false;
     setGatePasirHopperOpen(false);
+    gatePasir2HopperOpenRef.current = false;
+    setGatePasir2HopperOpen(false);
     gateBatuHopperOpenRef.current = false;
     setGateBatuHopperOpen(false);
+    gateBatu2HopperOpenRef.current = false;
+    setGateBatu2HopperOpen(false);
+    setVibratorActiveSync(false);
     conveyorBottomPhaseRef.current = 'STANDBY';
     setConveyorBottomPhase('STANDBY');
     conveyorBottomTimerRef.current = 0;
@@ -4090,6 +5135,12 @@ export default function App() {
   // Numerical monitors & counters
   const [compressorActive, setCompressorActive] = useState(false);
   const [vibratorActive, setVibratorActive] = useState(false);
+  const vibratorActiveRef = useRef(false);
+  const setVibratorActiveSync = (val: boolean) => {
+    if (vibratorActiveRef.current === val) return;
+    vibratorActiveRef.current = val;
+    setVibratorActive(val);
+  };
   const [mixingCountdown, setMixingCountdown] = useState(0);
   const [dischargeTimeSec, setDischargeTimeSec] = useState(0);
   const [batchId, setBatchId] = useState("");
@@ -4209,7 +5260,9 @@ export default function App() {
     klaksonActive: false,
     mixerShaftActive: false,
     gatePasirHopperOpen: false,
+    gatePasir2HopperOpen: false,
     gateBatuHopperOpen: false,
+    gateBatu2HopperOpen: false,
     gateWaterHopperOpen: false,
     gateSemenHopperOpen: false,
     mixerDoor1OpenActive: false,
@@ -4232,7 +5285,9 @@ export default function App() {
       klaksonActive,
       mixerShaftActive,
       gatePasirHopperOpen,
+      gatePasir2HopperOpen,
       gateBatuHopperOpen,
+      gateBatu2HopperOpen,
       gateWaterHopperOpen,
       gateSemenHopperOpen,
       mixerDoor1OpenActive,
@@ -4291,22 +5346,38 @@ export default function App() {
       return row ? row.arduinoPin || "X" : "X";
     };
 
-    // 7. Dump Pasir
+    // 7. Dump Pasir 1 & 2
     if (now.gatePasirHopperOpen !== prev.gatePasirHopperOpen) {
       const pin = getPinForRelay(9);
       if (now.gatePasirHopperOpen) {
-        createLog(`DUMP PASIR START - PIN ${pin} ON`, 'on');
+        createLog(`DUMP PASIR 1 START - PIN ${pin} ON`, 'on');
       } else {
-        createLog(`WEIGHT EMPTY - GATE CLOSE - PIN ${pin} OFF`, 'off');
+        createLog(`DUMP PASIR 1 CLOSE - PIN ${pin} OFF`, 'off');
       }
     }
-    // 8. Dump Batu
+    if (now.gatePasir2HopperOpen !== prev.gatePasir2HopperOpen) {
+      const pin = getPinForRelay(25);
+      if (now.gatePasir2HopperOpen) {
+        createLog(`DUMP PASIR 2 START - PIN ${pin} ON`, 'on');
+      } else {
+        createLog(`DUMP PASIR 2 CLOSE - PIN ${pin} OFF`, 'off');
+      }
+    }
+    // 8. Dump Batu 1 & 2
     if (now.gateBatuHopperOpen !== prev.gateBatuHopperOpen) {
       const pin = getPinForRelay(10);
       if (now.gateBatuHopperOpen) {
-        createLog(`DUMP BATU START - PIN ${pin} ON`, 'on');
+        createLog(`DUMP BATU 1 START - PIN ${pin} ON`, 'on');
       } else {
-        createLog(`WEIGHT EMPTY - GATE CLOSE - PIN ${pin} OFF`, 'off');
+        createLog(`DUMP BATU 1 CLOSE - PIN ${pin} OFF`, 'off');
+      }
+    }
+    if (now.gateBatu2HopperOpen !== prev.gateBatu2HopperOpen) {
+      const pin = getPinForRelay(26);
+      if (now.gateBatu2HopperOpen) {
+        createLog(`DUMP BATU 2 START - PIN ${pin} ON`, 'on');
+      } else {
+        createLog(`DUMP BATU 2 CLOSE - PIN ${pin} OFF`, 'off');
       }
     }
     // 9. Dump Air
@@ -4394,7 +5465,9 @@ export default function App() {
     klaksonActive,
     mixerShaftActive,
     gatePasirHopperOpen,
+    gatePasir2HopperOpen,
     gateBatuHopperOpen,
+    gateBatu2HopperOpen,
     gateWaterHopperOpen,
     gateSemenHopperOpen,
     mixerDoor1OpenActive,
@@ -4471,6 +5544,8 @@ export default function App() {
     }
     return null; // Forcing real operator login from the login portal
   });
+  const activeOperatorRef = useRef<any>(activeOperator);
+  activeOperatorRef.current = activeOperator;
 
   // Guard system to enforce strict view-access-control (No bypass possible)
   useEffect(() => {
@@ -4599,9 +5674,50 @@ export default function App() {
         sopir: l.sopir || "",
         productionMode: l.productionMode || "AUTO",
         startTime: l.startTime || "",
-        endTime: l.endTime || ""
+        endTime: l.endTime || "",
+        operatorName: l.operatorName || "",
+        quarryPasir1: l.quarryPasir1 ?? "",
+        quarryPasir2: l.quarryPasir2 ?? "",
+        quarryBatu1: l.quarryBatu1 ?? "",
+        quarryBatu2: l.quarryBatu2 ?? ""
       }));
   }, [logs]);
+
+  const [editingScaleCapKey, setEditingScaleCapKey] = useState<'pasir' | 'batu' | 'semen' | 'air' | 'aggregate_combined' | null>(null);
+  const [draftCapPrimary, setDraftCapPrimary] = useState<string>("");
+  const [draftCapSecondary, setDraftCapSecondary] = useState<string>("");
+
+  const openScaleCapModal = (key: 'pasir' | 'batu' | 'semen' | 'air' | 'aggregate_combined') => {
+    setEditingScaleCapKey(key);
+    if (key === 'aggregate_combined') {
+      setDraftCapPrimary(String(scaleCapacities.pasir ?? 5000));
+      setDraftCapSecondary(String(scaleCapacities.batu ?? 5000));
+    } else {
+      setDraftCapPrimary(String(scaleCapacities[key] ?? 1000));
+      setDraftCapSecondary("");
+    }
+  };
+
+  const handleSaveInlineScaleCapacity = () => {
+    if (!editingScaleCapKey) return;
+    if (editingScaleCapKey === 'aggregate_combined') {
+      const nextPasir = Math.max(1, parseInt(draftCapPrimary, 10) || 0);
+      const nextBatu = Math.max(1, parseInt(draftCapSecondary, 10) || 0);
+      setScaleCapacities((prev) => ({
+        ...prev,
+        pasir: nextPasir,
+        batu: nextBatu
+      }));
+    } else {
+      const nextVal = Math.max(1, parseInt(draftCapPrimary, 10) || 0);
+      setScaleCapacities((prev) => ({
+        ...prev,
+        [editingScaleCapKey]: nextVal
+      }));
+    }
+    setEditingScaleCapKey(null);
+    triggerHmiToast("Kapasitas timbangan disimpan & disinkronkan dengan Admin");
+  };
   const [recipesList, setRecipesList] = useState<Recipe[]>(() => {
     const saved = localStorage.getItem("batching_plant_recipes_data_scada");
     if (saved) {
@@ -4869,6 +5985,16 @@ export default function App() {
   const [quarryPasir2, setQuarryPasir2] = useState(() => localStorage.getItem("quarry_pasir_2") || "Pasir Sungai");
   const [quarryBatu1, setQuarryBatu1] = useState(() => localStorage.getItem("quarry_batu_1") || "Batu Split 1-2");
   const [quarryBatu2, setQuarryBatu2] = useState(() => localStorage.getItem("quarry_batu_2") || "Batu Split 2-3");
+  const quarryPasir1Ref = useRef(quarryPasir1);
+  const quarryPasir2Ref = useRef(quarryPasir2);
+  const quarryBatu1Ref = useRef(quarryBatu1);
+  const quarryBatu2Ref = useRef(quarryBatu2);
+  useEffect(() => {
+    quarryPasir1Ref.current = quarryPasir1;
+    quarryPasir2Ref.current = quarryPasir2;
+    quarryBatu1Ref.current = quarryBatu1;
+    quarryBatu2Ref.current = quarryBatu2;
+  }, [quarryPasir1, quarryPasir2, quarryBatu1, quarryBatu2]);
   const [isHmiAdminOpen, setIsHmiAdminOpen] = useState(false);
   const [isHmiAdminMenuOpen, setIsHmiAdminMenuOpen] = useState(false);
   const [hmiAdminPassword, setHmiAdminPassword] = useState("");
@@ -4876,6 +6002,67 @@ export default function App() {
   const [quarryAggregate, setQuarryAggregate] = useState(false);
   const [isHelpOpen, setIsHelpOpen] = useState(false);
   const [time, setTime] = useState(new Date());
+  const todayDateKey = `${time.getFullYear()}-${time.getMonth() + 1}-${time.getDate()}`;
+  const todayDateLabel = `${String(time.getDate()).padStart(2, '0')}/${String(time.getMonth() + 1).padStart(2, '0')}/${time.getFullYear()}`;
+
+  const todayProductionSummary = useMemo<TodayProductionSummary>(() => {
+    const nowY = time.getFullYear();
+    const nowM = time.getMonth();
+    const nowD = time.getDate();
+
+    const todaysSuccessLogs = logs
+      .filter((l) => {
+        if (l.status !== 'sukses') return false;
+        const dt = l.timestamp instanceof Date ? l.timestamp : new Date(l.timestamp);
+        if (isNaN(dt.getTime())) return false;
+        return dt.getFullYear() === nowY && dt.getMonth() === nowM && dt.getDate() === nowD;
+      })
+      .sort((a, b) => {
+        const ta = (a.timestamp instanceof Date ? a.timestamp : new Date(a.timestamp)).getTime();
+        const tb = (b.timestamp instanceof Date ? b.timestamp : new Date(b.timestamp)).getTime();
+        return ta - tb;
+      });
+
+    const operatorMap = new Map<string, { operatorName: string; recipeMap: Map<string, number>; totalVolume: number }>();
+    const mutuMap = new Map<string, number>();
+    let grandTotalVolume = 0;
+
+    todaysSuccessLogs.forEach((l) => {
+      const opName = (l.operatorName || "Operator").trim() || "Operator";
+      const opKey = opName.toUpperCase();
+      const recName = (l.recipeName || "K-300").trim();
+      const vol = Number(l.volume) || 0;
+
+      if (!operatorMap.has(opKey)) {
+        operatorMap.set(opKey, {
+          operatorName: opName,
+          recipeMap: new Map<string, number>(),
+          totalVolume: 0
+        });
+      }
+      const opEntry = operatorMap.get(opKey)!;
+      opEntry.totalVolume += vol;
+      opEntry.recipeMap.set(recName, (opEntry.recipeMap.get(recName) || 0) + vol);
+
+      mutuMap.set(recName, (mutuMap.get(recName) || 0) + vol);
+      grandTotalVolume += vol;
+    });
+
+    const operators: TodayOperatorSummary[] = Array.from(operatorMap.values()).map((entry) => ({
+      operatorName: entry.operatorName,
+      recipes: Array.from(entry.recipeMap.entries()).map(([recipeName, volume]) => ({ recipeName, volume })),
+      totalVolume: entry.totalVolume
+    }));
+
+    const mutuTotals = Array.from(mutuMap.entries()).map(([recipeName, volume]) => ({ recipeName, volume }));
+
+    return {
+      operators,
+      mutuTotals,
+      grandTotalVolume,
+      totalBatches: todaysSuccessLogs.length
+    };
+  }, [logs, todayDateKey]);
 
   useEffect(() => {
     const timer = setInterval(() => {
@@ -5110,6 +6297,462 @@ export default function App() {
   const targetBatchRef = useRef<number>(0);
   const totalCyclesRef = useRef<number>(1);
 
+  const multiStageRef = useRef<BatchMultiStageState | null>(null);
+  const [multiStageInfo, setMultiStageInfo] = useState<BatchMultiStageState | null>(null);
+  const setMultiStageSync = (nextPlan: BatchMultiStageState | null) => {
+    multiStageRef.current = nextPlan;
+    setMultiStageInfo(nextPlan ? {
+      pasir: { ...nextPlan.pasir },
+      batu: { ...nextPlan.batu },
+      semen: { ...nextPlan.semen },
+      air: { ...nextPlan.air },
+    } : null);
+  };
+
+  const computeFullTargetsForCycle = (recipe: Recipe, vPerCycle: number) => {
+    let pasir = Math.round((recipe.targets.pasir ?? 0) * vPerCycle);
+    let batu = Math.round((recipe.targets.batu ?? 0) * vPerCycle);
+    const semen = Math.round((recipe.targets.semen ?? 0) * vPerCycle);
+    let air = Math.round((recipe.targets.air ?? 0) * vPerCycle);
+
+    if (moistureControl) {
+      pasir = Math.round(pasir * (1 + pasirMoisture / 100));
+      batu = Math.round(batu * (1 + batuMoisture / 100));
+      air = Math.round(air * (1 + airAdjustment / 100));
+    }
+
+    const savedJmf = recipe.jobMixDetails;
+    const recP1 = savedJmf?.pasir1 ?? (recipe as any).pasir1 ?? Math.round((recipe.targets.pasir ?? 400) * 0.7);
+    const recB1 = savedJmf?.batu1 ?? (recipe as any).batu1 ?? Math.round((recipe.targets.batu ?? 400) * 0.7);
+    const pasir1 = Math.min(pasir, Math.round(recP1 * vPerCycle));
+    const pasir2 = Math.max(0, pasir - pasir1);
+    const batu1 = Math.min(batu, Math.round(recB1 * vPerCycle));
+    const batu2 = Math.max(0, batu - batu1);
+
+    return { pasir, batu, semen, air, pasir1, pasir2, batu1, batu2 };
+  };
+
+  const createMultiStagePlan = (
+    full: { pasir: number; batu: number; semen: number; air: number; pasir1: number; pasir2: number; batu1: number; batu2: number },
+    caps: ScaleCapacitiesConfig,
+    mode: 'SYSTEM_1' | 'SYSTEM_2' | 'SYSTEM_3',
+    sys2Method: 'kumulatif' | 'independen' = system2WeighingMethodRef.current
+  ): BatchMultiStageState => {
+    const capSemen = Math.max(1, caps.semen || 2000);
+    const capAir = Math.max(1, caps.air || 1000);
+
+    let pasirPlan: MaterialMultiStagePlan;
+    let batuPlan: MaterialMultiStagePlan;
+
+    if (mode === 'SYSTEM_2' && sys2Method === 'independen') {
+      const capPasir = Math.max(1, caps.pasir || 5000);
+      const capBatu = Math.max(1, caps.batu || 5000);
+
+      if (full.pasir > 0) {
+        const pStage = Math.min(capPasir, full.pasir);
+        const pSub1 = Math.min(pStage, full.pasir1);
+        const pSub2 = Math.max(0, pStage - pSub1);
+        pasirPlan = {
+          fullTotal: full.pasir,
+          fullSub1: full.pasir1,
+          fullSub2: full.pasir2,
+          dischargedTotal: 0,
+          dischargedSub1: 0,
+          dischargedSub2: 0,
+          remainingAtStageStart: full.pasir,
+          stageIndex: 1,
+          stageTotalCount: Math.max(1, Math.ceil(full.pasir / capPasir)),
+          stageTarget: pStage,
+          stageSub1Target: pSub1,
+          stageSub2Target: pSub2,
+          isFinalStageForMat: full.pasir <= capPasir
+        };
+        batuPlan = {
+          fullTotal: full.batu,
+          fullSub1: full.batu1,
+          fullSub2: full.batu2,
+          dischargedTotal: 0,
+          dischargedSub1: 0,
+          dischargedSub2: 0,
+          remainingAtStageStart: full.batu,
+          stageIndex: 0,
+          stageTotalCount: full.batu > 0 ? Math.max(1, Math.ceil(full.batu / capBatu)) : 1,
+          stageTarget: 0,
+          stageSub1Target: 0,
+          stageSub2Target: 0,
+          isFinalStageForMat: full.batu <= 0
+        };
+      } else {
+        const bStage = full.batu > 0 ? Math.min(capBatu, full.batu) : 0;
+        const bSub1 = Math.min(bStage, full.batu1);
+        const bSub2 = Math.max(0, bStage - bSub1);
+        pasirPlan = {
+          fullTotal: 0,
+          fullSub1: 0,
+          fullSub2: 0,
+          dischargedTotal: 0,
+          dischargedSub1: 0,
+          dischargedSub2: 0,
+          remainingAtStageStart: 0,
+          stageIndex: 1,
+          stageTotalCount: 1,
+          stageTarget: 0,
+          stageSub1Target: 0,
+          stageSub2Target: 0,
+          isFinalStageForMat: true
+        };
+        batuPlan = {
+          fullTotal: full.batu,
+          fullSub1: full.batu1,
+          fullSub2: full.batu2,
+          dischargedTotal: 0,
+          dischargedSub1: 0,
+          dischargedSub2: 0,
+          remainingAtStageStart: full.batu,
+          stageIndex: 1,
+          stageTotalCount: full.batu > 0 ? Math.max(1, Math.ceil(full.batu / capBatu)) : 1,
+          stageTarget: bStage,
+          stageSub1Target: bSub1,
+          stageSub2Target: bSub2,
+          isFinalStageForMat: full.batu <= capBatu
+        };
+      }
+    } else if (mode === 'SYSTEM_2') {
+      const aggCap = Math.max(1, (caps.pasir || 5000) + (caps.batu || 5000));
+      const totalAgg = full.pasir + full.batu;
+      const aggTotalStages = totalAgg > 0 ? Math.max(1, Math.ceil(totalAgg / aggCap)) : 1;
+      const isFinalAgg = totalAgg <= aggCap;
+      const pStage = Math.min(full.pasir, aggCap);
+      const bStage = Math.min(full.batu, Math.max(0, aggCap - pStage));
+      const pSub1 = Math.min(pStage, full.pasir1);
+      const pSub2 = Math.max(0, pStage - pSub1);
+      const bSub1 = Math.min(bStage, full.batu1);
+      const bSub2 = Math.max(0, bStage - bSub1);
+
+      pasirPlan = {
+        fullTotal: full.pasir,
+        fullSub1: full.pasir1,
+        fullSub2: full.pasir2,
+        dischargedTotal: 0,
+        dischargedSub1: 0,
+        dischargedSub2: 0,
+        remainingAtStageStart: full.pasir,
+        stageIndex: 1,
+        stageTotalCount: aggTotalStages,
+        stageTarget: pStage,
+        stageSub1Target: pSub1,
+        stageSub2Target: pSub2,
+        isFinalStageForMat: isFinalAgg
+      };
+      batuPlan = {
+        fullTotal: full.batu,
+        fullSub1: full.batu1,
+        fullSub2: full.batu2,
+        dischargedTotal: 0,
+        dischargedSub1: 0,
+        dischargedSub2: 0,
+        remainingAtStageStart: full.batu,
+        stageIndex: 1,
+        stageTotalCount: aggTotalStages,
+        stageTarget: bStage,
+        stageSub1Target: bSub1,
+        stageSub2Target: bSub2,
+        isFinalStageForMat: isFinalAgg
+      };
+    } else {
+      const capPasir = Math.max(1, caps.pasir || (mode === 'SYSTEM_3' ? 15000 : 5000));
+      const capBatu = Math.max(1, caps.batu || (mode === 'SYSTEM_3' ? 20000 : 5000));
+      const pStage = full.pasir > 0 ? Math.min(capPasir, full.pasir) : 0;
+      const bStage = full.batu > 0 ? Math.min(capBatu, full.batu) : 0;
+      const pSub1 = Math.min(pStage, full.pasir1);
+      const pSub2 = Math.max(0, pStage - pSub1);
+      const bSub1 = Math.min(bStage, full.batu1);
+      const bSub2 = Math.max(0, bStage - bSub1);
+
+      pasirPlan = {
+        fullTotal: full.pasir,
+        fullSub1: full.pasir1,
+        fullSub2: full.pasir2,
+        dischargedTotal: 0,
+        dischargedSub1: 0,
+        dischargedSub2: 0,
+        remainingAtStageStart: full.pasir,
+        stageIndex: 1,
+        stageTotalCount: full.pasir > 0 ? Math.max(1, Math.ceil(full.pasir / capPasir)) : 1,
+        stageTarget: pStage,
+        stageSub1Target: pSub1,
+        stageSub2Target: pSub2,
+        isFinalStageForMat: full.pasir <= capPasir
+      };
+      batuPlan = {
+        fullTotal: full.batu,
+        fullSub1: full.batu1,
+        fullSub2: full.batu2,
+        dischargedTotal: 0,
+        dischargedSub1: 0,
+        dischargedSub2: 0,
+        remainingAtStageStart: full.batu,
+        stageIndex: 1,
+        stageTotalCount: full.batu > 0 ? Math.max(1, Math.ceil(full.batu / capBatu)) : 1,
+        stageTarget: bStage,
+        stageSub1Target: bSub1,
+        stageSub2Target: bSub2,
+        isFinalStageForMat: full.batu <= capBatu
+      };
+    }
+
+    const semenPlan: MaterialMultiStagePlan = {
+      fullTotal: full.semen,
+      fullSub1: full.semen,
+      fullSub2: 0,
+      dischargedTotal: 0,
+      dischargedSub1: 0,
+      dischargedSub2: 0,
+      remainingAtStageStart: full.semen,
+      stageIndex: 1,
+      stageTotalCount: full.semen > 0 ? Math.max(1, Math.ceil(full.semen / capSemen)) : 1,
+      stageTarget: full.semen > 0 ? Math.min(capSemen, full.semen) : 0,
+      stageSub1Target: full.semen > 0 ? Math.min(capSemen, full.semen) : 0,
+      stageSub2Target: 0,
+      isFinalStageForMat: full.semen <= capSemen
+    };
+
+    const airPlan: MaterialMultiStagePlan = {
+      fullTotal: full.air,
+      fullSub1: full.air,
+      fullSub2: 0,
+      dischargedTotal: 0,
+      dischargedSub1: 0,
+      dischargedSub2: 0,
+      remainingAtStageStart: full.air,
+      stageIndex: 1,
+      stageTotalCount: full.air > 0 ? Math.max(1, Math.ceil(full.air / capAir)) : 1,
+      stageTarget: full.air > 0 ? Math.min(capAir, full.air) : 0,
+      stageSub1Target: full.air > 0 ? Math.min(capAir, full.air) : 0,
+      stageSub2Target: 0,
+      isFinalStageForMat: full.air <= capAir
+    };
+
+    return { pasir: pasirPlan, batu: batuPlan, semen: semenPlan, air: airPlan };
+  };
+
+  const hasAnyRemainingStage = (plan: BatchMultiStageState | null): boolean => {
+    if (!plan) return false;
+    return !plan.pasir.isFinalStageForMat || !plan.batu.isFinalStageForMat || !plan.semen.isFinalStageForMat || !plan.air.isFinalStageForMat;
+  };
+
+  const hasRemainingAggStage = (plan: BatchMultiStageState | null): boolean => {
+    if (!plan) return false;
+    return !plan.pasir.isFinalStageForMat || !plan.batu.isFinalStageForMat;
+  };
+
+  const shouldDischargeMaterialInStage = (
+    mat: MaterialType,
+    plan: BatchMultiStageState | null,
+    _mode: 'SYSTEM_1' | 'SYSTEM_2' | 'SYSTEM_3'
+  ): boolean => {
+    if (!plan) return true;
+    // Setiap material yang memiliki muatan pada tahap aktif langsung di-discharge sesuai Urutan Mixing
+    return plan[mat].stageTarget > 0;
+  };
+
+  const advanceMultiStageAfterDischarge = (
+    plan: BatchMultiStageState,
+    caps: ScaleCapacitiesConfig,
+    mode: 'SYSTEM_1' | 'SYSTEM_2' | 'SYSTEM_3',
+    dischargedMask: Record<MaterialType, boolean>,
+    sys2Method: 'kumulatif' | 'independen' = system2WeighingMethodRef.current
+  ): { nextPlan: BatchMultiStageState; materialsToReweigh: MaterialType[] } => {
+    const nextPlan: BatchMultiStageState = {
+      pasir: { ...plan.pasir },
+      batu: { ...plan.batu },
+      semen: { ...plan.semen },
+      air: { ...plan.air },
+    };
+    const materialsToReweigh: MaterialType[] = [];
+
+    // 1. Record discharged actuals into plan and accum*Ref for every material that discharged in this stage
+    if (dischargedMask.pasir) {
+      const stageP1 = actualPasir1Ref.current;
+      const stageP2 = actualPasir2Ref.current;
+      nextPlan.pasir.dischargedSub1 += stageP1;
+      nextPlan.pasir.dischargedSub2 += stageP2;
+      nextPlan.pasir.dischargedTotal += (stageP1 + stageP2);
+      accumPasir1Ref.current += stageP1;
+      accumPasir2Ref.current += stageP2;
+      actualPasir1Ref.current = 0;
+      actualPasir2Ref.current = 0;
+    }
+    if (dischargedMask.batu) {
+      const stageB1 = actualBatu1Ref.current;
+      const stageB2 = actualBatu2Ref.current;
+      nextPlan.batu.dischargedSub1 += stageB1;
+      nextPlan.batu.dischargedSub2 += stageB2;
+      nextPlan.batu.dischargedTotal += (stageB1 + stageB2);
+      accumBatu1Ref.current += stageB1;
+      accumBatu2Ref.current += stageB2;
+      actualBatu1Ref.current = 0;
+      actualBatu2Ref.current = 0;
+    }
+    if (dischargedMask.semen) {
+      const stageS = actualSemenRef.current;
+      nextPlan.semen.dischargedSub1 += stageS;
+      nextPlan.semen.dischargedTotal += stageS;
+      accumSemenRef.current += stageS;
+      actualSemenRef.current = 0;
+    }
+    if (dischargedMask.air) {
+      const stageA = actualAirRef.current;
+      nextPlan.air.dischargedSub1 += stageA;
+      nextPlan.air.dischargedTotal += stageA;
+      accumAirRef.current += stageA;
+      actualAirRef.current = 0;
+    }
+
+    // 2. Compute next stage targets for discharged materials
+    if (mode === 'SYSTEM_2' && sys2Method === 'independen' && (dischargedMask.pasir || dischargedMask.batu)) {
+      const capPasir = Math.max(1, caps.pasir || 5000);
+      const capBatu = Math.max(1, caps.batu || 5000);
+      const remP = Math.max(0, nextPlan.pasir.fullTotal - nextPlan.pasir.dischargedTotal);
+      const remB = Math.max(0, nextPlan.batu.fullTotal - nextPlan.batu.dischargedTotal);
+
+      if (!nextPlan.pasir.isFinalStageForMat && remP > 0) {
+        const pStage = Math.min(capPasir, remP);
+        const remP1 = Math.max(0, nextPlan.pasir.fullSub1 - nextPlan.pasir.dischargedSub1);
+        nextPlan.pasir.stageIndex += 1;
+        nextPlan.pasir.remainingAtStageStart = remP;
+        nextPlan.pasir.stageTarget = pStage;
+        nextPlan.pasir.stageSub1Target = Math.min(pStage, remP1);
+        nextPlan.pasir.stageSub2Target = Math.max(0, pStage - nextPlan.pasir.stageSub1Target);
+        nextPlan.pasir.isFinalStageForMat = remP <= capPasir;
+        materialsToReweigh.push('pasir');
+
+        nextPlan.batu.stageTarget = 0;
+        nextPlan.batu.stageSub1Target = 0;
+        nextPlan.batu.stageSub2Target = 0;
+        nextPlan.batu.isFinalStageForMat = remB <= 0;
+      } else {
+        // Pasir seluruhnya selesai; timbangan kosong -> lanjut Batu independen (atau selesai jika remB === 0)
+        nextPlan.pasir.stageTarget = 0;
+        nextPlan.pasir.stageSub1Target = 0;
+        nextPlan.pasir.stageSub2Target = 0;
+        nextPlan.pasir.isFinalStageForMat = true;
+
+        if (nextPlan.batu.isFinalStageForMat || remB <= 0) {
+          nextPlan.batu.stageTarget = 0;
+          nextPlan.batu.stageSub1Target = 0;
+          nextPlan.batu.stageSub2Target = 0;
+          nextPlan.batu.isFinalStageForMat = true;
+        } else {
+          const bStage = Math.min(capBatu, remB);
+          const remB1 = Math.max(0, nextPlan.batu.fullSub1 - nextPlan.batu.dischargedSub1);
+          nextPlan.batu.stageIndex = Math.max(0, nextPlan.batu.stageIndex) + 1;
+          nextPlan.batu.remainingAtStageStart = remB;
+          nextPlan.batu.stageTarget = bStage;
+          nextPlan.batu.stageSub1Target = Math.min(bStage, remB1);
+          nextPlan.batu.stageSub2Target = Math.max(0, bStage - nextPlan.batu.stageSub1Target);
+          nextPlan.batu.isFinalStageForMat = remB <= capBatu;
+          materialsToReweigh.push('batu');
+        }
+      }
+    } else if (mode === 'SYSTEM_2' && (dischargedMask.pasir || dischargedMask.batu)) {
+      const aggCap = Math.max(1, (caps.pasir || 5000) + (caps.batu || 5000));
+      const wasFinalAgg = nextPlan.pasir.isFinalStageForMat && nextPlan.batu.isFinalStageForMat;
+      if (wasFinalAgg) {
+        nextPlan.pasir.stageTarget = 0;
+        nextPlan.pasir.stageSub1Target = 0;
+        nextPlan.pasir.stageSub2Target = 0;
+        nextPlan.pasir.isFinalStageForMat = true;
+        nextPlan.batu.stageTarget = 0;
+        nextPlan.batu.stageSub1Target = 0;
+        nextPlan.batu.stageSub2Target = 0;
+        nextPlan.batu.isFinalStageForMat = true;
+      } else {
+        const remP = Math.max(0, nextPlan.pasir.fullTotal - nextPlan.pasir.dischargedTotal);
+        const remB = Math.max(0, nextPlan.batu.fullTotal - nextPlan.batu.dischargedTotal);
+        const isFinalAgg = (remP + remB) <= aggCap;
+        const pStage = Math.min(remP, aggCap);
+        const bStage = Math.min(remB, Math.max(0, aggCap - pStage));
+        const remP1 = Math.max(0, nextPlan.pasir.fullSub1 - nextPlan.pasir.dischargedSub1);
+        const remB1 = Math.max(0, nextPlan.batu.fullSub1 - nextPlan.batu.dischargedSub1);
+
+        nextPlan.pasir.stageIndex += 1;
+        nextPlan.pasir.remainingAtStageStart = remP;
+        nextPlan.pasir.stageTarget = pStage;
+        nextPlan.pasir.stageSub1Target = Math.min(pStage, remP1);
+        nextPlan.pasir.stageSub2Target = Math.max(0, pStage - nextPlan.pasir.stageSub1Target);
+        nextPlan.pasir.isFinalStageForMat = isFinalAgg;
+
+        nextPlan.batu.stageIndex += 1;
+        nextPlan.batu.remainingAtStageStart = remB;
+        nextPlan.batu.stageTarget = bStage;
+        nextPlan.batu.stageSub1Target = Math.min(bStage, remB1);
+        nextPlan.batu.stageSub2Target = Math.max(0, bStage - nextPlan.batu.stageSub1Target);
+        nextPlan.batu.isFinalStageForMat = isFinalAgg;
+
+        if (pStage > 0 || !isFinalAgg) materialsToReweigh.push('pasir');
+        if (bStage > 0 || !isFinalAgg) materialsToReweigh.push('batu');
+      }
+    } else {
+      (['pasir', 'batu'] as const).forEach((k) => {
+        if (!dischargedMask[k]) return;
+        const p = nextPlan[k];
+        if (p.isFinalStageForMat) {
+          p.stageTarget = 0;
+          p.stageSub1Target = 0;
+          p.stageSub2Target = 0;
+          return;
+        }
+        const cap = Math.max(1, caps[k] || (mode === 'SYSTEM_3' ? (k === 'pasir' ? 15000 : 20000) : 5000));
+        const rem = Math.max(0, p.fullTotal - p.dischargedTotal);
+        if (rem <= 0) {
+          p.stageTarget = 0;
+          p.stageSub1Target = 0;
+          p.stageSub2Target = 0;
+          p.isFinalStageForMat = true;
+        } else {
+          p.stageIndex += 1;
+          p.remainingAtStageStart = rem;
+          p.stageTarget = Math.min(cap, rem);
+          p.isFinalStageForMat = rem <= cap;
+          const remSub1 = Math.max(0, p.fullSub1 - p.dischargedSub1);
+          p.stageSub1Target = Math.min(p.stageTarget, remSub1);
+          p.stageSub2Target = Math.max(0, p.stageTarget - p.stageSub1Target);
+          materialsToReweigh.push(k);
+        }
+      });
+    }
+
+    (['semen', 'air'] as const).forEach((k) => {
+      if (!dischargedMask[k]) return;
+      const p = nextPlan[k];
+      if (p.isFinalStageForMat) {
+        p.stageTarget = 0;
+        p.stageSub1Target = 0;
+        p.stageSub2Target = 0;
+        return;
+      }
+      const cap = Math.max(1, caps[k] || (k === 'semen' ? 2000 : 1000));
+      const rem = Math.max(0, p.fullTotal - p.dischargedTotal);
+      if (rem <= 0) {
+        p.stageTarget = 0;
+        p.stageSub1Target = 0;
+        p.stageSub2Target = 0;
+        p.isFinalStageForMat = true;
+      } else {
+        p.stageIndex += 1;
+        p.remainingAtStageStart = rem;
+        p.stageTarget = Math.min(cap, rem);
+        p.stageSub1Target = p.stageTarget;
+        p.stageSub2Target = 0;
+        p.isFinalStageForMat = rem <= cap;
+        materialsToReweigh.push(k);
+      }
+    });
+
+    return { nextPlan, materialsToReweigh };
+  };
+
   // Multi-batch cumulative actual trackers for consolidated printout tickets
   const semiAccumActualsRef = useRef<{
     pasir1: number;
@@ -5193,11 +6836,22 @@ export default function App() {
     mixingSequenceRef.current = mixingSequence;
   }, [mixingSequence]);
 
-  // Play a realistic heavy buzzer horn using Web Audio synth
-  const playKlakson = (durationMs = 1200) => {
+  const klaksonTimeoutRef = useRef<number | null>(null);
+
+  // Play a realistic heavy buzzer horn using Web Audio synth & trigger Relay #16 cleanly
+  const playKlakson = (durationMs = 1500) => {
+    if (klaksonTimeoutRef.current !== null) {
+      window.clearTimeout(klaksonTimeoutRef.current);
+      klaksonTimeoutRef.current = null;
+    }
+
+    setKlaksonActive(true);
+
+    let osc: OscillatorNode | null = null;
+    let audioCtx: AudioContext | null = null;
     try {
-      const audioCtx = new (window.AudioContext || (window as any).webkitAudioContext)();
-      const osc = audioCtx.createOscillator();
+      audioCtx = new (window.AudioContext || (window as any).webkitAudioContext)();
+      osc = audioCtx.createOscillator();
       const gain = audioCtx.createGain();
       const filter = audioCtx.createBiquadFilter();
       
@@ -5216,18 +6870,18 @@ export default function App() {
       gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + durationMs / 1000);
       
       osc.start();
-      setKlaksonActive(true);
-      
-      setTimeout(() => {
-        try {
-          osc.stop();
-          audioCtx.close();
-        } catch (_) {}
-        setKlaksonActive(false);
-      }, durationMs);
     } catch (e) {
       console.warn("Buzzer audio issue: ", e);
     }
+
+    klaksonTimeoutRef.current = window.setTimeout(() => {
+      try {
+        osc?.stop();
+        audioCtx?.close();
+      } catch (_) {}
+      setKlaksonActive(false);
+      klaksonTimeoutRef.current = null;
+    }, durationMs);
   };
 
   // Silo filling simulation states
@@ -5330,6 +6984,13 @@ export default function App() {
       setAlarmMessage("BATCHING PROSES DIBATALKAN: Beberapa pintu/relay memiliki Pin Arduino yang KOSONG! Lengkapi konfigurasi pin.");
       return;
     }
+
+    // Pastikan klakson OFF saat mulai produksi / mixing (klakson hanya ON setelah selesai)
+    if (klaksonTimeoutRef.current !== null) {
+      window.clearTimeout(klaksonTimeoutRef.current);
+      klaksonTimeoutRef.current = null;
+    }
+    setKlaksonActive(false);
 
     // Save batch details
     setSelectedRecipe(config.recipe);
@@ -5453,7 +7114,7 @@ export default function App() {
         }
       ]);
 
-      playKlakson(1200); // Sound start horn
+      // Klakson tidak perlu ON saat start; hanya ON setelah selesai
       return;
     }
 
@@ -5473,23 +7134,17 @@ export default function App() {
       setConveyorUpperActiveSync(true);
 
       // Configure targets and reset actuals on scales for semi-auto mode HMI indicators
+      const fullSemi = computeFullTargetsForCycle(config.recipe, vPerCycle);
+      const semiPlan = createMultiStagePlan(fullSemi, scaleCapacitiesRef.current, batchingPlantModeRef.current);
+      setMultiStageSync(semiPlan);
+
       const initialScales: Record<MaterialType, ScaleData> = {} as any;
       (Object.keys(INITIAL_SCALES) as MaterialType[]).forEach(k => {
-        let targetWeight = Math.round(config.recipe.targets[k] * vPerCycle);
-        if (moistureControl) {
-          if (k === 'pasir') {
-            targetWeight = Math.round(targetWeight * (1 + pasirMoisture / 100));
-          } else if (k === 'batu') {
-            targetWeight = Math.round(targetWeight * (1 + batuMoisture / 100));
-          } else if (k === 'air') {
-            targetWeight = Math.round(targetWeight * (1 + airAdjustment / 100));
-          }
-        }
         initialScales[k] = { 
           id: k, 
           label: INITIAL_SCALES[k].label, 
           actual: 0, 
-          target: targetWeight, 
+          target: semiPlan[k].stageTarget, 
           unit: INITIAL_SCALES[k].unit, 
           isActive: false, 
           isComplete: false 
@@ -5520,12 +7175,12 @@ export default function App() {
       });
 
       weighingJogStatesRef.current = {
-        pasir1: { phase: 'fast', timer: 0, pulseCount: 0 },
-        pasir2: { phase: 'fast', timer: 0, pulseCount: 0 },
-        batu1: { phase: 'fast', timer: 0, pulseCount: 0 },
-        batu2: { phase: 'fast', timer: 0, pulseCount: 0 },
-        semen: { phase: 'fast', timer: 0, pulseCount: 0 },
-        air: { phase: 'fast', timer: 0, pulseCount: 0 }
+        pasir1: { phase: semiPlan.pasir.stageSub1Target <= 0 ? 'done' : 'fast', timer: 0, pulseCount: 0 },
+        pasir2: { phase: semiPlan.pasir.stageSub2Target <= 0 ? 'done' : 'fast', timer: 0, pulseCount: 0 },
+        batu1: { phase: semiPlan.batu.stageSub1Target <= 0 ? 'done' : 'fast', timer: 0, pulseCount: 0 },
+        batu2: { phase: semiPlan.batu.stageSub2Target <= 0 ? 'done' : 'fast', timer: 0, pulseCount: 0 },
+        semen: { phase: semiPlan.semen.stageTarget <= 0 ? 'done' : 'fast', timer: 0, pulseCount: 0 },
+        air: { phase: semiPlan.air.stageTarget <= 0 ? 'done' : 'fast', timer: 0, pulseCount: 0 }
       };
 
       setAdmixActual(0);
@@ -5560,7 +7215,7 @@ export default function App() {
         }
       ]);
 
-      playKlakson(1200);
+      // Klakson tidak perlu ON saat start; hanya ON setelah selesai
       return;
     }
 
@@ -5636,24 +7291,19 @@ export default function App() {
       air: 1
     };
 
-    // Initial scale targets proportional to vPerCycle
+    // Initialize multi-stage weighing plan based on Kapasitas Timbangan
+    const fullTargets = computeFullTargetsForCycle(config.recipe, vPerCycle);
+    const initialPlan = createMultiStagePlan(fullTargets, scaleCapacitiesRef.current, batchingPlantModeRef.current);
+    setMultiStageSync(initialPlan);
+
+    // Initial scale targets for Stage 1 (capped by scale capacity if needed)
     const initialScales = { ...INITIAL_SCALES };
     (Object.keys(INITIAL_SCALES) as MaterialType[]).forEach(k => {
-      let targetWeight = Math.round(config.recipe.targets[k] * vPerCycle);
-      if (moistureControl) {
-        if (k === 'pasir') {
-          targetWeight = Math.round(targetWeight * (1 + pasirMoisture / 100));
-        } else if (k === 'batu') {
-          targetWeight = Math.round(targetWeight * (1 + batuMoisture / 100));
-        } else if (k === 'air') {
-          targetWeight = Math.round(targetWeight * (1 + airAdjustment / 100));
-        }
-      }
       initialScales[k] = { 
         id: k, 
         label: INITIAL_SCALES[k].label, 
         actual: 0, 
-        target: targetWeight, 
+        target: initialPlan[k].stageTarget, 
         unit: INITIAL_SCALES[k].unit, 
         isActive: false, 
         isComplete: false 
@@ -5706,9 +7356,7 @@ export default function App() {
     setBatchProgress(0);
     setMixerOccupied(false);
 
-    // Sound start horn (1.2 seconds)
-    playKlakson(1200);
-
+    // Klakson tidak ON saat start mixing; hanya ON saat proses selesai
     setIsRunning(true);
     setIsDone(false);
     setIsPaused(false);
@@ -5716,12 +7364,12 @@ export default function App() {
     
     // Reset weighing jog controller state tracking structures
     weighingJogStatesRef.current = {
-      pasir1: { phase: 'fast', timer: 0, pulseCount: 0 },
-      pasir2: { phase: 'fast', timer: 0, pulseCount: 0 },
-      batu1: { phase: 'fast', timer: 0, pulseCount: 0 },
-      batu2: { phase: 'fast', timer: 0, pulseCount: 0 },
-      semen: { phase: 'fast', timer: 0, pulseCount: 0 },
-      air: { phase: 'fast', timer: 0, pulseCount: 0 }
+      pasir1: { phase: initialPlan.pasir.stageSub1Target <= 0 ? 'done' : 'fast', timer: 0, pulseCount: 0 },
+      pasir2: { phase: initialPlan.pasir.stageSub2Target <= 0 ? 'done' : 'fast', timer: 0, pulseCount: 0 },
+      batu1: { phase: initialPlan.batu.stageSub1Target <= 0 ? 'done' : 'fast', timer: 0, pulseCount: 0 },
+      batu2: { phase: initialPlan.batu.stageSub2Target <= 0 ? 'done' : 'fast', timer: 0, pulseCount: 0 },
+      semen: { phase: initialPlan.semen.stageTarget <= 0 ? 'done' : 'fast', timer: 0, pulseCount: 0 },
+      air: { phase: initialPlan.air.stageTarget <= 0 ? 'done' : 'fast', timer: 0, pulseCount: 0 }
     };
 
     hopperDischargeStatesRef.current = {
@@ -5730,9 +7378,36 @@ export default function App() {
       semen: { phase: 'waiting', timer: 0 },
       air: { phase: 'waiting', timer: 0 }
     };
+    resetSystem1DoorTrackers();
+    setVibratorActiveSync(false);
 
     // Clear relay activities logs for a fresh batching production run and log initial sequences
+    const multiStageNoticeLogs: { id: string; timestamp: Date; message: string; type: 'on' | 'off' | 'info' | 'done' }[] = [];
+    if (batchingPlantModeRef.current === 'SYSTEM_2' && system2WeighingMethodRef.current === 'independen') {
+      multiStageNoticeLogs.push({
+        id: `S2-IND-${Math.random().toString(36).substring(7).toUpperCase()}`,
+        timestamp: new Date(),
+        message: `[SYSTEM 2 INDEPENDEN] Menimbang PASIR (${fullTargets.pasir} kg) -> Discharge sampai kosong -> lanjut menimbang BATU (${fullTargets.batu} kg).`,
+        type: 'info'
+      });
+    }
+    (['pasir', 'batu', 'semen', 'air'] as const).forEach((k) => {
+      const mp = initialPlan[k];
+      if (mp.stageTotalCount > 1) {
+        const capUsed = batchingPlantModeRef.current === 'SYSTEM_2' && system2WeighingMethodRef.current !== 'independen' && (k === 'pasir' || k === 'batu')
+          ? (scaleCapacitiesRef.current.pasir + scaleCapacitiesRef.current.batu)
+          : scaleCapacitiesRef.current[k];
+        multiStageNoticeLogs.push({
+          id: `MS-INIT-${k}-${Math.random().toString(36).substring(7).toUpperCase()}`,
+          timestamp: new Date(),
+          message: `[MULTI-TIMBANG] Target ${k.toUpperCase()} (${mp.fullTotal} kg) > Kapasitas (${capUsed} kg). Dipecah otomatis menjadi ${mp.stageTotalCount} tahap (Tahap 1: ${mp.stageTarget} kg).`,
+          type: 'info'
+        });
+      }
+    });
+
     setRelayLogs([
+      ...multiStageNoticeLogs,
       {
         id: 'START-' + Math.random().toString(36).substring(7).toUpperCase(),
         timestamp: new Date(),
@@ -5875,19 +7550,53 @@ export default function App() {
           targetValue = savedJmf?.additive || 2.0;
         }
 
+        const currentPlan = multiStageRef.current;
         const tFactor = parseFloat((activeVolume / totalCyclesRef.current).toFixed(2)) || 1.0;
         const adjustedTarget = Math.round(targetValue * tFactor);
 
-        if (adjustedTarget <= 0) {
+        const scaleKey = (targetMaterial === 'pasir1' || targetMaterial === 'pasir2') ? 'pasir' :
+                          (targetMaterial === 'batu1' || targetMaterial === 'batu2') ? 'batu' :
+                          targetMaterial === 'semen' ? 'semen' :
+                          targetMaterial === 'air' ? 'air' : null;
+
+        if (scaleKey && currentPlan) {
+          const matPlan = currentPlan[scaleKey];
+          if (matPlan.stageTarget <= 0) {
+            const isSys2IndepWaitingSand =
+              batchingPlantModeRef.current === 'SYSTEM_2' &&
+              system2WeighingMethodRef.current === 'independen' &&
+              scaleKey === 'batu' &&
+              !currentPlan.pasir.isFinalStageForMat;
+            setAlarmMessage(
+              isSys2IndepWaitingSand
+                ? "SYSTEM 2 INDEPENDEN: Timbang dan discharge PASIR sampai kosong terlebih dahulu sebelum menimbang BATU."
+                : `SEMI AUTO: Penimbangan ${targetMaterial.toUpperCase()} untuk tahap/batch ini sudah selesai (${matPlan.stageTarget} kg). Silakan discharge material.`
+            );
+            return;
+          }
+          if ((targetMaterial === 'pasir1' || targetMaterial === 'batu1') && matPlan.stageSub1Target <= 0) {
+            setAlarmMessage(`SEMI AUTO: Target ${targetMaterial.toUpperCase()} tahap ke-${matPlan.stageIndex} sudah terpenuhi (0 kg). Silakan timbang material pasangan atau discharge.`);
+            return;
+          }
+          if ((targetMaterial === 'pasir2' || targetMaterial === 'batu2') && matPlan.stageSub2Target <= 0) {
+            setAlarmMessage(`SEMI AUTO: Target ${targetMaterial.toUpperCase()} tahap ke-${matPlan.stageIndex} bernilai 0 kg. Silakan timbang material utama atau discharge.`);
+            return;
+          }
+        } else if (adjustedTarget <= 0) {
           setAlarmMessage(`SEMI AUTO GAGAL: Target untuk ${targetMaterial.toUpperCase()} tidak valid / bernilai 0!`);
           return;
         }
+
+        const effectiveLogTarget = (scaleKey && currentPlan) ? currentPlan[scaleKey].stageTarget : adjustedTarget;
+        const stageInfoText = (scaleKey && currentPlan && currentPlan[scaleKey].stageTotalCount > 1)
+          ? ` (Tahap ${currentPlan[scaleKey].stageIndex}/${currentPlan[scaleKey].stageTotalCount})`
+          : '';
 
         setRelayLogs(prev => [
           {
             id: 'SEMI-START-' + Math.random().toString(36).substring(7).toUpperCase(),
             timestamp: new Date(),
-            message: `[SEMI AUTO] Memulai penimbangan ${targetMaterial.toUpperCase()}. Target JMF: ${targetValue} kg, disesuaikan volume: ${adjustedTarget} kg.`,
+            message: `[SEMI AUTO] Memulai penimbangan ${targetMaterial.toUpperCase()}${stageInfoText}. Target tahap: ${effectiveLogTarget} kg.`,
             type: 'on'
           },
           ...prev
@@ -5895,16 +7604,19 @@ export default function App() {
 
         setSemiAutoDosing(prev => ({ ...prev, [targetMaterial]: true }));
 
+        if (scaleKey === 'pasir') pasirWeighedRef.current = false;
+        if (scaleKey === 'batu') batuWeighedRef.current = false;
+        if (scaleKey === 'semen') semenWeighedRef.current = false;
+        if (scaleKey === 'air') airWeighedRef.current = false;
+
         setScalesSync(prev => {
           const next = { ...prev };
-          const scaleKey = (targetMaterial === 'pasir1' || targetMaterial === 'pasir2') ? 'pasir' :
-                            (targetMaterial === 'batu1' || targetMaterial === 'batu2') ? 'batu' :
-                            targetMaterial === 'semen' ? 'semen' :
-                            targetMaterial === 'air' ? 'air' : null;
           if (scaleKey) {
             const currentActual = next[scaleKey].actual || 0;
             let scaleTarget = adjustedTarget;
-            if (scaleKey === 'pasir') {
+            if (currentPlan && currentPlan[scaleKey].stageTarget > 0) {
+              scaleTarget = currentPlan[scaleKey].stageTarget;
+            } else if (scaleKey === 'pasir') {
               const recPasirTotal = (selectedRecipe.targets.pasir || 400);
               scaleTarget = Math.round(recPasirTotal * tFactor);
             } else if (scaleKey === 'batu') {
@@ -5915,7 +7627,7 @@ export default function App() {
             next[scaleKey].actual = currentActual >= scaleTarget ? 0 : currentActual;
             next[scaleKey].target = scaleTarget;
             next[scaleKey].isComplete = next[scaleKey].actual >= scaleTarget;
-            next[scaleKey].isActive = true;
+            next[scaleKey].isActive = !next[scaleKey].isComplete;
           }
           return next;
         });
@@ -6050,14 +7762,28 @@ export default function App() {
         const nextVal = valForce !== undefined ? valForce : !gatePasirHopperOpen;
         if (nextVal === gatePasirHopperOpen) break;
         setGatePasirHopperOpenSync(nextVal);
-        createManualRelayLog('Pintu Buangan Pasir', nextVal);
+        createManualRelayLog('Pintu Buangan Pasir 1', nextVal);
+        break;
+      }
+      case 'dischargePasir2': {
+        const nextVal = valForce !== undefined ? valForce : !gatePasir2HopperOpen;
+        if (nextVal === gatePasir2HopperOpen) break;
+        setGatePasir2HopperOpenSync(nextVal);
+        createManualRelayLog('Pintu Buangan Pasir 2', nextVal);
         break;
       }
       case 'dischargeBatu': {
         const nextVal = valForce !== undefined ? valForce : !gateBatuHopperOpen;
         if (nextVal === gateBatuHopperOpen) break;
         setGateBatuHopperOpenSync(nextVal);
-        createManualRelayLog('Pintu Buangan Batu', nextVal);
+        createManualRelayLog('Pintu Buangan Batu 1', nextVal);
+        break;
+      }
+      case 'dischargeBatu2': {
+        const nextVal = valForce !== undefined ? valForce : !gateBatu2HopperOpen;
+        if (nextVal === gateBatu2HopperOpen) break;
+        setGateBatu2HopperOpenSync(nextVal);
+        createManualRelayLog('Pintu Buangan Batu 2', nextVal);
         break;
       }
       case 'conveyorBottom': {
@@ -6294,14 +8020,19 @@ export default function App() {
     setScrewSemenActive(false);
     setValveWaterActive(false);
     setGatePasirHopperOpenSync(false);
+    setGatePasir2HopperOpenSync(false);
     setGateBatuHopperOpenSync(false);
+    setGateBatu2HopperOpenSync(false);
     setGateSemenHopperOpenSync(false);
     setGateWaterHopperOpenSync(false);
+    setVibratorActiveSync(false);
+    resetSystem1DoorTrackers();
     forceStopBottomConveyor();
     setConveyorUpperActiveSync(false);
     setWaitingHopperGateOpenSync(false);
     setWaitingHopperStateSync('WAITING_HOPPER_IDLE');
     setWaitingHopperWeightSync(0);
+    setMultiStageSync(null);
     aggregateTransitQueueRef.current = [];
     aggregateInMixerRef.current = 0;
     semenInMixerRef.current = 0;
@@ -6342,10 +8073,11 @@ export default function App() {
       lokasi: activeLokasi,
       noKendaraan: activeNoKendaraan,
       sopir: activeSopir,
-      quarryPasir1,
-      quarryPasir2,
-      quarryBatu1,
-      quarryBatu2
+      operatorName: activeOperatorRef.current?.nama || "Operator",
+      quarryPasir1: quarryPasir1Ref.current,
+      quarryPasir2: quarryPasir2Ref.current,
+      quarryBatu1: quarryBatu1Ref.current,
+      quarryBatu2: quarryBatu2Ref.current
     }, ...prev]);
   };
 
@@ -6362,14 +8094,14 @@ export default function App() {
     const tgtS = Math.round((selectedRecipe?.targets.semen ?? 300) * vPerBatch);
     const tgtA = Math.round((selectedRecipe?.targets.air ?? 150) * vPerBatch);
 
-    // Grab actual values: preferentially from actual*Ref (recorded during dosing/discharge),
+    // Grab actual values: preferentially from accum*Ref + actual*Ref (for multi-stage / System 2 Independen),
     // or scales.actual if still present, or fallback to target so it is never 0 for a finished batch.
-    let p1 = actualPasir1Ref.current;
-    let p2 = actualPasir2Ref.current;
-    let b1 = actualBatu1Ref.current;
-    let b2 = actualBatu2Ref.current;
-    let curS = actualSemenRef.current;
-    let curA = actualAirRef.current;
+    let p1 = accumPasir1Ref.current + actualPasir1Ref.current;
+    let p2 = accumPasir2Ref.current + actualPasir2Ref.current;
+    let b1 = accumBatu1Ref.current + actualBatu1Ref.current;
+    let b2 = accumBatu2Ref.current + actualBatu2Ref.current;
+    let curS = accumSemenRef.current + actualSemenRef.current;
+    let curA = accumAirRef.current + actualAirRef.current;
 
     const curP = Math.round(scales.pasir.actual);
     const curB = Math.round(scales.batu.actual);
@@ -6442,6 +8174,12 @@ export default function App() {
       actualBatu2Ref.current = 0;
       actualSemenRef.current = 0;
       actualAirRef.current = 0;
+      accumPasir1Ref.current = 0;
+      accumPasir2Ref.current = 0;
+      accumBatu1Ref.current = 0;
+      accumBatu2Ref.current = 0;
+      accumSemenRef.current = 0;
+      accumAirRef.current = 0;
 
       weighedBatchNosRef.current = {
         pasir: nextB + 1,
@@ -6463,15 +8201,14 @@ export default function App() {
 
       // Reset scales to zero and re-enable for next cycle
       const vPerBatch = volumePerBatchRef.current || volumePerBatch || 1.0;
+      const fullNextSemi = selectedRecipe ? computeFullTargetsForCycle(selectedRecipe, vPerBatch) : null;
+      const nextSemiPlan = fullNextSemi ? createMultiStagePlan(fullNextSemi, scaleCapacitiesRef.current, batchingPlantModeRef.current) : null;
+      if (nextSemiPlan) setMultiStageSync(nextSemiPlan);
+
       setScalesSync(prev => {
         const next = { ...prev };
         (Object.keys(next) as MaterialType[]).forEach(k => {
-          let tWeight = Math.round((selectedRecipe?.targets[k] || 400) * vPerBatch);
-          if (moistureControl) {
-            if (k === 'pasir') tWeight = Math.round(tWeight * (1 + pasirMoisture / 100));
-            else if (k === 'batu') tWeight = Math.round(tWeight * (1 + batuMoisture / 100));
-            else if (k === 'air') tWeight = Math.round(tWeight * (1 + airAdjustment / 100));
-          }
+          const tWeight = nextSemiPlan ? nextSemiPlan[k].stageTarget : Math.round((selectedRecipe?.targets[k] || 400) * vPerBatch);
           next[k] = { ...next[k], actual: 0, target: tWeight, isActive: false, isComplete: false };
         });
         return next;
@@ -6488,12 +8225,12 @@ export default function App() {
       });
 
       weighingJogStatesRef.current = {
-        pasir1: { phase: 'fast', timer: 0, pulseCount: 0 },
-        pasir2: { phase: 'fast', timer: 0, pulseCount: 0 },
-        batu1: { phase: 'fast', timer: 0, pulseCount: 0 },
-        batu2: { phase: 'fast', timer: 0, pulseCount: 0 },
-        semen: { phase: 'fast', timer: 0, pulseCount: 0 },
-        air: { phase: 'fast', timer: 0, pulseCount: 0 }
+        pasir1: { phase: (nextSemiPlan ? nextSemiPlan.pasir.stageSub1Target <= 0 : false) ? 'done' : 'fast', timer: 0, pulseCount: 0 },
+        pasir2: { phase: (nextSemiPlan ? nextSemiPlan.pasir.stageSub2Target <= 0 : false) ? 'done' : 'fast', timer: 0, pulseCount: 0 },
+        batu1: { phase: (nextSemiPlan ? nextSemiPlan.batu.stageSub1Target <= 0 : false) ? 'done' : 'fast', timer: 0, pulseCount: 0 },
+        batu2: { phase: (nextSemiPlan ? nextSemiPlan.batu.stageSub2Target <= 0 : false) ? 'done' : 'fast', timer: 0, pulseCount: 0 },
+        semen: { phase: (nextSemiPlan ? nextSemiPlan.semen.stageTarget <= 0 : false) ? 'done' : 'fast', timer: 0, pulseCount: 0 },
+        air: { phase: (nextSemiPlan ? nextSemiPlan.air.stageTarget <= 0 : false) ? 'done' : 'fast', timer: 0, pulseCount: 0 }
       };
 
       setAdmixActual(0);
@@ -6587,13 +8324,14 @@ export default function App() {
         productionMode: 'SEMI_AUTO',
         startTime: startStr,
         endTime: endStr,
-        quarryPasir1,
-        quarryPasir2,
-        quarryBatu1,
-        quarryBatu2
+        operatorName: activeOperatorRef.current?.nama || "Operator",
+        quarryPasir1: quarryPasir1Ref.current,
+        quarryPasir2: quarryPasir2Ref.current,
+        quarryBatu1: quarryBatu1Ref.current,
+        quarryBatu2: quarryBatu2Ref.current
       };
 
-      setLogs(prev => [consolidatedLog, ...prev].slice(0, 50));
+      setLogs(prev => [consolidatedLog, ...prev].slice(0, 200));
       setActivePrintLog(consolidatedLog);
 
       setRelayLogs(prev => [
@@ -6773,7 +8511,7 @@ export default function App() {
     if (!isAutoRef.current && conveyorBottomActiveRef.current) {
       const pasirVal = scalesRef.current.pasir.actual;
       const batuVal = scalesRef.current.batu.actual;
-      if (pasirVal > 0.5 || batuVal > 0.5) {
+      if (pasirVal > EMPTY_THRESHOLD_PASIR || batuVal > EMPTY_THRESHOLD_BATU) {
         manualConveyorHadMaterialRef.current = true;
         manualConveyorZeroTimerRef.current = 0;
       } else if (manualConveyorHadMaterialRef.current) {
@@ -6785,7 +8523,9 @@ export default function App() {
           }));
         }
         if (gatePasirHopperOpenRef.current) setGatePasirHopperOpenSync(false);
+        if (gatePasir2HopperOpenRef.current) setGatePasir2HopperOpenSync(false);
         if (gateBatuHopperOpenRef.current) setGateBatuHopperOpenSync(false);
+        if (gateBatu2HopperOpenRef.current) setGateBatu2HopperOpenSync(false);
         manualConveyorZeroTimerRef.current += 100;
         if (manualConveyorZeroTimerRef.current >= 10000) {
           forceStopBottomConveyor();
@@ -6890,8 +8630,6 @@ export default function App() {
           semiAccumActualsRef.current.semen += actSemen;
           semiAccumActualsRef.current.air += actAir;
 
-          playKlakson(1500); // sound industrial ending horn upon successfully completed manual batch!
-          
           setRelayLogs(prev => [
             {
               id: 'MANUAL-CYC-COMP-' + Math.random().toString(36).substring(7).toUpperCase(),
@@ -6921,7 +8659,14 @@ export default function App() {
             wasBatu1EverOpenedRef.current = false;
             wasBatu2EverOpenedRef.current = false;
             setIsDone(true);
+            playKlakson(1500); // Klakson hanya ON setelah proses manual selesai!
             setRelayLogs(prev => [
+              {
+                id: 'HN-MAN-' + Math.random().toString(36).substring(7).toUpperCase(),
+                timestamp: new Date(),
+                message: "HORN ON",
+                type: 'done'
+              },
               {
                 id: 'MANUAL-COMP-' + Math.random().toString(36).substring(7).toUpperCase(),
                 timestamp: new Date(),
@@ -7082,30 +8827,81 @@ export default function App() {
           }
         }
 
-        // 5. Semen discharge
+        // 5. Semen discharge (<= 5 kg dianggap kosong / zero)
         if (!isSemenAuto && gateSemenHopperOpen) {
           const dec = (15 + Math.random() * 8) * 0.1;
-          next.semen.actual = parseFloat(Math.max(0, next.semen.actual - dec).toFixed(1));
+          const nextSemenVal = parseFloat(Math.max(0, next.semen.actual - dec).toFixed(1));
+          next.semen.actual = nextSemenVal <= EMPTY_THRESHOLD_SEMEN ? 0 : nextSemenVal;
+          if (next.semen.actual === 0 && batchingModeRef.current === 'SEMI_AUTO' && multiStageRef.current && !multiStageRef.current.semen.isFinalStageForMat) {
+            const adv = advanceMultiStageAfterDischarge(multiStageRef.current, scaleCapacitiesRef.current, batchingPlantModeRef.current, { pasir: false, batu: false, semen: true, air: false });
+            setMultiStageSync(adv.nextPlan);
+            next.semen.target = adv.nextPlan.semen.stageTarget;
+            next.semen.isComplete = adv.nextPlan.semen.stageTarget <= 0;
+            semenWeighedRef.current = adv.nextPlan.semen.stageTarget <= 0;
+            weighingJogStatesRef.current.semen = { phase: adv.nextPlan.semen.stageTarget <= 0 ? 'done' : 'fast', timer: 0, pulseCount: 0 };
+          }
           changed = true;
         }
 
-        // 6. Water discharge
+        // 6. Water discharge (<= 5 L dianggap kosong / zero)
         if (!isAirAuto && gateWaterHopperOpen) {
           const dec = (10 + Math.random() * 5) * 0.1;
-          next.air.actual = parseFloat(Math.max(0, next.air.actual - dec).toFixed(1));
+          const nextAirVal = parseFloat(Math.max(0, next.air.actual - dec).toFixed(1));
+          next.air.actual = nextAirVal <= EMPTY_THRESHOLD_AIR ? 0 : nextAirVal;
+          if (next.air.actual === 0 && batchingModeRef.current === 'SEMI_AUTO' && multiStageRef.current && !multiStageRef.current.air.isFinalStageForMat) {
+            const adv = advanceMultiStageAfterDischarge(multiStageRef.current, scaleCapacitiesRef.current, batchingPlantModeRef.current, { pasir: false, batu: false, semen: false, air: true });
+            setMultiStageSync(adv.nextPlan);
+            next.air.target = adv.nextPlan.air.stageTarget;
+            next.air.isComplete = adv.nextPlan.air.stageTarget <= 0;
+            airWeighedRef.current = adv.nextPlan.air.stageTarget <= 0;
+            weighingJogStatesRef.current.air = { phase: adv.nextPlan.air.stageTarget <= 0 ? 'done' : 'fast', timer: 0, pulseCount: 0 };
+          }
           changed = true;
         }
 
-        // 7. Sand and Gravel discharge/dump (Requires respective discharge gate/pintu to be ON)
-        if (gatePasirHopperOpen || gateBatuHopperOpen) {
+        // 7. Sand and Gravel discharge/dump (<= 20 kg dianggap kosong / zero; supports Pintu 1 & Pintu 2)
+        if (gatePasirHopperOpen || gatePasir2HopperOpen || gateBatuHopperOpen || gateBatu2HopperOpen) {
           const decPasir = (25 + Math.random() * 15) * 0.1;
           const decBatu = (30 + Math.random() * 20) * 0.1;
-          if (gatePasirHopperOpen && !isPasirAuto) {
-            next.pasir.actual = parseFloat(Math.max(0, next.pasir.actual - decPasir).toFixed(1));
+          const isSys2Indep = batchingPlantModeRef.current === 'SYSTEM_2' && system2WeighingMethodRef.current === 'independen';
+          const isSys2Kumulatif = batchingPlantModeRef.current === 'SYSTEM_2' && system2WeighingMethodRef.current !== 'independen';
+          if ((gatePasirHopperOpen || gatePasir2HopperOpen) && !isPasirAuto) {
+            const nextPasirVal = parseFloat(Math.max(0, next.pasir.actual - decPasir).toFixed(1));
+            next.pasir.actual = nextPasirVal <= EMPTY_THRESHOLD_PASIR ? 0 : nextPasirVal;
+            const shouldAdvanceSandSemi = next.pasir.actual === 0 && batchingModeRef.current === 'SEMI_AUTO' && multiStageRef.current && (
+              !multiStageRef.current.pasir.isFinalStageForMat ||
+              (isSys2Indep && next.pasir.target > 0 && !multiStageRef.current.batu.isFinalStageForMat)
+            );
+            if (shouldAdvanceSandSemi && multiStageRef.current) {
+              const adv = advanceMultiStageAfterDischarge(multiStageRef.current, scaleCapacitiesRef.current, batchingPlantModeRef.current, { pasir: true, batu: isSys2Kumulatif, semen: false, air: false });
+              setMultiStageSync(adv.nextPlan);
+              next.pasir.target = adv.nextPlan.pasir.stageTarget;
+              next.pasir.isComplete = adv.nextPlan.pasir.stageTarget <= 0;
+              pasirWeighedRef.current = adv.nextPlan.pasir.stageTarget <= 0;
+              weighingJogStatesRef.current.pasir1 = { phase: adv.nextPlan.pasir.stageSub1Target <= 0 ? 'done' : 'fast', timer: 0, pulseCount: 0 };
+              weighingJogStatesRef.current.pasir2 = { phase: adv.nextPlan.pasir.stageSub2Target <= 0 ? 'done' : 'fast', timer: 0, pulseCount: 0 };
+              if (adv.materialsToReweigh.includes('batu')) {
+                next.batu.target = adv.nextPlan.batu.stageTarget;
+                next.batu.isComplete = adv.nextPlan.batu.stageTarget <= 0;
+                batuWeighedRef.current = adv.nextPlan.batu.stageTarget <= 0;
+                weighingJogStatesRef.current.batu1 = { phase: adv.nextPlan.batu.stageSub1Target <= 0 ? 'done' : 'fast', timer: 0, pulseCount: 0 };
+                weighingJogStatesRef.current.batu2 = { phase: adv.nextPlan.batu.stageSub2Target <= 0 ? 'done' : 'fast', timer: 0, pulseCount: 0 };
+              }
+            }
             changed = true;
           }
-          if (gateBatuHopperOpen && !isBatuAuto) {
-            next.batu.actual = parseFloat(Math.max(0, next.batu.actual - decBatu).toFixed(1));
+          if ((gateBatuHopperOpen || gateBatu2HopperOpen) && !isBatuAuto) {
+            const nextBatuVal = parseFloat(Math.max(0, next.batu.actual - decBatu).toFixed(1));
+            next.batu.actual = nextBatuVal <= EMPTY_THRESHOLD_BATU ? 0 : nextBatuVal;
+            if (next.batu.actual === 0 && batchingModeRef.current === 'SEMI_AUTO' && multiStageRef.current && !multiStageRef.current.batu.isFinalStageForMat && next.batu.target > 0) {
+              const adv = advanceMultiStageAfterDischarge(multiStageRef.current, scaleCapacitiesRef.current, batchingPlantModeRef.current, { pasir: isSys2Kumulatif, batu: true, semen: false, air: false });
+              setMultiStageSync(adv.nextPlan);
+              next.batu.target = adv.nextPlan.batu.stageTarget;
+              next.batu.isComplete = adv.nextPlan.batu.stageTarget <= 0;
+              batuWeighedRef.current = adv.nextPlan.batu.stageTarget <= 0;
+              weighingJogStatesRef.current.batu1 = { phase: adv.nextPlan.batu.stageSub1Target <= 0 ? 'done' : 'fast', timer: 0, pulseCount: 0 };
+              weighingJogStatesRef.current.batu2 = { phase: adv.nextPlan.batu.stageSub2Target <= 0 ? 'done' : 'fast', timer: 0, pulseCount: 0 };
+            }
             changed = true;
           }
         }
@@ -7129,7 +8925,9 @@ export default function App() {
     gateWaterHopperOpen,
     conveyorBottomActive,
     gatePasirHopperOpen,
-    gateBatuHopperOpen
+    gatePasir2HopperOpen,
+    gateBatuHopperOpen,
+    gateBatu2HopperOpen
   ]);
 
   // Record previous scales to compute increments in real-time for manual logging
@@ -7192,10 +8990,10 @@ export default function App() {
       }
 
       // Draining / Discharge tracking into mixer (only when respective dump gate is actively open)
-      if (diffPasir < 0 && gatePasirHopperOpenRef.current) {
+      if (diffPasir < 0 && (gatePasirHopperOpenRef.current || gatePasir2HopperOpenRef.current)) {
         aggregateInMixerRef.current += Math.abs(diffPasir);
       }
-      if (diffBatu < 0 && gateBatuHopperOpenRef.current) {
+      if (diffBatu < 0 && (gateBatuHopperOpenRef.current || gateBatu2HopperOpenRef.current)) {
         aggregateInMixerRef.current += Math.abs(diffBatu);
       }
       if (diffSemen < 0 && gateSemenHopperOpenRef.current) {
@@ -7335,8 +9133,12 @@ export default function App() {
             const pasirTarget = updated.pasir.target;
             const tFactor = parseFloat((activeVolume / totalCyclesRef.current).toFixed(2));
             const recP1 = (selectedRecipe as any).pasir1 !== undefined ? (selectedRecipe as any).pasir1 : Math.round((selectedRecipe?.targets.pasir ?? 400) * 0.7);
-            const pasir1Target = Math.min(pasirTarget, Math.round(recP1 * tFactor));
-            const pasir2Target = Math.max(0, pasirTarget - pasir1Target);
+            const pasir1Target = multiStageRef.current
+              ? multiStageRef.current.pasir.stageSub1Target
+              : Math.min(pasirTarget, Math.round(recP1 * tFactor));
+            const pasir2Target = multiStageRef.current
+              ? multiStageRef.current.pasir.stageSub2Target
+              : Math.max(0, pasirTarget - pasir1Target);
 
             const fastLimit_pasir1 = (pasir1Config.targetPercent / 100) * pasir1Target;
             const fastLimit_pasir2 = pasir1Target + (pasir2Config.targetPercent / 100) * pasir2Target;
@@ -7681,8 +9483,13 @@ export default function App() {
                 }
                 // Else (Auto is OFF and no manual jog is active for this material):
                 else {
-                  allComplete = false;
-                  updated.pasir.isActive = false;
+                  if (jogState_pasir1.phase === 'done' && jogState_pasir2.phase === 'done' && updated.pasir.actual > 0) {
+                    updated.pasir.isComplete = true;
+                    updated.pasir.isActive = false;
+                  } else {
+                    allComplete = false;
+                    updated.pasir.isActive = false;
+                  }
                   setGatePasirSiloOpen(false);
                   setGatePasir1SiloOpen(false);
                   setGatePasir2SiloOpen(false);
@@ -7695,8 +9502,12 @@ export default function App() {
             const batu2Config = joggingSettings.find((r: any) => r.material === "Batu 2") || joggingSettings.find((r: any) => r.material === "Batu") || { targetPercent: 92, jeda: 1.5, onTime: 0.4, offTime: 1.3, tolerance: 12 };
             const batuTarget = updated.batu.target;
             const recB1 = (selectedRecipe as any).batu1 !== undefined ? (selectedRecipe as any).batu1 : Math.round((selectedRecipe?.targets.batu ?? 400) * 0.7);
-            const batu1Target = Math.min(batuTarget, Math.round(recB1 * tFactor));
-            const batu2Target = Math.max(0, batuTarget - batu1Target);
+            const batu1Target = multiStageRef.current
+              ? multiStageRef.current.batu.stageSub1Target
+              : Math.min(batuTarget, Math.round(recB1 * tFactor));
+            const batu2Target = multiStageRef.current
+              ? multiStageRef.current.batu.stageSub2Target
+              : Math.max(0, batuTarget - batu1Target);
 
             const fastLimit_batu1 = (batu1Config.targetPercent / 100) * batu1Target;
             const fastLimit_batu2 = batu1Target + (batu2Config.targetPercent / 100) * batu2Target;
@@ -8053,8 +9864,13 @@ export default function App() {
                 }
                 // Else (Auto is OFF and no manual jog is active for this material):
                 else {
-                  allComplete = false;
-                  updated.batu.isActive = false;
+                  if (jogState_batu1.phase === 'done' && jogState_batu2.phase === 'done' && updated.batu.actual > 0) {
+                    updated.batu.isComplete = true;
+                    updated.batu.isActive = false;
+                  } else {
+                    allComplete = false;
+                    updated.batu.isActive = false;
+                  }
                   setGateBatuSiloOpen(false);
                   setGateBatu1SiloOpen(false);
                   setGateBatu2SiloOpen(false);
@@ -8238,8 +10054,13 @@ export default function App() {
                 }
                 // Else (Auto is OFF and no manual jog is active for this material):
                 else {
-                  allComplete = false;
-                  updated.semen.isActive = false;
+                  if (jogState_semen.phase === 'done' && updated.semen.actual > 0) {
+                    updated.semen.isComplete = true;
+                    updated.semen.isActive = false;
+                  } else {
+                    allComplete = false;
+                    updated.semen.isActive = false;
+                  }
                   setScrewSemenActive(false);
                 }
               }
@@ -8408,8 +10229,13 @@ export default function App() {
                 }
                 // Else (Auto is OFF and no manual jog is active for this material):
                 else {
-                  allComplete = false;
-                  updated.air.isActive = false;
+                  if (jogState_air.phase === 'done' && updated.air.actual > 0) {
+                    updated.air.isComplete = true;
+                    updated.air.isActive = false;
+                  } else {
+                    allComplete = false;
+                    updated.air.isActive = false;
+                  }
                   setValveWaterActive(false);
                 }
               }
@@ -8555,10 +10381,18 @@ export default function App() {
               jStateP1.phase = 'done';
               jStateP2.phase = 'done';
             } else {
-              if (jStateP1.phase !== 'done') {
+              if (pasir1Target <= 0) {
+                actualPasir1Ref.current = 0;
+                jStateP1.phase = 'done';
+              } else if (jStateP1.phase !== 'done' || (pasir2Target <= 0 && jStateP2.phase === 'done')) {
                 actualPasir1Ref.current = updated.pasir.actual;
+              } else if (actualPasir1Ref.current === 0 && updated.pasir.actual > 0) {
+                actualPasir1Ref.current = Math.min(pasir1Target, updated.pasir.actual);
               }
-              if (jStateP1.phase === 'done' && jStateP2.phase !== 'done') {
+              if (pasir2Target <= 0) {
+                actualPasir2Ref.current = 0;
+                jStateP2.phase = 'done';
+              } else if (jStateP1.phase === 'done') {
                 actualPasir2Ref.current = Math.max(0, updated.pasir.actual - actualPasir1Ref.current);
               }
             }
@@ -8569,10 +10403,18 @@ export default function App() {
               jStateB1.phase = 'done';
               jStateB2.phase = 'done';
             } else {
-              if (jStateB1.phase !== 'done') {
+              if (batu1Target <= 0) {
+                actualBatu1Ref.current = 0;
+                jStateB1.phase = 'done';
+              } else if (jStateB1.phase !== 'done' || (batu2Target <= 0 && jStateB2.phase === 'done')) {
                 actualBatu1Ref.current = updated.batu.actual;
+              } else if (actualBatu1Ref.current === 0 && updated.batu.actual > 0) {
+                actualBatu1Ref.current = Math.min(batu1Target, updated.batu.actual);
               }
-              if (jStateB1.phase === 'done' && jStateB2.phase !== 'done') {
+              if (batu2Target <= 0) {
+                actualBatu2Ref.current = 0;
+                jStateB2.phase = 'done';
+              } else if (jStateB1.phase === 'done') {
                 actualBatu2Ref.current = Math.max(0, updated.batu.actual - actualBatu1Ref.current);
               }
             }
@@ -8580,14 +10422,14 @@ export default function App() {
             if (updated.semen.target === 0) {
               actualSemenRef.current = 0;
               jStateSemen.phase = 'done';
-            } else if (jStateSemen.phase !== 'done') {
+            } else if (jStateSemen.phase !== 'done' || updated.semen.isComplete) {
               actualSemenRef.current = updated.semen.actual;
             }
 
             if (updated.air.target === 0) {
               actualAirRef.current = 0;
               jStateAir.phase = 'done';
-            } else if (jStateAir.phase !== 'done') {
+            } else if (jStateAir.phase !== 'done' || updated.air.isComplete) {
               actualAirRef.current = updated.air.actual;
             }
 
@@ -8613,8 +10455,8 @@ export default function App() {
         }).filter(Boolean) as any[];
 
         if (newlyArrivedWeight > 0) {
-          const sandTarget = scalesRef.current.pasir.target;
-          const stoneTarget = scalesRef.current.batu.target;
+          const sandTarget = multiStageRef.current ? multiStageRef.current.pasir.fullTotal : scalesRef.current.pasir.target;
+          const stoneTarget = multiStageRef.current ? multiStageRef.current.batu.fullTotal : scalesRef.current.batu.target;
           const totalAggWeight = sandTarget + stoneTarget;
 
           // Arrive directly inside the mixer if waiting hopper is disabled or if it's Batch 1
@@ -8655,6 +10497,8 @@ export default function App() {
                 waitingHopperTimerRef.current = 0;
                 system1WaitingSeqRef.current = 'idle';
                 system1WaitingSeqTimerRef.current = 0;
+                resetSystem1DoorTrackers();
+                setVibratorActiveSync(false);
                 setConveyorBottomPhaseSync('STANDBY'); // will be prestarted on next tick
 
                 setRelayLogs(l => [
@@ -8700,7 +10544,10 @@ export default function App() {
             if (conveyorBottomPhaseRef.current === 'PRESTART') {
               // Doors remain closed
               setGatePasirHopperOpenSync(false);
+              setGatePasir2HopperOpenSync(false);
               setGateBatuHopperOpenSync(false);
+              setGateBatu2HopperOpenSync(false);
+              setVibratorActiveSync(false);
 
               conveyorBottomTimerRef.current += 100;
               if (conveyorBottomTimerRef.current >= 2000) { // 2.0s prestart delay
@@ -8718,26 +10565,44 @@ export default function App() {
             }
 
             else if (conveyorBottomPhaseRef.current === 'TRANSFER') {
+              const whPlan = multiStageRef.current;
+              const whMode = batchingPlantModeRef.current;
+              const whAllowPasir = !whPlan || shouldDischargeMaterialInStage('pasir', whPlan, whMode);
+              const whAllowBatu = !whPlan || shouldDischargeMaterialInStage('batu', whPlan, whMode);
+
               if (batchingPlantMode === 'SYSTEM_1') {
                 if (system1WaitingSeqRef.current === 'idle') {
-                  system1WaitingSeqRef.current = 'sand_discharging';
-                  system1WaitingSeqTimerRef.current = 0;
-                  setRelayLogs(l => [{
-                    id: 'SAND-DIS-' + Math.random().toString(36).substring(7).toUpperCase(),
-                    timestamp: new Date(),
-                    message: "SAND DISCHARGE START",
-                    type: 'info'
-                  }, ...l]);
+                  if (whAllowPasir && scalesRef.current.pasir.actual > EMPTY_THRESHOLD_PASIR) {
+                    system1WaitingSeqRef.current = 'sand_discharging';
+                    system1WaitingSeqTimerRef.current = 0;
+                    system1DoorTrackersRef.current.pasir.phase = 'idle';
+                    setRelayLogs(l => [{
+                      id: 'SAND-DIS-' + Math.random().toString(36).substring(7).toUpperCase(),
+                      timestamp: new Date(),
+                      message: "SAND DISCHARGE START",
+                      type: 'info'
+                    }, ...l]);
+                  } else if (whAllowBatu && scalesRef.current.batu.actual > EMPTY_THRESHOLD_BATU) {
+                    system1WaitingSeqRef.current = 'stone_discharging';
+                    system1WaitingSeqTimerRef.current = 0;
+                    system1DoorTrackersRef.current.batu.phase = 'idle';
+                    setRelayLogs(l => [{
+                      id: 'STONE-DIS-' + Math.random().toString(36).substring(7).toUpperCase(),
+                      timestamp: new Date(),
+                      message: "STONE DISCHARGE START",
+                      type: 'info'
+                    }, ...l]);
+                  } else {
+                    system1WaitingSeqRef.current = 'done';
+                  }
                 }
 
                 if (system1WaitingSeqRef.current === 'sand_discharging') {
-                  // Only pasir door is open, stone remains closed
-                  setGatePasirHopperOpenSync(scalesRef.current.pasir.actual > 2.0);
-                  setGateBatuHopperOpenSync(false);
+                  let sandCtrl = { door1: false, door2: false, vib: false, isDone: false };
 
-                  // Drain only pasir actual volume
+                  // Drain only pasir actual volume and evaluate 2-door alternating + 20% vibrator controller
                   setScalesSync(prev => {
-                    const next = { ...prev };
+                    const next = { ...prev, pasir: { ...prev.pasir } };
                     const drainPasir = Math.min(prev.pasir.actual, (25 + Math.random() * 15) * 0.1); // 2.5 - 4.0 kg per tick
                     if (operationModeRef.current !== 'PRODUKSI') {
                       next.pasir.actual = Math.max(0, next.pasir.actual - drainPasir);
@@ -8745,19 +10610,32 @@ export default function App() {
                     if (drainPasir > 0) {
                       aggregateTransitQueueRef.current.push({ amount: drainPasir, ticksNeeded: 45 });
                     }
+                    sandCtrl = stepSystem1DoorController('pasir', next.pasir.actual, next.pasir.target);
+                    if (sandCtrl.isDone) {
+                      next.pasir.actual = 0;
+                    }
                     return next;
                   });
 
-                  // When pasir becomes empty
-                  if (scalesRef.current.pasir.actual <= 2.0) {
+                  // Apply door 1, door 2, and vibrator state while stone remains closed
+                  setGatePasirHopperOpenSync(sandCtrl.door1);
+                  setGatePasir2HopperOpenSync(sandCtrl.door2);
+                  setGateBatuHopperOpenSync(false);
+                  setGateBatu2HopperOpenSync(false);
+                  setVibratorActiveSync(sandCtrl.vib);
+
+                  // When pasir becomes empty (<= 20 kg)
+                  if (sandCtrl.isDone) {
                     setGatePasirHopperOpenSync(false);
+                    setGatePasir2HopperOpenSync(false);
+                    setVibratorActiveSync(false);
                     system1WaitingSeqRef.current = 'sand_empty_delay';
                     system1WaitingSeqTimerRef.current = 0;
                     setRelayLogs(l => [
                       {
                         id: 'SAND-EMP-' + Math.random().toString(36).substring(7).toUpperCase(),
                         timestamp: new Date(),
-                        message: "SAND SCALE EMPTY",
+                        message: "SAND SCALE EMPTY (0 KG)",
                         type: 'done'
                       },
                       {
@@ -8771,30 +10649,36 @@ export default function App() {
                   }
                 }
                 else if (system1WaitingSeqRef.current === 'sand_empty_delay') {
-                  // Keep both gates closed
+                  // Keep all aggregate gates and vibrator off
                   setGatePasirHopperOpenSync(false);
+                  setGatePasir2HopperOpenSync(false);
                   setGateBatuHopperOpenSync(false);
+                  setGateBatu2HopperOpenSync(false);
+                  setVibratorActiveSync(false);
 
                   system1WaitingSeqTimerRef.current += 100;
                   if (system1WaitingSeqTimerRef.current >= 1000) {
-                    system1WaitingSeqRef.current = 'stone_discharging';
-                    system1WaitingSeqTimerRef.current = 0;
-                    setRelayLogs(l => [{
-                      id: 'STONE-DIS-' + Math.random().toString(36).substring(7).toUpperCase(),
-                      timestamp: new Date(),
-                      message: "STONE DISCHARGE START",
-                      type: 'info'
-                    }, ...l]);
+                    if (whAllowBatu && scalesRef.current.batu.actual > EMPTY_THRESHOLD_BATU) {
+                      system1WaitingSeqRef.current = 'stone_discharging';
+                      system1WaitingSeqTimerRef.current = 0;
+                      system1DoorTrackersRef.current.batu.phase = 'idle';
+                      setRelayLogs(l => [{
+                        id: 'STONE-DIS-' + Math.random().toString(36).substring(7).toUpperCase(),
+                        timestamp: new Date(),
+                        message: "STONE DISCHARGE START",
+                        type: 'info'
+                      }, ...l]);
+                    } else {
+                      system1WaitingSeqRef.current = 'done';
+                    }
                   }
                 }
                 else if (system1WaitingSeqRef.current === 'stone_discharging') {
-                  // Only stone door is open, pasir remains closed
-                  setGatePasirHopperOpenSync(false);
-                  setGateBatuHopperOpenSync(scalesRef.current.batu.actual > 2.0);
+                  let stoneCtrl = { door1: false, door2: false, vib: false, isDone: false };
 
-                  // Drain only stone actual volume
+                  // Drain only stone actual volume and evaluate 2-door alternating + 20% vibrator controller
                   setScalesSync(prev => {
-                    const next = { ...prev };
+                    const next = { ...prev, batu: { ...prev.batu } };
                     const drainBatu = Math.min(prev.batu.actual, (30 + Math.random() * 20) * 0.1);  // 3.0 - 5.0 kg per tick
                     if (operationModeRef.current !== 'PRODUKSI') {
                       next.batu.actual = Math.max(0, next.batu.actual - drainBatu);
@@ -8802,34 +10686,49 @@ export default function App() {
                     if (drainBatu > 0) {
                       aggregateTransitQueueRef.current.push({ amount: drainBatu, ticksNeeded: 32 });
                     }
+                    stoneCtrl = stepSystem1DoorController('batu', next.batu.actual, next.batu.target);
+                    if (stoneCtrl.isDone) {
+                      next.batu.actual = 0;
+                    }
                     return next;
                   });
 
-                  // When stone becomes empty
-                  if (scalesRef.current.batu.actual <= 2.0) {
+                  // Apply door 1, door 2, and vibrator state while pasir remains closed
+                  setGatePasirHopperOpenSync(false);
+                  setGatePasir2HopperOpenSync(false);
+                  setGateBatuHopperOpenSync(stoneCtrl.door1);
+                  setGateBatu2HopperOpenSync(stoneCtrl.door2);
+                  setVibratorActiveSync(stoneCtrl.vib);
+
+                  // When stone becomes empty (<= 20 kg)
+                  if (stoneCtrl.isDone) {
                     setGateBatuHopperOpenSync(false);
+                    setGateBatu2HopperOpenSync(false);
+                    setVibratorActiveSync(false);
                     system1WaitingSeqRef.current = 'done';
                     setRelayLogs(l => [{
                       id: 'STONE-EMP-' + Math.random().toString(36).substring(7).toUpperCase(),
                       timestamp: new Date(),
-                      message: "STONE SCALE EMPTY",
+                      message: "STONE SCALE EMPTY (0 KG)",
                       type: 'done'
                     }, ...l]);
                   }
                 }
               } else {
-                // System 2 & 3: Keep original concurrent discharge
-                setGatePasirHopperOpenSync(scalesRef.current.pasir.actual > 2.0);
-                setGateBatuHopperOpenSync(scalesRef.current.batu.actual > 2.0);
+                // System 2 & 3: Single discharge doors per aggregate hopper
+                setGatePasirHopperOpenSync(whAllowPasir && scalesRef.current.pasir.actual > EMPTY_THRESHOLD_PASIR);
+                setGatePasir2HopperOpenSync(false);
+                setGateBatuHopperOpenSync(whAllowBatu && scalesRef.current.batu.actual > EMPTY_THRESHOLD_BATU);
+                setGateBatu2HopperOpenSync(false);
 
-                // Drain scales actual volumes
+                // Drain scales actual volumes (only materials allowed in this stage)
                 setScalesSync(prev => {
                   const next = { ...prev };
-                  const drainPasir = Math.min(prev.pasir.actual, (25 + Math.random() * 15) * 0.1); // 2.5 - 4.0 kg per tick
-                  const drainBatu = Math.min(prev.batu.actual, (30 + Math.random() * 20) * 0.1);  // 3.0 - 5.0 kg per tick
+                  const drainPasir = whAllowPasir ? Math.min(prev.pasir.actual, (25 + Math.random() * 15) * 0.1) : 0;
+                  const drainBatu = whAllowBatu ? Math.min(prev.batu.actual, (30 + Math.random() * 20) * 0.1) : 0;
                   if (operationModeRef.current !== 'PRODUKSI') {
-                    next.pasir.actual = Math.max(0, next.pasir.actual - drainPasir);
-                    next.batu.actual = Math.max(0, next.batu.actual - drainBatu);
+                    if (whAllowPasir) next.pasir.actual = Math.max(0, next.pasir.actual - drainPasir);
+                    if (whAllowBatu) next.batu.actual = Math.max(0, next.batu.actual - drainBatu);
                   }
                   if (drainPasir > 0) {
                     aggregateTransitQueueRef.current.push({ amount: drainPasir, ticksNeeded: 45 });
@@ -8841,44 +10740,109 @@ export default function App() {
                 });
               }
 
-              // Once scale hoppers are completely drained (0)
-              if (scalesRef.current.pasir.actual <= 0.5 && scalesRef.current.batu.actual <= 0.5) {
-                if (scalesRef.current.pasir.actual > 0 || scalesRef.current.batu.actual > 0) {
+              // Once discharging scale hoppers reach empty threshold (<= 20 kg = 0)
+              const sys1WaitingDone = batchingPlantMode !== 'SYSTEM_1' || system1WaitingSeqRef.current === 'done';
+              const whSandEmpty = !whAllowPasir || scalesRef.current.pasir.actual <= EMPTY_THRESHOLD_PASIR;
+              const whStoneEmpty = !whAllowBatu || scalesRef.current.batu.actual <= EMPTY_THRESHOLD_BATU;
+              if (sys1WaitingDone && whSandEmpty && whStoneEmpty) {
+                if ((whAllowPasir && scalesRef.current.pasir.actual > 0) || (whAllowBatu && scalesRef.current.batu.actual > 0)) {
                   setScalesSync(prev => ({
                     ...prev,
-                    pasir: { ...prev.pasir, actual: 0 },
-                    batu: { ...prev.batu, actual: 0 }
+                    pasir: whAllowPasir ? { ...prev.pasir, actual: 0 } : prev.pasir,
+                    batu: whAllowBatu ? { ...prev.batu, actual: 0 } : prev.batu
                   }));
                 }
-                // Close scale doors
+                // Close all scale doors & turn off vibrator
                 setGatePasirHopperOpenSync(false);
+                setGatePasir2HopperOpenSync(false);
                 setGateBatuHopperOpenSync(false);
+                setGateBatu2HopperOpenSync(false);
+                setVibratorActiveSync(false);
 
-                // Transition to POSTRUN phase (10 detik setelah timbangan 0)
-                setConveyorBottomPhaseSync('POSTRUN');
-                conveyorBottomTimerRef.current = 0;
-                setRelayLogs(l => [
-                  {
-                    id: 'SCALE-EMPTY-' + Math.random().toString(36).substring(7).toUpperCase(),
-                    timestamp: new Date(),
-                    message: "AGGREGATE SCALE EMPTY (0 KG)",
-                    type: 'done'
-                  },
-                  {
-                    id: 'POST-' + Math.random().toString(36).substring(7).toUpperCase(),
-                    timestamp: new Date(),
-                    message: "BOTTOM CONVEYOR POSTRUN 10s",
-                    type: 'info'
-                  },
-                  ...l
-                ]);
+                const needsMoreAggStages = whPlan ? hasRemainingAggStage(whPlan) : false;
+                if (needsMoreAggStages && whPlan) {
+                  // Multi-stage Waiting Hopper: record Stage N discharged weights and trigger re-weigh for remaining aggregate
+                  const adv = advanceMultiStageAfterDischarge(whPlan, scaleCapacitiesRef.current, whMode, {
+                    pasir: whAllowPasir,
+                    batu: whAllowBatu,
+                    semen: false,
+                    air: false
+                  });
+                  setMultiStageSync(adv.nextPlan);
+
+                  setScalesSync(prev => {
+                    const next = { ...prev };
+                    if (adv.materialsToReweigh.includes('pasir')) {
+                      next.pasir = { ...next.pasir, actual: 0, target: adv.nextPlan.pasir.stageTarget, isActive: true, isComplete: false };
+                      pasirWeighedRef.current = false;
+                      weighingJogStatesRef.current.pasir1 = { phase: adv.nextPlan.pasir.stageSub1Target <= 0 ? 'done' : 'fast', timer: 0, pulseCount: 0 };
+                      weighingJogStatesRef.current.pasir2 = { phase: adv.nextPlan.pasir.stageSub2Target <= 0 ? 'done' : 'fast', timer: 0, pulseCount: 0 };
+                    } else if (whAllowPasir) {
+                      next.pasir = { ...next.pasir, actual: 0, target: 0, isActive: false, isComplete: true };
+                      pasirWeighedRef.current = true;
+                      weighingJogStatesRef.current.pasir1 = { phase: 'done', timer: 0, pulseCount: 0 };
+                      weighingJogStatesRef.current.pasir2 = { phase: 'done', timer: 0, pulseCount: 0 };
+                    }
+                    if (adv.materialsToReweigh.includes('batu')) {
+                      next.batu = { ...next.batu, actual: 0, target: adv.nextPlan.batu.stageTarget, isActive: true, isComplete: false };
+                      batuWeighedRef.current = false;
+                      weighingJogStatesRef.current.batu1 = { phase: adv.nextPlan.batu.stageSub1Target <= 0 ? 'done' : 'fast', timer: 0, pulseCount: 0 };
+                      weighingJogStatesRef.current.batu2 = { phase: adv.nextPlan.batu.stageSub2Target <= 0 ? 'done' : 'fast', timer: 0, pulseCount: 0 };
+                    } else if (whAllowBatu) {
+                      next.batu = { ...next.batu, actual: 0, target: 0, isActive: false, isComplete: true };
+                      batuWeighedRef.current = true;
+                      weighingJogStatesRef.current.batu1 = { phase: 'done', timer: 0, pulseCount: 0 };
+                      weighingJogStatesRef.current.batu2 = { phase: 'done', timer: 0, pulseCount: 0 };
+                    }
+                    return next;
+                  });
+
+                  forceStopBottomConveyor();
+                  setWaitingHopperGateOpenSync(false);
+                  setWaitingHopperStateSync('WAITING_HOPPER_IDLE');
+                  weighingActiveRef.current = true;
+                  setIsWeighingActive(true);
+                  aggregateReadyLoggedRef.current = false;
+
+                  setRelayLogs(l => [
+                    {
+                      id: 'WH-MS-' + Math.random().toString(36).substring(7).toUpperCase(),
+                      timestamp: new Date(),
+                      message: `[MULTI-TIMBANG WAITING HOPPER] Tahap selesai masuk chute. Menimbang sisa kekurangan (Pasir: ${adv.nextPlan.pasir.stageTarget} kg, Batu: ${adv.nextPlan.batu.stageTarget} kg)...`,
+                      type: 'info'
+                    },
+                    ...l
+                  ]);
+                } else {
+                  // Transition to POSTRUN phase (10 detik setelah timbangan 0)
+                  setConveyorBottomPhaseSync('POSTRUN');
+                  conveyorBottomTimerRef.current = 0;
+                  setRelayLogs(l => [
+                    {
+                      id: 'SCALE-EMPTY-' + Math.random().toString(36).substring(7).toUpperCase(),
+                      timestamp: new Date(),
+                      message: "AGGREGATE SCALE EMPTY (0 KG)",
+                      type: 'done'
+                    },
+                    {
+                      id: 'POST-' + Math.random().toString(36).substring(7).toUpperCase(),
+                      timestamp: new Date(),
+                      message: "BOTTOM CONVEYOR POSTRUN 10s",
+                      type: 'info'
+                    },
+                    ...l
+                  ]);
+                }
               }
             }
 
             else if (conveyorBottomPhaseRef.current === 'POSTRUN') {
               // Scale doors remain closed
               setGatePasirHopperOpenSync(false);
+              setGatePasir2HopperOpenSync(false);
               setGateBatuHopperOpenSync(false);
+              setGateBatu2HopperOpenSync(false);
+              setVibratorActiveSync(false);
 
               conveyorBottomTimerRef.current += 100;
               const maxPostrunLimit = 10000; // 10 detik setelah indikator timbangan "0"
@@ -8886,8 +10850,8 @@ export default function App() {
                 // Turn off bottom conveyor cleanly (gates closed + STANDBY first)
                 forceStopBottomConveyor();
 
-                const sandTarget = scalesRef.current.pasir.target;
-                const stoneTarget = scalesRef.current.batu.target;
+                const sandTarget = multiStageRef.current ? multiStageRef.current.pasir.fullTotal : scalesRef.current.pasir.target;
+                const stoneTarget = multiStageRef.current ? multiStageRef.current.batu.fullTotal : scalesRef.current.batu.target;
                 const totalAggWeight = sandTarget + stoneTarget;
 
                 // Lock/Ready the waiting hopper
@@ -8962,8 +10926,8 @@ export default function App() {
 
               const drainedAmount = currentHWeight - nextHWeight;
               if (drainedAmount > 0) {
-                const sandTarget = scalesRef.current.pasir.target;
-                const stoneTarget = scalesRef.current.batu.target;
+                const sandTarget = multiStageRef.current ? multiStageRef.current.pasir.fullTotal : scalesRef.current.pasir.target;
+                const stoneTarget = multiStageRef.current ? multiStageRef.current.batu.fullTotal : scalesRef.current.batu.target;
                 const totalAggWeight = sandTarget + stoneTarget;
                 aggregateInMixerRef.current = Math.min(
                   totalAggWeight,
@@ -8995,8 +10959,9 @@ export default function App() {
         const currentState = mixerStateRef.current;
 
         // Tick direct-discharge bottom conveyor PRESTART/POSTRUN (10 detik setelah timbangan "0")
-        if (!(waitingHopperEnabled && currentBatchRef.current > 0) && (currentState === 'discharging_hoppers' || currentState === 'mixing' || currentState === 'discharging_concrete')) {
-          if (conveyorBottomPhaseRef.current === 'PRESTART') {
+        const isWhFillingActive = waitingHopperEnabled && (targetBatchRef.current > 1) && waitingHopperStateRef.current === 'WAITING_HOPPER_FILLING';
+        if (!isWhFillingActive && !(waitingHopperEnabled && currentBatchRef.current > 0) && (currentState === 'waiting' || currentState === 'discharging_hoppers' || currentState === 'mixing' || currentState === 'discharging_concrete')) {
+          if (conveyorBottomPhaseRef.current === 'PRESTART' && currentState !== 'waiting') {
             conveyorBottomTimerRef.current += 100;
             if (conveyorBottomTimerRef.current >= 2000) { // 2.0s prestart delay
               setConveyorBottomPhaseSync('TRANSFER');
@@ -9026,37 +10991,52 @@ export default function App() {
 
         // Waiting for materials to be ready in the scale hoppers
         if (currentState === 'waiting') {
+          const isWhBatch2Plus = waitingHopperEnabled && (targetBatchRef.current > 1) && (currentBatchRef.current > 0);
+          const isWhReadyForMixer = !isWhBatch2Plus || (
+            waitingHopperStateRef.current === 'WAITING_HOPPER_READY' &&
+            !hasRemainingAggStage(multiStageRef.current)
+          );
+
           // Sync HMI display state word
-          setMixerStatusText('WAITING WEIGH MATERIAL');
+          setMixerStatusText(isWhBatch2Plus && !isWhReadyForMixer ? 'WAITING HOPPER FILLING AGGREGATE' : 'WAITING WEIGH MATERIAL');
           
-          if (!weighingActiveRef.current) {
-            // Once Weighing is READY, transition to hopper discharge cascade
+          if (!weighingActiveRef.current && isWhReadyForMixer) {
+            // Once Weighing (and Waiting Hopper aggregate stages for Batch 2+) are READY, transition to hopper discharge cascade
             setMixerStateSync('discharging_hoppers');
             dischargeTimerMsRef.current = 0;
             sandDischargeStartedRef.current = false;
             sandCompletedElapsedSecRef.current = null;
             
+            const planNow = multiStageRef.current;
+            const modeNow = batchingPlantModeRef.current;
+            const willDischargeAgg = !planNow || shouldDischargeMaterialInStage('pasir', planNow, modeNow) || shouldDischargeMaterialInStage('batu', planNow, modeNow);
+
             const logsToAdd = [];
-            const isDirectAggTransfer = !waitingHopperEnabled || (currentBatchRef.current === 0);
+            const isDirectAggTransfer = (!waitingHopperEnabled || (currentBatchRef.current === 0)) && willDischargeAgg;
             if (isDirectAggTransfer) {
-              setConveyorBottomPhaseSync('PRESTART');
-              conveyorBottomTimerRef.current = 0;
-              setConveyorBottomActiveSync(true);
+              if (conveyorBottomActiveRef.current && conveyorBottomPhaseRef.current === 'POSTRUN') {
+                setConveyorBottomPhaseSync('TRANSFER');
+                conveyorBottomTimerRef.current = 0;
+              } else {
+                setConveyorBottomPhaseSync('PRESTART');
+                conveyorBottomTimerRef.current = 0;
+                setConveyorBottomActiveSync(true);
+                logsToAdd.push(
+                  {
+                    id: 'BCON-' + Math.random().toString(36).substring(7).toUpperCase(),
+                    timestamp: new Date(),
+                    message: "BOTTOM CONVEYOR ON",
+                    type: 'info'
+                  },
+                  {
+                    id: 'PRE-' + Math.random().toString(36).substring(7).toUpperCase(),
+                    timestamp: new Date(),
+                    message: "BOTTOM CONVEYOR PRESTART 2s",
+                    type: 'info'
+                  }
+                );
+              }
               setProductionState('AGGREGATE_DISCHARGE');
-              logsToAdd.push(
-                {
-                  id: 'BCON-' + Math.random().toString(36).substring(7).toUpperCase(),
-                  timestamp: new Date(),
-                  message: "BOTTOM CONVEYOR ON",
-                  type: 'info'
-                },
-                {
-                  id: 'PRE-' + Math.random().toString(36).substring(7).toUpperCase(),
-                  timestamp: new Date(),
-                  message: "BOTTOM CONVEYOR PRESTART 2s",
-                  type: 'info'
-                }
-              );
             } else {
               setConveyorBottomPhaseSync('STANDBY');
               setConveyorBottomActiveSync(false);
@@ -9088,11 +11068,21 @@ export default function App() {
             const cState = hopperDischargeStatesRef.current.semen;
             const bState = hopperDischargeStatesRef.current.batu;
 
-            // Bypass done immediately if target is 0
-            if (pState.phase === 'waiting' && nextScales.pasir.target === 0) { pState.phase = 'done'; }
-            if (aState.phase === 'waiting' && nextScales.air.target === 0) { aState.phase = 'done'; }
-            if (cState.phase === 'waiting' && nextScales.semen.target === 0) { cState.phase = 'done'; }
-            if (bState.phase === 'waiting' && nextScales.batu.target === 0) { bState.phase = 'done'; }
+            const activePlan = multiStageRef.current;
+            const activeMode = batchingPlantModeRef.current;
+            const allowPasirDischarge = !activePlan || shouldDischargeMaterialInStage('pasir', activePlan, activeMode);
+            const allowBatuDischarge = !activePlan || shouldDischargeMaterialInStage('batu', activePlan, activeMode);
+            const allowSemenDischarge = !activePlan || shouldDischargeMaterialInStage('semen', activePlan, activeMode);
+            const allowAirDischarge = !activePlan || shouldDischargeMaterialInStage('air', activePlan, activeMode);
+
+            // Bypass done immediately if target is 0 OR material holds in hopper for final multi-stage discharge
+            if (pState.phase === 'waiting' && (nextScales.pasir.target === 0 || !allowPasirDischarge)) {
+              pState.phase = 'done';
+              if (sandCompletedElapsedSecRef.current === null) sandCompletedElapsedSecRef.current = elapsedSec;
+            }
+            if (aState.phase === 'waiting' && (nextScales.air.target === 0 || !allowAirDischarge)) { aState.phase = 'done'; }
+            if (cState.phase === 'waiting' && (nextScales.semen.target === 0 || !allowSemenDischarge)) { cState.phase = 'done'; }
+            if (bState.phase === 'waiting' && (nextScales.batu.target === 0 || !allowBatuDischarge)) { bState.phase = 'done'; }
 
             // Dynamic aggregate bypass and water precharge handler for Waiting Hopper system
             if (waitingHopperEnabled) {
@@ -9109,7 +11099,7 @@ export default function App() {
                   bState.phase = 'done';
                 }
 
-                if (waitingHopperStateRef.current === 'WAITING_HOPPER_READY') {
+                if (waitingHopperStateRef.current === 'WAITING_HOPPER_READY' && (!activePlan || activePlan.air.isFinalStageForMat)) {
                   const waterTarget = nextScales.air.target;
                   const waterActual = nextScales.air.actual;
                   const waterDischarged = waterTarget - waterActual;
@@ -9134,23 +11124,37 @@ export default function App() {
               }
             }
 
+            let system1SandVib = false;
+            let system1StoneVib = false;
+
             // 1. PASIR DISCHARGE (M1) Logic is ALWAYS the baseline
             if (pState.phase === 'waiting' && conveyorBottomPhaseRef.current === 'TRANSFER') {
               pState.phase = 'opening';
               pState.timer = 0;
             }
-             if (pState.phase === 'opening') {
-              setGatePasirHopperOpenSync(true);
-              sandDischargeStartedRef.current = true; // Event: ON_SAND_DISCHARGE_START
-
-              pState.timer += 100;
-              if (pState.timer >= 1000) {
-                pState.phase = 'draining';
+            if (pState.phase === 'opening') {
+              if (nextScales.pasir.actual <= EMPTY_THRESHOLD_PASIR) {
+                nextScales.pasir.actual = 0;
+                setGatePasirHopperOpenSync(false);
+                setGatePasir2HopperOpenSync(false);
+                pState.phase = 'done';
                 pState.timer = 0;
+                sandDischargeStartedRef.current = true;
+                if (sandCompletedElapsedSecRef.current === null) {
+                  sandCompletedElapsedSecRef.current = elapsedSec;
+                }
+              } else {
+                setGatePasirHopperOpenSync(true);
+                setGatePasir2HopperOpenSync(false);
+                sandDischargeStartedRef.current = true; // Event: ON_SAND_DISCHARGE_START
+
+                pState.timer += 100;
+                if (pState.timer >= 1000) {
+                  pState.phase = 'draining';
+                  pState.timer = 0;
+                }
               }
             } else if (pState.phase === 'draining') {
-              setGatePasirHopperOpenSync(true);
-
               // Drastically reduced rate of Sand drainage for visual smoothness (slow-motion):
               const drain = (8 + Math.random() * 4) * 0.1; // 0.8 - 1.2 kg/tick
               let pDrained = 0;
@@ -9165,17 +11169,39 @@ export default function App() {
                 aggregateTransitQueueRef.current.push({ amount: pDrained, ticksNeeded: 45 });
               }
 
-              if (nextScales.pasir.actual <= 0.5) {
-                nextScales.pasir.actual = 0;
-                setGatePasirHopperOpenSync(false);
-                pState.phase = 'done';
-                pState.timer = 0;
-                if (sandCompletedElapsedSecRef.current === null && sandDischargeStartedRef.current) {
-                  sandCompletedElapsedSecRef.current = elapsedSec;
+              if (batchingPlantMode === 'SYSTEM_1') {
+                const ctrl = stepSystem1DoorController('pasir', nextScales.pasir.actual, nextScales.pasir.target);
+                setGatePasirHopperOpenSync(ctrl.door1);
+                setGatePasir2HopperOpenSync(ctrl.door2);
+                system1SandVib = ctrl.vib;
+
+                if (ctrl.isDone) {
+                  nextScales.pasir.actual = 0;
+                  setGatePasirHopperOpenSync(false);
+                  setGatePasir2HopperOpenSync(false);
+                  pState.phase = 'done';
+                  pState.timer = 0;
+                  if (sandCompletedElapsedSecRef.current === null && sandDischargeStartedRef.current) {
+                    sandCompletedElapsedSecRef.current = elapsedSec;
+                  }
+                }
+              } else {
+                setGatePasirHopperOpenSync(true);
+                setGatePasir2HopperOpenSync(false);
+                if (nextScales.pasir.actual <= EMPTY_THRESHOLD_PASIR) {
+                  nextScales.pasir.actual = 0;
+                  setGatePasirHopperOpenSync(false);
+                  setGatePasir2HopperOpenSync(false);
+                  pState.phase = 'done';
+                  pState.timer = 0;
+                  if (sandCompletedElapsedSecRef.current === null && sandDischargeStartedRef.current) {
+                    sandCompletedElapsedSecRef.current = elapsedSec;
+                  }
                 }
               }
             } else if (pState.phase === 'clearing' || pState.phase === 'closing') {
               setGatePasirHopperOpenSync(false);
+              setGatePasir2HopperOpenSync(false);
               pState.phase = 'done';
               pState.timer = 0;
               if (sandCompletedElapsedSecRef.current === null && sandDischargeStartedRef.current) {
@@ -9224,7 +11250,7 @@ export default function App() {
                 waterInMixerRef.current += aDrained;
               }
 
-              if (nextScales.air.actual <= 0.5) {
+              if (nextScales.air.actual <= EMPTY_THRESHOLD_AIR) {
                 if (nextScales.air.actual > 0 && operationModeRef.current !== 'PRODUKSI') {
                   waterInMixerRef.current += nextScales.air.actual;
                 }
@@ -9265,7 +11291,7 @@ export default function App() {
                 semenInMixerRef.current += cDrained;
               }
 
-              if (nextScales.semen.actual <= 0.5) {
+              if (nextScales.semen.actual <= EMPTY_THRESHOLD_SEMEN) {
                 if (nextScales.semen.actual > 0 && operationModeRef.current !== 'PRODUKSI') {
                   semenInMixerRef.current += nextScales.semen.actual;
                 }
@@ -9282,20 +11308,28 @@ export default function App() {
 
             // 4. BATU / KRIS (M4) Logic
             if (bState.phase === 'waiting') {
-              if (isTriggered('batu') && conveyorBottomPhaseRef.current === 'TRANSFER') {
+              if ((isTriggered('batu') || nextScales.pasir.target === 0) && conveyorBottomPhaseRef.current === 'TRANSFER') {
                 bState.phase = 'opening';
                 bState.timer = 0;
               }
             }
             if (bState.phase === 'opening') {
-              setGateBatuHopperOpenSync(true);
-              bState.timer += 100;
-              if (bState.timer >= 1000) {
-                bState.phase = 'draining';
+              if (nextScales.batu.actual <= EMPTY_THRESHOLD_BATU) {
+                nextScales.batu.actual = 0;
+                setGateBatuHopperOpenSync(false);
+                setGateBatu2HopperOpenSync(false);
+                bState.phase = 'done';
                 bState.timer = 0;
+              } else {
+                setGateBatuHopperOpenSync(true);
+                setGateBatu2HopperOpenSync(false);
+                bState.timer += 100;
+                if (bState.timer >= 1000) {
+                  bState.phase = 'draining';
+                  bState.timer = 0;
+                }
               }
             } else if (bState.phase === 'draining') {
-              setGateBatuHopperOpenSync(true);
               const drain = (10 + Math.random() * 4) * 0.1; // 1.0 - 1.4 kg/tick
               let bDrained = 0;
               if (operationModeRef.current !== 'PRODUKSI') {
@@ -9309,27 +11343,55 @@ export default function App() {
                 aggregateTransitQueueRef.current.push({ amount: bDrained, ticksNeeded: 32 });
               }
 
-              if (nextScales.batu.actual <= 0.5) {
-                nextScales.batu.actual = 0;
-                setGateBatuHopperOpenSync(false);
-                bState.phase = 'done';
-                bState.timer = 0;
+              if (batchingPlantMode === 'SYSTEM_1') {
+                const ctrl = stepSystem1DoorController('batu', nextScales.batu.actual, nextScales.batu.target);
+                setGateBatuHopperOpenSync(ctrl.door1);
+                setGateBatu2HopperOpenSync(ctrl.door2);
+                system1StoneVib = ctrl.vib;
+
+                if (ctrl.isDone) {
+                  nextScales.batu.actual = 0;
+                  setGateBatuHopperOpenSync(false);
+                  setGateBatu2HopperOpenSync(false);
+                  bState.phase = 'done';
+                  bState.timer = 0;
+                }
+              } else {
+                setGateBatuHopperOpenSync(true);
+                setGateBatu2HopperOpenSync(false);
+                if (nextScales.batu.actual <= EMPTY_THRESHOLD_BATU) {
+                  nextScales.batu.actual = 0;
+                  setGateBatuHopperOpenSync(false);
+                  setGateBatu2HopperOpenSync(false);
+                  bState.phase = 'done';
+                  bState.timer = 0;
+                }
               }
             } else if (bState.phase === 'clearing' || bState.phase === 'closing') {
               setGateBatuHopperOpenSync(false);
+              setGateBatu2HopperOpenSync(false);
               bState.phase = 'done';
               bState.timer = 0;
             }
 
+            if (batchingPlantMode === 'SYSTEM_1') {
+              setVibratorActiveSync(system1SandVib || system1StoneVib);
+            }
+
             if (conveyorBottomPhaseRef.current === 'TRANSFER') {
-              const isPasirDone = nextScales.pasir.target === 0 || (pState.phase === 'done' && nextScales.pasir.actual <= 0.5) || nextScales.pasir.actual <= 0.5;
-              const isBatuDone = nextScales.batu.target === 0 || (bState.phase === 'done' && nextScales.batu.actual <= 0.5) || nextScales.batu.actual <= 0.5;
+              const isPasirDone = !allowPasirDischarge || nextScales.pasir.target === 0 || pState.phase === 'done' || (pState.phase !== 'waiting' && nextScales.pasir.actual <= EMPTY_THRESHOLD_PASIR);
+              const isBatuDone = !allowBatuDischarge || nextScales.batu.target === 0 || bState.phase === 'done' || (bState.phase !== 'waiting' && nextScales.batu.actual <= EMPTY_THRESHOLD_BATU);
               
               if (isPasirDone && isBatuDone) {
-                nextScales.pasir.actual = 0;
-                nextScales.batu.actual = 0;
+                if (allowPasirDischarge) nextScales.pasir.actual = 0;
+                if (allowBatuDischarge) nextScales.batu.actual = 0;
                 setGatePasirHopperOpenSync(false);
+                setGatePasir2HopperOpenSync(false);
                 setGateBatuHopperOpenSync(false);
+                setGateBatu2HopperOpenSync(false);
+                if (batchingPlantMode === 'SYSTEM_1') {
+                  setVibratorActiveSync(false);
+                }
                 setConveyorBottomPhaseSync('POSTRUN');
                 conveyorBottomTimerRef.current = 0;
                 setRelayLogs(l => [
@@ -9351,10 +11413,13 @@ export default function App() {
             }
 
             // Once everything is fully drained and close complete
-            const isWaitingHopperComplete = !waitingHopperEnabled ||
-                                            (targetBatchRef.current <= 1) ||
-                                            (currentBatchRef.current === 0) ||
-                                            waitingHopperStateRef.current === 'WAITING_HOPPER_EMPTY';
+            const needsAnotherSubStage = activePlan ? hasAnyRemainingStage(activePlan) : false;
+            const isWhBatch2Plus = waitingHopperEnabled && (targetBatchRef.current > 1) && (currentBatchRef.current > 0);
+            const onlyNonAggStagesLeft = needsAnotherSubStage && !hasRemainingAggStage(activePlan);
+
+            const isWaitingHopperComplete = !isWhBatch2Plus ||
+                                            waitingHopperStateRef.current === 'WAITING_HOPPER_EMPTY' ||
+                                            (onlyNonAggStagesLeft && waitingHopperStateRef.current === 'WAITING_HOPPER_READY');
 
             const isConveyorReadyForNextWeigh = batchingPlantMode !== 'SYSTEM_2' || conveyorBottomPhaseRef.current === 'STANDBY';
 
@@ -9366,106 +11431,197 @@ export default function App() {
                              isConveyorReadyForNextWeigh;
 
             if (allEmpty) {
-              // Reset waiting hopper states for the MIXING cycle to allow next batch transfer
-              if (waitingHopperEnabled && (targetBatchRef.current > 1) && (currentBatchRef.current > 0)) {
-                setWaitingHopperStateSync('WAITING_HOPPER_IDLE');
-                setWaitingHopperWeightSync(0);
-                waitingHopperTimerRef.current = 0;
-                waitingHopperPrechargeTimerRef.current = 0;
-              }
-              if (waitingHopperEnabled && currentBatchRef.current === 0) {
-                // Done dropping aggregate directly for Batch 1.
-                // Close the Waiting Hopper gate so that the upcoming Batch 2 aggregate will be retained!
-                setWaitingHopperGateOpenSync(false);
-              }
-
-              // Also clear our four weighing completion protection refs
-              pasirWeighedRef.current = false;
-              batuWeighedRef.current = false;
-              semenWeighedRef.current = false;
-              airWeighedRef.current = false;
-
-              // Conveyors are left running for 5 seconds of the mixing cycle to completely clear remaining materials
-              
-              // Close all gates
+              // Close all gates and turn off vibrator
               setGatePasirHopperOpenSync(false);
+              setGatePasir2HopperOpenSync(false);
               setGateBatuHopperOpenSync(false);
+              setGateBatu2HopperOpenSync(false);
               setGateSemenHopperOpenSync(false);
               setGateWaterHopperOpenSync(false);
+              setVibratorActiveSync(false);
+              resetSystem1DoorTrackers();
 
-              if (weighingCycleRef.current < targetBatchRef.current) {
-                // Accumulate the weighed values of this cycle before we tare the scale sensors
-                accumPasir1Ref.current += actualPasir1Ref.current;
-                accumPasir2Ref.current += actualPasir2Ref.current;
-                accumBatu1Ref.current += actualBatu1Ref.current;
-                accumBatu2Ref.current += actualBatu2Ref.current;
-                accumSemenRef.current += actualSemenRef.current;
-                accumAirRef.current += actualAirRef.current;
+              if (needsAnotherSubStage && activePlan) {
+                // Multi-stage cycle: one or more materials exceeded scale capacity and still need to re-weigh remainder BEFORE mixing!
+                const dischargedMask: Record<MaterialType, boolean> = {
+                  pasir: allowPasirDischarge && !(waitingHopperEnabled && targetBatchRef.current > 1 && currentBatchRef.current > 0),
+                  batu: allowBatuDischarge && !(waitingHopperEnabled && targetBatchRef.current > 1 && currentBatchRef.current > 0),
+                  semen: allowSemenDischarge,
+                  air: allowAirDischarge
+                };
+                const { nextPlan, materialsToReweigh } = advanceMultiStageAfterDischarge(
+                  activePlan,
+                  scaleCapacitiesRef.current,
+                  activeMode,
+                  dischargedMask
+                );
+                setMultiStageSync(nextPlan);
 
-                // Reset cycle actual tracker refs for the upcoming cycle C+1 weighing
-                actualPasir1Ref.current = 0;
-                actualPasir2Ref.current = 0;
-                actualBatu1Ref.current = 0;
-                actualBatu2Ref.current = 0;
-                actualSemenRef.current = 0;
-                actualAirRef.current = 0;
+                // Reset scales & weighing states for next stage (or clear target to 0 for already-completed materials)
+                if (materialsToReweigh.includes('pasir')) {
+                  nextScales.pasir = { ...nextScales.pasir, actual: 0, target: nextPlan.pasir.stageTarget, isActive: true, isComplete: false };
+                  pasirWeighedRef.current = false;
+                  weighingJogStatesRef.current.pasir1 = { phase: nextPlan.pasir.stageSub1Target <= 0 ? 'done' : 'fast', timer: 0, pulseCount: 0 };
+                  weighingJogStatesRef.current.pasir2 = { phase: nextPlan.pasir.stageSub2Target <= 0 ? 'done' : 'fast', timer: 0, pulseCount: 0 };
+                } else if (dischargedMask.pasir) {
+                  nextScales.pasir = { ...nextScales.pasir, actual: 0, target: 0, isActive: false, isComplete: true };
+                  pasirWeighedRef.current = true;
+                  weighingJogStatesRef.current.pasir1 = { phase: 'done', timer: 0, pulseCount: 0 };
+                  weighingJogStatesRef.current.pasir2 = { phase: 'done', timer: 0, pulseCount: 0 };
+                }
 
-                weighingCycleRef.current += 1;
-                const nextW = weighingCycleRef.current;
-                setWeighingCycle(nextW);
+                if (materialsToReweigh.includes('batu')) {
+                  nextScales.batu = { ...nextScales.batu, actual: 0, target: nextPlan.batu.stageTarget, isActive: true, isComplete: false };
+                  batuWeighedRef.current = false;
+                  weighingJogStatesRef.current.batu1 = { phase: nextPlan.batu.stageSub1Target <= 0 ? 'done' : 'fast', timer: 0, pulseCount: 0 };
+                  weighingJogStatesRef.current.batu2 = { phase: nextPlan.batu.stageSub2Target <= 0 ? 'done' : 'fast', timer: 0, pulseCount: 0 };
+                } else if (dischargedMask.batu) {
+                  nextScales.batu = { ...nextScales.batu, actual: 0, target: 0, isActive: false, isComplete: true };
+                  batuWeighedRef.current = true;
+                  weighingJogStatesRef.current.batu1 = { phase: 'done', timer: 0, pulseCount: 0 };
+                  weighingJogStatesRef.current.batu2 = { phase: 'done', timer: 0, pulseCount: 0 };
+                }
 
-                // Start weighing the next batch in parallel!
+                if (materialsToReweigh.includes('semen')) {
+                  nextScales.semen = { ...nextScales.semen, actual: 0, target: nextPlan.semen.stageTarget, isActive: true, isComplete: false };
+                  semenWeighedRef.current = false;
+                  weighingJogStatesRef.current.semen = { phase: nextPlan.semen.stageTarget <= 0 ? 'done' : 'fast', timer: 0, pulseCount: 0 };
+                } else if (dischargedMask.semen) {
+                  nextScales.semen = { ...nextScales.semen, actual: 0, target: 0, isActive: false, isComplete: true };
+                  semenWeighedRef.current = true;
+                  weighingJogStatesRef.current.semen = { phase: 'done', timer: 0, pulseCount: 0 };
+                }
+
+                if (materialsToReweigh.includes('air')) {
+                  nextScales.air = { ...nextScales.air, actual: 0, target: nextPlan.air.stageTarget, isActive: true, isComplete: false };
+                  airWeighedRef.current = false;
+                  weighingJogStatesRef.current.air = { phase: nextPlan.air.stageTarget <= 0 ? 'done' : 'fast', timer: 0, pulseCount: 0 };
+                } else if (dischargedMask.air) {
+                  nextScales.air = { ...nextScales.air, actual: 0, target: 0, isActive: false, isComplete: true };
+                  airWeighedRef.current = true;
+                  weighingJogStatesRef.current.air = { phase: 'done', timer: 0, pulseCount: 0 };
+                }
+
+                // Reset all hopper discharge states to 'waiting'
+                hopperDischargeStatesRef.current = {
+                  pasir: { phase: 'waiting', timer: 0 },
+                  batu: { phase: 'waiting', timer: 0 },
+                  semen: { phase: 'waiting', timer: 0 },
+                  air: { phase: 'waiting', timer: 0 }
+                };
+
                 weighingActiveRef.current = true;
-                aggregateReadyLoggedRef.current = false;
-                aggregateDischargeLoggedRef.current = false;
-                conveyorTransferStartLoggedRef.current = false;
-                conveyorTransferCompleteLoggedRef.current = false;
                 setIsWeighingActive(true);
-                
-                 weighingJogStatesRef.current = {
-                   pasir1: { phase: 'fast', timer: 0, pulseCount: 0 },
-                   pasir2: { phase: 'fast', timer: 0, pulseCount: 0 },
-                   batu1: { phase: 'fast', timer: 0, pulseCount: 0 },
-                   batu2: { phase: 'fast', timer: 0, pulseCount: 0 },
-                   semen: { phase: 'fast', timer: 0, pulseCount: 0 },
-                   air: { phase: 'fast', timer: 0, pulseCount: 0 }
-                 };
+                aggregateReadyLoggedRef.current = false;
+                setMixerStateSync('waiting');
+                setProductionState('WEIGHING');
+                setMixerStatusText('MULTI-STAGE RE-WEIGHING');
 
-                 hopperDischargeStatesRef.current = {
-                   pasir: { phase: 'waiting', timer: 0 },
-                   batu: { phase: 'waiting', timer: 0 },
-                   semen: { phase: 'waiting', timer: 0 },
-                   air: { phase: 'waiting', timer: 0 }
-                 };
-
-                // Tare/Reset scales actual levels to 0 for cycle C+1 weighing
-                const tFactor = parseFloat((activeVolume / totalCyclesRef.current).toFixed(2));
-                (Object.keys(nextScales) as MaterialType[]).forEach(k => {
-                  const targetWeight = Math.round(selectedRecipe.targets[k] * tFactor);
-                  nextScales[k] = { 
-                    id: k, 
-                    label: INITIAL_SCALES[k].label, 
-                    actual: 0, 
-                    target: targetWeight, 
-                    unit: INITIAL_SCALES[k].unit, 
-                    isActive: true, 
-                    isComplete: false 
-                  };
-                });
-
+                const summaryParts = materialsToReweigh.map(m => `${m.toUpperCase()} Tahap ${nextPlan[m].stageIndex}/${nextPlan[m].stageTotalCount}: ${nextPlan[m].stageTarget} kg`);
                 setRelayLogs(l => [{
-                  id: Math.random().toString(36).substring(7).toUpperCase(),
+                  id: 'MS-NEXT-' + Math.random().toString(36).substring(7).toUpperCase(),
                   timestamp: new Date(),
-                  message: `[BUFFER ADVANCE] Hopper kosong. Memulai penimbangan Batch ${nextW} secara paralel!`,
+                  message: `[MULTI-TIMBANG] Discharge tahap selesai. Menimbang ulang kekurangan (${summaryParts.join(', ')}) sebelum mixing...`,
                   type: 'info'
                 }, ...l]);
-              }
+              } else {
+                // Reset waiting hopper states for the MIXING cycle to allow next batch transfer
+                if (waitingHopperEnabled && (targetBatchRef.current > 1) && (currentBatchRef.current > 0)) {
+                  setWaitingHopperStateSync('WAITING_HOPPER_IDLE');
+                  setWaitingHopperWeightSync(0);
+                  waitingHopperTimerRef.current = 0;
+                  waitingHopperPrechargeTimerRef.current = 0;
+                }
+                if (waitingHopperEnabled && currentBatchRef.current === 0) {
+                  // Done dropping aggregate directly for Batch 1.
+                  // Close the Waiting Hopper gate so that the upcoming Batch 2 aggregate will be retained!
+                  setWaitingHopperGateOpenSync(false);
+                }
 
-              // Slide into mixing countdown timer
-              setMixerStateSync('mixing');
-              mixingTimerMsRef.current = 0;
-              setProductionState('MIXING');
-              setMixerStatusText('MIXING INTENSELY');
+                // Also clear our four weighing completion protection refs
+                pasirWeighedRef.current = false;
+                batuWeighedRef.current = false;
+                semenWeighedRef.current = false;
+                airWeighedRef.current = false;
+
+                if (weighingCycleRef.current < targetBatchRef.current) {
+                  // Accumulate the weighed values of this cycle before we tare the scale sensors
+                  accumPasir1Ref.current += actualPasir1Ref.current;
+                  accumPasir2Ref.current += actualPasir2Ref.current;
+                  accumBatu1Ref.current += actualBatu1Ref.current;
+                  accumBatu2Ref.current += actualBatu2Ref.current;
+                  accumSemenRef.current += actualSemenRef.current;
+                  accumAirRef.current += actualAirRef.current;
+
+                  // Reset cycle actual tracker refs for the upcoming cycle C+1 weighing
+                  actualPasir1Ref.current = 0;
+                  actualPasir2Ref.current = 0;
+                  actualBatu1Ref.current = 0;
+                  actualBatu2Ref.current = 0;
+                  actualSemenRef.current = 0;
+                  actualAirRef.current = 0;
+
+                  weighingCycleRef.current += 1;
+                  const nextW = weighingCycleRef.current;
+                  setWeighingCycle(nextW);
+
+                  // Initialize fresh multi-stage plan for upcoming batch nextW
+                  const tFactor = parseFloat((activeVolume / totalCyclesRef.current).toFixed(2));
+                  const nextFullTargets = computeFullTargetsForCycle(selectedRecipe, tFactor);
+                  const nextBatchPlan = createMultiStagePlan(nextFullTargets, scaleCapacitiesRef.current, batchingPlantModeRef.current);
+                  setMultiStageSync(nextBatchPlan);
+
+                  // Start weighing the next batch in parallel!
+                  weighingActiveRef.current = true;
+                  aggregateReadyLoggedRef.current = false;
+                  aggregateDischargeLoggedRef.current = false;
+                  conveyorTransferStartLoggedRef.current = false;
+                  conveyorTransferCompleteLoggedRef.current = false;
+                  setIsWeighingActive(true);
+                  
+                  weighingJogStatesRef.current = {
+                    pasir1: { phase: nextBatchPlan.pasir.stageSub1Target <= 0 ? 'done' : 'fast', timer: 0, pulseCount: 0 },
+                    pasir2: { phase: nextBatchPlan.pasir.stageSub2Target <= 0 ? 'done' : 'fast', timer: 0, pulseCount: 0 },
+                    batu1: { phase: nextBatchPlan.batu.stageSub1Target <= 0 ? 'done' : 'fast', timer: 0, pulseCount: 0 },
+                    batu2: { phase: nextBatchPlan.batu.stageSub2Target <= 0 ? 'done' : 'fast', timer: 0, pulseCount: 0 },
+                    semen: { phase: nextBatchPlan.semen.stageTarget <= 0 ? 'done' : 'fast', timer: 0, pulseCount: 0 },
+                    air: { phase: nextBatchPlan.air.stageTarget <= 0 ? 'done' : 'fast', timer: 0, pulseCount: 0 }
+                  };
+
+                  hopperDischargeStatesRef.current = {
+                    pasir: { phase: 'waiting', timer: 0 },
+                    batu: { phase: 'waiting', timer: 0 },
+                    semen: { phase: 'waiting', timer: 0 },
+                    air: { phase: 'waiting', timer: 0 }
+                  };
+
+                  // Tare/Reset scales actual levels to 0 for cycle C+1 weighing
+                  (Object.keys(nextScales) as MaterialType[]).forEach(k => {
+                    nextScales[k] = { 
+                      id: k, 
+                      label: INITIAL_SCALES[k].label, 
+                      actual: 0, 
+                      target: nextBatchPlan[k].stageTarget, 
+                      unit: INITIAL_SCALES[k].unit, 
+                      isActive: true, 
+                      isComplete: false 
+                    };
+                  });
+
+                  setRelayLogs(l => [{
+                    id: Math.random().toString(36).substring(7).toUpperCase(),
+                    timestamp: new Date(),
+                    message: `[BUFFER ADVANCE] Hopper kosong. Memulai penimbangan Batch ${nextW} secara paralel!`,
+                    type: 'info'
+                  }, ...l]);
+                }
+
+                // Slide into mixing countdown timer
+                setMixerStateSync('mixing');
+                mixingTimerMsRef.current = 0;
+                setProductionState('MIXING');
+                setMixerStatusText('MIXING INTENSELY');
+              }
             }
 
             return nextScales;
@@ -10016,13 +12172,14 @@ export default function App() {
       productionMode: (batchingModeRef.current as any) || 'MANUAL',
       startTime: startStr,
       endTime: endStr,
-      quarryPasir1,
-      quarryPasir2,
-      quarryBatu1,
-      quarryBatu2
+      operatorName: activeOperatorRef.current?.nama || "Operator",
+      quarryPasir1: quarryPasir1Ref.current,
+      quarryPasir2: quarryPasir2Ref.current,
+      quarryBatu1: quarryBatu1Ref.current,
+      quarryBatu2: quarryBatu2Ref.current
     };
 
-    setLogs(prev => [manualLog, ...prev].slice(0, 50));
+    setLogs(prev => [manualLog, ...prev].slice(0, 200));
     if (isPrint) {
       setActivePrintLog(manualLog);
     }
@@ -10120,13 +12277,14 @@ export default function App() {
       productionMode: 'AUTO',
       startTime: autoStartTime || new Date(Date.now() - (activeMixingTime * 1000)).toLocaleTimeString('id-ID'),
       endTime: new Date().toLocaleTimeString('id-ID'),
-      quarryPasir1,
-      quarryPasir2,
-      quarryBatu1,
-      quarryBatu2
+      operatorName: activeOperatorRef.current?.nama || "Operator",
+      quarryPasir1: quarryPasir1Ref.current,
+      quarryPasir2: quarryPasir2Ref.current,
+      quarryBatu1: quarryBatu1Ref.current,
+      quarryBatu2: quarryBatu2Ref.current
     };
 
-    setLogs(prev => [newLog, ...prev].slice(0, 50));
+    setLogs(prev => [newLog, ...prev].slice(0, 200));
     if (isPrint) {
       setActivePrintLog(newLog);
     }
@@ -10141,10 +12299,10 @@ export default function App() {
     const targets = log.targets || defaultTargets;
     const actuals = log.actuals || defaultActuals;
 
-    const qPasir1 = log.quarryPasir1 !== undefined ? log.quarryPasir1 : (localStorage.getItem("quarry_pasir_1") || "");
-    const qPasir2 = log.quarryPasir2 !== undefined ? log.quarryPasir2 : (localStorage.getItem("quarry_pasir_2") || "");
-    const qBatu1 = log.quarryBatu1 !== undefined ? log.quarryBatu1 : (localStorage.getItem("quarry_batu_1") || "");
-    const qBatu2 = log.quarryBatu2 !== undefined ? log.quarryBatu2 : (localStorage.getItem("quarry_batu_2") || "");
+    const qPasir1 = log.quarryPasir1 ?? "";
+    const qPasir2 = log.quarryPasir2 ?? "";
+    const qBatu1 = log.quarryBatu1 ?? "";
+    const qBatu2 = log.quarryBatu2 ?? "";
 
     const labelPasir1 = qPasir1 ? `Pasir 1 / ${qPasir1}` : "Pasir 1";
     const labelPasir2 = qPasir2 ? `Pasir 2 / ${qPasir2}` : "Pasir 2";
@@ -10627,9 +12785,11 @@ export default function App() {
       gatePasir1SiloOpen,
       gatePasir2SiloOpen,
       gatePasirHopperOpen,
+      gatePasir2HopperOpen,
       gateBatu1SiloOpen,
       gateBatu2SiloOpen,
       gateBatuHopperOpen,
+      gateBatu2HopperOpen,
       activeSiloSemen,
       screwSemenActive,
       gateSemenHopperOpen,
@@ -10850,9 +13010,11 @@ export default function App() {
     gatePasir1SiloOpen,
     gatePasir2SiloOpen,
     gatePasirHopperOpen,
+    gatePasir2HopperOpen,
     gateBatu1SiloOpen,
     gateBatu2SiloOpen,
     gateBatuHopperOpen,
+    gateBatu2HopperOpen,
     activeSiloSemen,
     screwSemenActive,
     gateSemenHopperOpen,
@@ -10980,8 +13142,8 @@ export default function App() {
         case 22: return !!(screwSemenActive && !gateSemenHopperOpenRef.current && siloNum === "6");
         case 23: return gateSemenHopperOpenRef.current;
         case 24: return waitingHopperGateOpenRef.current;
-        case 25: return admixInActive;
-        case 26: return admixOutActive;
+        case 25: return gatePasir2HopperOpenRef.current;
+        case 26: return gateBatu2HopperOpenRef.current;
       }
 
       if (normName.includes("waiting") && normName.includes("hopper")) return waitingHopperGateOpenRef.current;
@@ -11000,6 +13162,12 @@ export default function App() {
       if (normName.includes("pintu pasir 2")) return gatePasir2SiloOpen;
       if (normName.includes("pintu batu 1")) return gateBatu1SiloOpen;
       if (normName.includes("pintu batu 2")) return gateBatu2SiloOpen;
+      if (normName.includes("dump") && (normName.includes("batu 2") || normName.includes("gravel 2") || normName.includes("kris 2"))) {
+        return gateBatu2HopperOpenRef.current;
+      }
+      if (normName.includes("dump") && (normName.includes("pasir 2") || normName.includes("sand 2"))) {
+        return gatePasir2HopperOpenRef.current;
+      }
       if (normName.includes("dump") && (normName.includes("batu") || normName.includes("gravel") || normName.includes("material 2") || normName.includes("kris"))) {
         return gateBatuHopperOpenRef.current;
       }
@@ -11062,7 +13230,9 @@ export default function App() {
     gateBatu1SiloOpen,
     gateBatu2SiloOpen,
     gatePasirHopperOpen,
+    gatePasir2HopperOpen,
     gateBatuHopperOpen,
+    gateBatu2HopperOpen,
     gateSemenHopperOpen,
     gateWaterHopperOpen,
     waitingHopperGateOpen,
@@ -11161,6 +13331,8 @@ export default function App() {
           activePins={activePins}
           batchingPlantMode={batchingPlantMode}
           setBatchingPlantMode={setBatchingPlantMode}
+          system2WeighingMethod={system2WeighingMethod}
+          setSystem2WeighingMethod={setSystem2WeighingMethod}
           flowControlGates={flowControlGates}
           setFlowControlGates={setFlowControlGates}
           waitingHopperEnabled={waitingHopperEnabled}
@@ -11469,11 +13641,17 @@ export default function App() {
 
       if (hasEdge('air')) setValveWaterActive(!!btn.air);
 
-      if (hasEdge('dump_pasir') || hasEdge('dump_pasir_2')) {
-        setGatePasirHopperOpenSync(!!(btn.dump_pasir || btn.dump_pasir_2));
+      if (hasEdge('dump_pasir')) {
+        setGatePasirHopperOpenSync(!!btn.dump_pasir);
       }
-      if (hasEdge('dump_batu') || hasEdge('dump_batu_2')) {
-        setGateBatuHopperOpenSync(!!(btn.dump_batu || btn.dump_batu_2));
+      if (hasEdge('dump_pasir_2')) {
+        setGatePasir2HopperOpenSync(!!btn.dump_pasir_2);
+      }
+      if (hasEdge('dump_batu')) {
+        setGateBatuHopperOpenSync(!!btn.dump_batu);
+      }
+      if (hasEdge('dump_batu_2')) {
+        setGateBatu2HopperOpenSync(!!btn.dump_batu_2);
       }
       if (hasEdge('dump_air')) setGateWaterHopperOpenSync(!!btn.dump_air);
 
@@ -11601,6 +13779,7 @@ export default function App() {
               recipes={recipesList}
               siloWeights={siloWeights}
               jumlahSilo={jumlahSilo}
+              maxMixingCapacity={scaleCapacities.mixerMaxMixing}
               onClose={() => setIsBatchConfigOpen(false)}
               onConfirm={(config) => {
                 setIsBatchConfigOpen(false);
@@ -11812,6 +13991,10 @@ export default function App() {
             localStorage.setItem("quarry_pasir_2", p2);
             localStorage.setItem("quarry_batu_1", b1);
             localStorage.setItem("quarry_batu_2", b2);
+            quarryPasir1Ref.current = p1;
+            quarryPasir2Ref.current = p2;
+            quarryBatu1Ref.current = b1;
+            quarryBatu2Ref.current = b2;
             setQuarryPasir1(p1);
             setQuarryPasir2(p2);
             setQuarryBatu1(b1);
@@ -11824,6 +14007,135 @@ export default function App() {
           currentBatu1={quarryBatu1}
           currentBatu2={quarryBatu2}
         />
+
+        {/* Inline Scale Capacity Editor Modal (Two-way synced with Admin Kapasitas Timbangan) */}
+        {editingScaleCapKey && (
+          <div
+            className="fixed inset-0 z-[1050] flex items-center justify-center p-3 bg-slate-950/85 backdrop-blur-xs"
+            onClick={() => setEditingScaleCapKey(null)}
+            onKeyDown={(e) => e.stopPropagation()}
+          >
+            <div
+              className="bg-[#0c101d] border border-cyan-500/40 p-5 rounded-[10px] shadow-[0_20px_50px_rgba(0,0,0,0.85)] flex flex-col gap-4 w-full max-w-sm text-left"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between border-b border-slate-800 pb-2.5 select-none">
+                <div>
+                  <h3 className="text-[14px] font-sans font-black uppercase text-[#00ffd0] tracking-wide">
+                    KAPASITAS TIMBANGAN
+                  </h3>
+                  <p className="text-[9.5px] font-mono text-slate-400 uppercase mt-0.5">
+                    {editingScaleCapKey === 'aggregate_combined'
+                      ? (system2WeighingMethod === 'independen' ? 'AGGREGATE (SYSTEM 2 - INDEPENDEN)' : 'AGGREGATE (SYSTEM 2 - AKUMULATIF)')
+                      : editingScaleCapKey === 'pasir'
+                        ? 'TIMBANGAN PASIR (SAND)'
+                        : editingScaleCapKey === 'batu'
+                          ? 'TIMBANGAN BATU (STONE)'
+                          : editingScaleCapKey === 'semen'
+                            ? 'TIMBANGAN SEMEN (CEMENT)'
+                            : 'TIMBANGAN AIR (WATER)'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setEditingScaleCapKey(null)}
+                  className="text-slate-400 hover:text-white transition-colors cursor-pointer"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+
+              {editingScaleCapKey === 'aggregate_combined' ? (
+                <div className="flex flex-col gap-3">
+                  <div className="flex flex-col gap-1.5">
+                    <label className="text-[11px] font-sans font-extrabold text-[#00ffd0] uppercase">
+                      Kapasitas Pasir (kg)
+                    </label>
+                    <div className="relative flex items-center bg-[#070b13] border border-slate-800 focus-within:border-[#00ffd0] rounded-[8px] h-[38px] px-3">
+                      <input
+                        type="number"
+                        min="1"
+                        step="100"
+                        value={draftCapPrimary}
+                        onChange={(e) => setDraftCapPrimary(e.target.value)}
+                        onKeyDown={(e) => { if (e.key === 'Enter') handleSaveInlineScaleCapacity(); }}
+                        autoFocus
+                        className="w-full bg-transparent text-white text-[13px] font-mono font-bold focus:outline-none pr-8"
+                      />
+                      <span className="text-[10px] font-mono font-bold text-slate-500">KG</span>
+                    </div>
+                  </div>
+                  <div className="flex flex-col gap-1.5">
+                    <label className="text-[11px] font-sans font-extrabold text-amber-400 uppercase">
+                      Kapasitas Batu (kg)
+                    </label>
+                    <div className="relative flex items-center bg-[#070b13] border border-slate-800 focus-within:border-[#00ffd0] rounded-[8px] h-[38px] px-3">
+                      <input
+                        type="number"
+                        min="1"
+                        step="100"
+                        value={draftCapSecondary}
+                        onChange={(e) => setDraftCapSecondary(e.target.value)}
+                        onKeyDown={(e) => { if (e.key === 'Enter') handleSaveInlineScaleCapacity(); }}
+                        className="w-full bg-transparent text-white text-[13px] font-mono font-bold focus:outline-none pr-8"
+                      />
+                      <span className="text-[10px] font-mono font-bold text-slate-500">KG</span>
+                    </div>
+                  </div>
+                  {system2WeighingMethod === 'kumulatif' && (
+                    <div className="px-2.5 py-1.5 rounded bg-cyan-950/30 border border-cyan-500/25 text-[9.5px] font-mono text-cyan-300 flex justify-between">
+                      <span>TOTAL HOPPER AKUMULATIF:</span>
+                      <span className="font-black">
+                        {((parseInt(draftCapPrimary, 10) || 0) + (parseInt(draftCapSecondary, 10) || 0)).toLocaleString('id-ID')} KG
+                      </span>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="flex flex-col gap-1.5">
+                  <label className="text-[11px] font-sans font-extrabold text-[#00ffd0] uppercase">
+                    Kapasitas Maksimal Sekali Timbang (kg)
+                  </label>
+                  <div className="relative flex items-center bg-[#070b13] border border-slate-800 focus-within:border-[#00ffd0] rounded-[8px] h-[40px] px-3">
+                    <input
+                      type="number"
+                      min="1"
+                      step={editingScaleCapKey === 'air' ? '10' : '100'}
+                      value={draftCapPrimary}
+                      onChange={(e) => setDraftCapPrimary(e.target.value)}
+                      onKeyDown={(e) => { if (e.key === 'Enter') handleSaveInlineScaleCapacity(); }}
+                      autoFocus
+                      className="w-full bg-transparent text-white text-[14px] font-mono font-bold focus:outline-none pr-8"
+                    />
+                    <span className="text-[10px] font-mono font-bold text-slate-500">KG</span>
+                  </div>
+                </div>
+              )}
+
+              <p className="text-[9px] font-mono text-slate-400 leading-relaxed">
+                Perubahan otomatis tersinkron dengan menu Kapasitas Timbangan di Admin Dashboard dan langsung digunakan untuk penimbangan multi-tahap.
+              </p>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-800/70 select-none">
+                <button
+                  type="button"
+                  onClick={() => setEditingScaleCapKey(null)}
+                  className="px-4 py-1.5 bg-[#0c1220] hover:bg-slate-800 border border-slate-800 text-slate-400 hover:text-white rounded-[6px] text-[11px] font-bold transition-all cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveInlineScaleCapacity}
+                  className="px-4 py-1.5 bg-[#00e5ff] hover:bg-[#00ffd0] text-black rounded-[6px] text-[11.5px] font-extrabold flex items-center gap-1.5 transition-all cursor-pointer shadow-md"
+                >
+                  <Save size={13} />
+                  Simpan
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* HMI Admin Password Verification Modal */}
         {isHmiAdminOpen && (
@@ -12290,7 +14602,7 @@ export default function App() {
           </div>
           <div className={`grid gap-2 shrink-0 ${batchingPlantMode === 'SYSTEM_2' ? 'grid-cols-3' : 'grid-cols-4'}`}>
             {(batchingPlantMode === 'SYSTEM_2' ? [
-              { key: 'aggregate_combined', label: 'AGGREGATE (AKUMULATIF)', isCombined: true },
+              { key: 'aggregate_combined', label: system2WeighingMethod === 'independen' ? 'AGGREGATE (INDEPENDEN)' : 'AGGREGATE (AKUMULATIF)', isCombined: true },
               { key: 'semen', label: 'SEMEN (CEMENT)' },
               { key: 'air', label: 'AIR (WATER)' }
             ] : [
@@ -12330,12 +14642,29 @@ export default function App() {
               
               return (
                 <div key={key} className="bg-[#121c32]/50 border border-slate-800 rounded-[5px] p-3 shadow-md flex flex-col justify-between overflow-hidden relative min-h-[148px] transition-all duration-250">
-                  {/* Card Header (Target) */}
-                  <div className="flex justify-between items-center border-b border-slate-850 pb-1.5 select-none leading-none shrink-0">
+                  {/* Card Header (Material + Cap + Target) */}
+                  <div className="flex justify-between items-center gap-1.5 border-b border-slate-850 pb-1.5 select-none leading-none shrink-0">
                     <span className="text-[9px] font-sans font-black text-slate-400 uppercase tracking-widest truncate">{label}</span>
-                    <span className="text-[10px] font-mono font-black text-slate-400">
-                      TARGET: <span className="text-amber-400 font-extrabold">{item.target.toFixed(0)}</span> <span className="text-[7.5px] text-slate-500 font-bold">KG</span>
-                    </span>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => openScaleCapModal(key as 'pasir' | 'batu' | 'semen' | 'air' | 'aggregate_combined')}
+                        title="Klik untuk ubah kapasitas timbangan"
+                        className="px-1.5 py-0.5 rounded bg-[#070b13] hover:bg-cyan-950/70 border border-cyan-500/40 hover:border-[#00ffd0] text-[8.5px] font-mono font-black text-[#00ffd0] tracking-tight transition-all cursor-pointer flex items-center gap-1 shadow-[0_0_8px_rgba(0,255,208,0.12)] active:scale-95"
+                      >
+                        <span className="text-slate-400">CAP:</span>
+                        <span>
+                          {itemConf.isCombined
+                            ? (system2WeighingMethod === 'independen'
+                                ? `P ${scaleCapacities.pasir.toLocaleString('id-ID')} / B ${scaleCapacities.batu.toLocaleString('id-ID')}`
+                                : `${(scaleCapacities.pasir + scaleCapacities.batu).toLocaleString('id-ID')} KG`)
+                            : `${(scaleCapacities[key as 'pasir' | 'batu' | 'semen' | 'air'] || 0).toLocaleString('id-ID')} KG`}
+                        </span>
+                      </button>
+                      <span className="text-[10px] font-mono font-black text-slate-400">
+                        TARGET: <span className="text-amber-400 font-extrabold">{item.target.toFixed(0)}</span> <span className="text-[7.5px] text-slate-500 font-bold">KG</span>
+                      </span>
+                    </div>
                   </div>
                   
                   {/* Card Input/Value & LED/Jog Button Row */}
@@ -12365,14 +14694,14 @@ export default function App() {
                           <div className="flex flex-col items-center">
                             {batchingMode === 'SEMI_AUTO' ? (
                               <button
-                                onClick={() => { if (isRunning && !scales.pasir.isComplete) handleManualDeviceToggle('pasir1'); }}
-                                disabled={!isRunning || scales.pasir.isComplete}
+                                onClick={() => { if (isRunning && !scales.pasir.isComplete && scales.pasir.target > 0) handleManualDeviceToggle('pasir1'); }}
+                                disabled={!isRunning || scales.pasir.isComplete || scales.pasir.target <= 0}
                                 className={`py-1 px-1.5 flex items-center justify-center text-[7.5px] font-sans font-black tracking-tighter rounded transition-all duration-150 leading-none select-none uppercase shrink-0 border text-center cursor-pointer min-w-[28px] h-5
                                   ${semiAutoDosing.pasir1
                                     ? (gatePasir1SiloOpen
                                         ? 'bg-emerald-500 text-slate-950 border-emerald-450 font-black animate-pulse'
                                         : 'bg-amber-950/70 text-amber-300 border-amber-500/60 font-black')
-                                    : scales.pasir.isComplete || !isRunning
+                                    : scales.pasir.isComplete || scales.pasir.target <= 0 || !isRunning
                                       ? 'bg-slate-900 border-slate-950 text-slate-650 cursor-not-allowed font-medium'
                                       : 'bg-[#121c32] text-emerald-400 border-emerald-500/20 cursor-pointer hover:bg-emerald-500/10 hover:border-emerald-500/50'
                                   }`}
@@ -12381,16 +14710,16 @@ export default function App() {
                               </button>
                             ) : (
                               <button
-                                onMouseDown={() => { if (isRunning && !scales.pasir.isComplete) setJoggingPasir1(true); }}
+                                onMouseDown={() => { if (isRunning && !scales.pasir.isComplete && scales.pasir.target > 0) setJoggingPasir1(true); }}
                                 onMouseUp={() => setJoggingPasir1(false)}
                                 onMouseLeave={() => setJoggingPasir1(false)}
-                                onTouchStart={() => { if (isRunning && !scales.pasir.isComplete) setJoggingPasir1(true); }}
+                                onTouchStart={() => { if (isRunning && !scales.pasir.isComplete && scales.pasir.target > 0) setJoggingPasir1(true); }}
                                 onTouchEnd={() => setJoggingPasir1(false)}
-                                disabled={!isRunning || scales.pasir.isComplete}
+                                disabled={!isRunning || scales.pasir.isComplete || scales.pasir.target <= 0}
                                 className={`py-1 px-1.5 flex items-center justify-center text-[7.5px] font-sans font-black tracking-tighter rounded transition-all duration-150 leading-none select-none uppercase shrink-0 border text-center cursor-pointer min-w-[28px] h-5
                                   ${joggingPasir1
                                     ? 'bg-amber-500 text-black border-amber-400 font-extrabold animate-pulse'
-                                    : scales.pasir.isComplete || !isRunning
+                                    : scales.pasir.isComplete || scales.pasir.target <= 0 || !isRunning
                                       ? 'bg-slate-900 border-slate-950 text-slate-650 cursor-not-allowed font-medium'
                                       : 'bg-[#121c32] text-amber-500 border-amber-500/25 cursor-pointer hover:bg-amber-500/10'
                                   }`}
@@ -12407,14 +14736,14 @@ export default function App() {
                           <div className="flex flex-col items-center">
                             {batchingMode === 'SEMI_AUTO' ? (
                               <button
-                                onClick={() => { if (isRunning && !scales.pasir.isComplete) handleManualDeviceToggle('pasir2'); }}
-                                disabled={!isRunning || scales.pasir.isComplete}
+                                onClick={() => { if (isRunning && !scales.pasir.isComplete && scales.pasir.target > 0) handleManualDeviceToggle('pasir2'); }}
+                                disabled={!isRunning || scales.pasir.isComplete || scales.pasir.target <= 0}
                                 className={`py-1 px-1.5 flex items-center justify-center text-[8px] font-sans font-black tracking-tighter rounded transition-all duration-150 leading-none select-none uppercase shrink-0 border text-center cursor-pointer min-w-[28px] h-5
                                   ${semiAutoDosing.pasir2
                                     ? (gatePasir2SiloOpen
                                         ? 'bg-emerald-500 text-slate-950 border-emerald-450 font-black animate-pulse'
                                         : 'bg-amber-950/70 text-amber-300 border-amber-500/60 font-black')
-                                    : scales.pasir.isComplete || !isRunning
+                                    : scales.pasir.isComplete || scales.pasir.target <= 0 || !isRunning
                                       ? 'bg-slate-900 border-slate-950 text-slate-650 cursor-not-allowed font-medium'
                                       : 'bg-[#121c32] text-emerald-400 border-emerald-500/20 cursor-pointer hover:bg-emerald-500/10 hover:border-emerald-500/50'
                                   }`}
@@ -12423,16 +14752,16 @@ export default function App() {
                               </button>
                             ) : (
                               <button
-                                onMouseDown={() => { if (isRunning && !scales.pasir.isComplete) setJoggingPasir2(true); }}
+                                onMouseDown={() => { if (isRunning && !scales.pasir.isComplete && scales.pasir.target > 0) setJoggingPasir2(true); }}
                                 onMouseUp={() => setJoggingPasir2(false)}
                                 onMouseLeave={() => setJoggingPasir2(false)}
-                                onTouchStart={() => { if (isRunning && !scales.pasir.isComplete) setJoggingPasir2(true); }}
+                                onTouchStart={() => { if (isRunning && !scales.pasir.isComplete && scales.pasir.target > 0) setJoggingPasir2(true); }}
                                 onTouchEnd={() => setJoggingPasir2(false)}
-                                disabled={!isRunning || scales.pasir.isComplete}
+                                disabled={!isRunning || scales.pasir.isComplete || scales.pasir.target <= 0}
                                 className={`py-1 px-1.5 flex items-center justify-center text-[8px] font-sans font-black tracking-tighter rounded transition-all duration-150 leading-none select-none uppercase shrink-0 border text-center cursor-pointer min-w-[28px] h-5
                                   ${joggingPasir2
                                     ? 'bg-amber-500 text-black border-amber-400 font-extrabold animate-pulse'
-                                    : scales.pasir.isComplete || !isRunning
+                                    : scales.pasir.isComplete || scales.pasir.target <= 0 || !isRunning
                                       ? 'bg-slate-900 border-slate-950 text-slate-650 cursor-not-allowed font-medium'
                                       : 'bg-[#121c32] text-amber-500 border-amber-500/25 cursor-pointer hover:bg-amber-500/10'
                                   }`}
@@ -12449,14 +14778,14 @@ export default function App() {
                           <div className="flex flex-col items-center">
                             {batchingMode === 'SEMI_AUTO' ? (
                               <button
-                                onClick={() => { if (isRunning && !scales.batu.isComplete) handleManualDeviceToggle('batu1'); }}
-                                disabled={!isRunning || scales.batu.isComplete}
+                                onClick={() => { if (isRunning && !scales.batu.isComplete && scales.batu.target > 0) handleManualDeviceToggle('batu1'); }}
+                                disabled={!isRunning || scales.batu.isComplete || scales.batu.target <= 0}
                                 className={`py-1 px-1.5 flex items-center justify-center text-[7.5px] font-sans font-black tracking-tighter rounded transition-all duration-150 leading-none select-none uppercase shrink-0 border text-center cursor-pointer min-w-[28px] h-5
                                   ${semiAutoDosing.batu1
                                     ? (gateBatu1SiloOpen
                                         ? 'bg-emerald-500 text-slate-950 border-emerald-450 font-black animate-pulse'
                                         : 'bg-amber-950/70 text-amber-300 border-amber-500/60 font-black')
-                                    : scales.batu.isComplete || !isRunning
+                                    : scales.batu.isComplete || scales.batu.target <= 0 || !isRunning
                                       ? 'bg-slate-900 border-slate-950 text-slate-650 cursor-not-allowed font-medium'
                                       : 'bg-[#121c32] text-emerald-400 border-emerald-500/20 cursor-pointer hover:bg-emerald-500/10 hover:border-emerald-500/50'
                                   }`}
@@ -12465,16 +14794,16 @@ export default function App() {
                               </button>
                             ) : (
                               <button
-                                onMouseDown={() => { if (isRunning && !scales.batu.isComplete) setJoggingBatu1(true); }}
+                                onMouseDown={() => { if (isRunning && !scales.batu.isComplete && scales.batu.target > 0) setJoggingBatu1(true); }}
                                 onMouseUp={() => setJoggingBatu1(false)}
                                 onMouseLeave={() => setJoggingBatu1(false)}
-                                onTouchStart={() => { if (isRunning && !scales.batu.isComplete) setJoggingBatu1(true); }}
+                                onTouchStart={() => { if (isRunning && !scales.batu.isComplete && scales.batu.target > 0) setJoggingBatu1(true); }}
                                 onTouchEnd={() => setJoggingBatu1(false)}
-                                disabled={!isRunning || scales.batu.isComplete}
+                                disabled={!isRunning || scales.batu.isComplete || scales.batu.target <= 0}
                                 className={`py-1 px-1.5 flex items-center justify-center text-[7.5px] font-sans font-black tracking-tighter rounded transition-all duration-150 leading-none select-none uppercase shrink-0 border text-center cursor-pointer min-w-[28px] h-5
                                   ${joggingBatu1
                                     ? 'bg-amber-500 text-black border-amber-400 font-extrabold animate-pulse'
-                                    : scales.batu.isComplete || !isRunning
+                                    : scales.batu.isComplete || scales.batu.target <= 0 || !isRunning
                                       ? 'bg-slate-900 border-slate-950 text-slate-650 cursor-not-allowed font-medium'
                                       : 'bg-[#121c32] text-amber-500 border-amber-500/25 cursor-pointer hover:bg-amber-500/10'
                                   }`}
@@ -12491,14 +14820,14 @@ export default function App() {
                           <div className="flex flex-col items-center">
                             {batchingMode === 'SEMI_AUTO' ? (
                               <button
-                                onClick={() => { if (isRunning && !scales.batu.isComplete) handleManualDeviceToggle('batu2'); }}
-                                disabled={!isRunning || scales.batu.isComplete}
+                                onClick={() => { if (isRunning && !scales.batu.isComplete && scales.batu.target > 0) handleManualDeviceToggle('batu2'); }}
+                                disabled={!isRunning || scales.batu.isComplete || scales.batu.target <= 0}
                                 className={`py-1 px-1.5 flex items-center justify-center text-[7.5px] font-sans font-black tracking-tighter rounded transition-all duration-150 leading-none select-none uppercase shrink-0 border text-center cursor-pointer min-w-[28px] h-5
                                   ${semiAutoDosing.batu2
                                     ? (gateBatu2SiloOpen
                                         ? 'bg-emerald-500 text-slate-950 border-emerald-450 font-black animate-pulse'
                                         : 'bg-amber-950/70 text-amber-300 border-amber-500/60 font-black')
-                                    : scales.batu.isComplete || !isRunning
+                                    : scales.batu.isComplete || scales.batu.target <= 0 || !isRunning
                                       ? 'bg-slate-900 border-slate-950 text-slate-650 cursor-not-allowed font-medium'
                                       : 'bg-[#121c32] text-emerald-400 border-emerald-500/25 cursor-pointer hover:bg-emerald-500/10'
                                   }`}
@@ -12507,12 +14836,12 @@ export default function App() {
                               </button>
                             ) : (
                               <button
-                                onMouseDown={() => { if (isRunning && !scales.batu.isComplete) setJoggingBatu2(true); }}
+                                onMouseDown={() => { if (isRunning && !scales.batu.isComplete && scales.batu.target > 0) setJoggingBatu2(true); }}
                                 onMouseUp={() => setJoggingBatu2(false)}
                                 onMouseLeave={() => setJoggingBatu2(false)}
-                                onTouchStart={() => { if (isRunning && !scales.batu.isComplete) setJoggingBatu2(true); }}
+                                onTouchStart={() => { if (isRunning && !scales.batu.isComplete && scales.batu.target > 0) setJoggingBatu2(true); }}
                                 onTouchEnd={() => setJoggingBatu2(false)}
-                                disabled={!isRunning || scales.batu.isComplete}
+                                disabled={!isRunning || scales.batu.isComplete || scales.batu.target <= 0}
                                 className={`py-1 px-1.5 flex items-center justify-center text-[7.5px] font-sans font-black tracking-tighter rounded transition-all duration-150 leading-none select-none uppercase shrink-0 border text-center cursor-pointer min-w-[28px] h-5
                                   ${joggingBatu2
                                     ? 'bg-amber-500 text-black border-amber-400 font-extrabold animate-pulse'
@@ -12859,7 +15188,9 @@ export default function App() {
                   screwSemenActive={screwSemenActive}
                   valveWaterActive={valveWaterActive}
                   gatePasirHopperOpen={gatePasirHopperOpen}
+                  gatePasir2HopperOpen={gatePasir2HopperOpen}
                   gateBatuHopperOpen={gateBatuHopperOpen}
+                  gateBatu2HopperOpen={gateBatu2HopperOpen}
                   gateSemenHopperOpen={gateSemenHopperOpen}
                   gateWaterHopperOpen={gateWaterHopperOpen}
                   conveyorBottomActive={conveyorBottomActive}
@@ -12880,6 +15211,7 @@ export default function App() {
                   activeSiloSemen={activeSiloSemen}
                   activePins={activePins}
                   batchingPlantMode={batchingPlantMode}
+                  system2WeighingMethod={system2WeighingMethod}
                   waitingHopperEnabled={waitingHopperEnabled}
                   waitingHopperState={waitingHopperState}
                   waitingHopperGateOpen={waitingHopperGateOpen}
@@ -12905,6 +15237,9 @@ export default function App() {
                   onManualDeviceToggle={handleManualDeviceToggle}
                   batchingMode={batchingMode}
                   operationMode={operationMode}
+                  multiStageInfo={multiStageInfo}
+                  todayProductionSummary={todayProductionSummary}
+                  todayDateLabel={todayDateLabel}
                 />
               </div>
 
@@ -13187,9 +15522,11 @@ export default function App() {
               gatePasir1SiloOpen,
               gatePasir2SiloOpen,
               gatePasirHopperOpen,
+              gatePasir2HopperOpen,
               gateBatu1SiloOpen,
               gateBatu2SiloOpen,
               gateBatuHopperOpen,
+              gateBatu2HopperOpen,
               activeSiloSemen,
               screwSemenActive,
               gateSemenHopperOpen,

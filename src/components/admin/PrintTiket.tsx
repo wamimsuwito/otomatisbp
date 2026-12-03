@@ -45,6 +45,7 @@ interface BatchLog {
   productionMode?: string;
   startTime?: string;
   endTime?: string;
+  operatorName?: string;
   quarryPasir1?: string;
   quarryPasir2?: string;
   quarryBatu1?: string;
@@ -182,10 +183,10 @@ export const PrintTiket: React.FC<PrintTiketProps> = ({
     const actuals = log.actuals || defaultActuals;
 
     // Preserve historical quarry name context completely
-    const qPasir1 = log.quarryPasir1 !== undefined ? log.quarryPasir1 : (localStorage.getItem("quarry_pasir_1") || "");
-    const qPasir2 = log.quarryPasir2 !== undefined ? log.quarryPasir2 : (localStorage.getItem("quarry_pasir_2") || "");
-    const qBatu1 = log.quarryBatu1 !== undefined ? log.quarryBatu1 : (localStorage.getItem("quarry_batu_1") || "");
-    const qBatu2 = log.quarryBatu2 !== undefined ? log.quarryBatu2 : (localStorage.getItem("quarry_batu_2") || "");
+    const qPasir1 = log.quarryPasir1 ?? "";
+    const qPasir2 = log.quarryPasir2 ?? "";
+    const qBatu1 = log.quarryBatu1 ?? "";
+    const qBatu2 = log.quarryBatu2 ?? "";
 
     const labelPasir1 = qPasir1 ? `Pasir 1 / ${qPasir1}` : "Pasir 1";
     const labelPasir2 = qPasir2 ? `Pasir 2 / ${qPasir2}` : "Pasir 2";

@@ -75,9 +75,11 @@ export const TabletPage: React.FC = () => {
     gatePasir1SiloOpen: false,
     gatePasir2SiloOpen: false,
     gatePasirHopperOpen: false,
+    gatePasir2HopperOpen: false,
     gateBatu1SiloOpen: false,
     gateBatu2SiloOpen: false,
     gateBatuHopperOpen: false,
+    gateBatu2HopperOpen: false,
     activeSiloSemen: "Silo 1",
     screwSemenActive: false,
     gateSemenHopperOpen: false,
@@ -608,13 +610,19 @@ export const TabletPage: React.FC = () => {
                 />
               </div>
 
-              {/* dump pasir centered below */}
-              <div className="flex justify-center items-center pb-0.5">
+              {/* dump pasir 1 & 2 side-by-side */}
+              <div className="flex justify-around items-center px-1 pb-0.5">
                 <RoundButton
-                  label="dump pasir"
+                  label="dump pasir 1"
                   isActive={deviceStates.gatePasirHopperOpen}
                   isDisabled={mode !== "CONTROL" || deviceStates.isAuto}
                   onClick={() => sendToggleCommand('dischargePasir')}
+                />
+                <RoundButton
+                  label="dump pasir 2"
+                  isActive={!!deviceStates.gatePasir2HopperOpen}
+                  isDisabled={mode !== "CONTROL" || deviceStates.isAuto}
+                  onClick={() => sendToggleCommand('dischargePasir2')}
                 />
               </div>
             </div>
@@ -649,13 +657,19 @@ export const TabletPage: React.FC = () => {
                 />
               </div>
 
-              {/* dump batu centered below */}
-              <div className="flex justify-center items-center pb-0.5">
+              {/* dump batu 1 & 2 side-by-side */}
+              <div className="flex justify-around items-center px-1 pb-0.5">
                 <RoundButton
-                  label="dump batu"
+                  label="dump batu 1"
                   isActive={deviceStates.gateBatuHopperOpen}
                   isDisabled={mode !== "CONTROL" || deviceStates.isAuto}
                   onClick={() => sendToggleCommand('dischargeBatu')}
+                />
+                <RoundButton
+                  label="dump batu 2"
+                  isActive={!!deviceStates.gateBatu2HopperOpen}
+                  isDisabled={mode !== "CONTROL" || deviceStates.isAuto}
+                  onClick={() => sendToggleCommand('dischargeBatu2')}
                 />
               </div>
             </div>

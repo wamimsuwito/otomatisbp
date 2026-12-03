@@ -20,7 +20,8 @@ import {
   Truck,
   Layers,
   AlertOctagon,
-  UserX
+  UserX,
+  Scale
 } from "lucide-react";
 
 interface SidebarProps {
@@ -60,6 +61,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       { id: "Pengaturan Relay & Pintu Mixer", label: "Pengaturan Relay & Pintu Mixer", icon: Cpu },
       { id: "Setting Com dan Port", label: "Setting Com dan Port", icon: Cable },
       { id: "Setting", label: "Setting", icon: Settings },
+      { id: "Kapasitas Timbangan", label: "Kapasitas Timbangan", icon: Scale },
       { id: "Manajemen User", label: "Manajemen User", icon: Users },
       { id: "Joging Material", label: "Joging Material", icon: RefreshCw },
       { id: "Database Produksi", label: "Database Produksi", icon: Database },

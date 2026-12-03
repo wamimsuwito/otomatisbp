@@ -213,7 +213,7 @@ function createMainWindow() {
     movable: true,
     resizable: true,
     title: 'PT. Farika Riau Perkasa - SCADA Eksekusi & Monitoring (Layar 1)',
-    icon: path.join(__dirname, 'build/icon.png'),
+    icon: path.join(__dirname, process.platform === 'win32' ? 'build/icon.ico' : 'build/icon.png'),
     webPreferences: {
       nodeIntegration: false,
       contextIsolation: true,
@@ -278,7 +278,7 @@ function createMimicWindow() {
     movable: true,
     resizable: true,
     title: 'Mimic Control Panel - Batching Plant (Layar 2)',
-    icon: path.join(__dirname, 'build/icon.png'),
+    icon: path.join(__dirname, process.platform === 'win32' ? 'build/icon.ico' : 'build/icon.png'),
     webPreferences: {
       nodeIntegration: false,
       contextIsolation: true,

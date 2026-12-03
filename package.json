@@ -51,7 +51,8 @@
       "electron.cjs",
       "preload.cjs",
       "package.json",
-      "build/icon.png"
+      "build/icon.png",
+      "build/icon.ico"
     ],
     "win": {
       "target": [
@@ -68,13 +69,18 @@
       "shortcutName": "Lisa Batch Plant HMI",
       "artifactName": "Lisa BatchPlantHMI_Setup.exe",
       "uninstallDisplayName": "Lisa Batch Plant HMI",
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "installerHeaderIcon": "build/icon.ico",
       "runAfterFinish": true
     },
     "mac": {
-      "target": "dmg"
+      "target": "dmg",
+      "icon": "build/icon.png"
     },
     "linux": {
-      "target": "AppImage"
+      "target": "AppImage",
+      "icon": "build/icon.png"
     }
   }
 }

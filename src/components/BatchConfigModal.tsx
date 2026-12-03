@@ -13,6 +13,7 @@ interface BatchConfigModalProps {
   onClose: () => void;
   siloWeights?: number[];
   jumlahSilo?: number;
+  maxMixingCapacity?: number;
   onConfirm: (config: {
     recipe: Recipe;
     volume: number;
@@ -32,6 +33,7 @@ export const BatchConfigModal: React.FC<BatchConfigModalProps> = ({
   onClose,
   siloWeights,
   jumlahSilo = 6,
+  maxMixingCapacity = 3.5,
   onConfirm,
 }) => {
   // State variables for fields
@@ -77,14 +79,14 @@ export const BatchConfigModal: React.FC<BatchConfigModalProps> = ({
     if (!isMixingOverridden) {
       const volNum = parseFloat(volume);
       if (!isNaN(volNum) && volNum > 0) {
-        // Mixer Twin Shaft memiliki kapasitas maksimal: 3.5 m³ per mixing
-        const autoMixing = Math.ceil(volNum / 3.5);
+        const capMix = maxMixingCapacity > 0 ? maxMixingCapacity : 3.5;
+        const autoMixing = Math.ceil(volNum / capMix);
         setJumlahMixing(autoMixing.toString());
       } else {
         setJumlahMixing("");
       }
     }
-  }, [volume, isMixingOverridden]);
+  }, [volume, isMixingOverridden, maxMixingCapacity]);
 
   // Validation
   const missingFields: string[] = [];

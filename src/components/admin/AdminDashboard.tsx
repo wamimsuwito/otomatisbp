@@ -35,7 +35,8 @@ import {
   Laptop,
   Building2,
   Save,
-  CheckCircle2
+  CheckCircle2,
+  Scale
 } from "lucide-react";
 
 interface BatchLog {
@@ -66,6 +67,14 @@ interface BatchLog {
   lokasi?: string;
   noKendaraan?: string;
   sopir?: string;
+  productionMode?: string;
+  startTime?: string;
+  endTime?: string;
+  operatorName?: string;
+  quarryPasir1?: string;
+  quarryPasir2?: string;
+  quarryBatu1?: string;
+  quarryBatu2?: string;
 }
 
 interface FlowControlSetting {
@@ -126,6 +135,8 @@ interface AdminDashboardProps {
   driverBtnPressed?: boolean;
   setDriverBtnPressed?: React.Dispatch<React.SetStateAction<boolean>>;
   airPressure?: number;
+  system2WeighingMethod?: 'kumulatif' | 'independen';
+  setSystem2WeighingMethod?: React.Dispatch<React.SetStateAction<'kumulatif' | 'independen'>>;
 }
 
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({
@@ -136,6 +147,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   activePins,
   batchingPlantMode = 'SYSTEM_1',
   setBatchingPlantMode,
+  system2WeighingMethod = 'kumulatif',
+  setSystem2WeighingMethod,
   flowControlGates,
   setFlowControlGates,
   waitingHopperEnabled = false,
@@ -192,7 +205,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
     return "Dashboard";
   });
-  const [settingTab, setSettingTab] = useState<'system' | 'capacity'>('system');
 
   // Local plant identity form states linked to syncService
   const [plantIdState, setPlantIdState] = useState(() => localStorage.getItem("plant_id") || "PKU01");
@@ -223,6 +235,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     batu2: { gateOnTime: 1000, gateOffTime: 1000 },
   };
   const [draftBatchingMode, setDraftBatchingMode] = useState<'SYSTEM_1' | 'SYSTEM_2' | 'SYSTEM_3'>(batchingPlantMode);
+  const [draftSystem2WeighingMethod, setDraftSystem2WeighingMethod] = useState<'kumulatif' | 'independen'>(system2WeighingMethod);
   const [draftFlowControlGates, setDraftFlowControlGates] = useState<FlowControlGatesConfig>(flowControlGates || defaultGates);
   const [draftWaitingHopperEnabled, setDraftWaitingHopperEnabled] = useState<boolean>(waitingHopperEnabled);
   const [draftWaitingHopperPulseOn, setDraftWaitingHopperPulseOn] = useState<number>(waitingHopperPulseOn);
@@ -235,6 +248,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   useEffect(() => {
     setDraftBatchingMode(batchingPlantMode);
   }, [batchingPlantMode]);
+  useEffect(() => {
+    setDraftSystem2WeighingMethod(system2WeighingMethod);
+  }, [system2WeighingMethod]);
   useEffect(() => {
     if (flowControlGates) setDraftFlowControlGates(flowControlGates);
   }, [flowControlGates]);
@@ -262,6 +278,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const isSystemDirty =
     draftBatchingMode !== batchingPlantMode ||
+    draftSystem2WeighingMethod !== system2WeighingMethod ||
     JSON.stringify(draftFlowControlGates) !== JSON.stringify(flowControlGates || defaultGates) ||
     draftWaitingHopperEnabled !== waitingHopperEnabled ||
     draftWaitingHopperPulseOn !== waitingHopperPulseOn ||
@@ -273,6 +290,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const handleSaveSystemSettings = () => {
     setBatchingPlantMode?.(draftBatchingMode);
+    setSystem2WeighingMethod?.(draftSystem2WeighingMethod);
     setFlowControlGates?.(draftFlowControlGates);
     setWaitingHopperEnabled?.(draftWaitingHopperEnabled);
     setWaitingHopperPulseOn?.(draftWaitingHopperPulseOn);
@@ -283,6 +301,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setJumlahSilo?.(draftJumlahSilo);
 
     localStorage.setItem('batching_plant_mode', draftBatchingMode);
+    localStorage.setItem('system2_weighing_method', draftSystem2WeighingMethod);
     localStorage.setItem('flow_control_gates_config', JSON.stringify(draftFlowControlGates));
     localStorage.setItem('waiting_hopper_enabled', draftWaitingHopperEnabled ? 'true' : 'false');
     localStorage.setItem('waiting_hopper_pulse_on', draftWaitingHopperPulseOn.toString());
@@ -782,45 +801,22 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         return (
           <div className="flex-1 bg-[#0b1329]/85 border border-[#1e293b]/80 rounded-[6px] p-6 flex flex-col justify-between overflow-y-auto scrollbar-thin">
             <div className="space-y-6">
-              {/* Header Title with Tab Switcher */}
+              {/* Header Title */}
               <div className="flex items-center justify-between gap-4 border-b border-slate-800 pb-3 flex-wrap">
                 <div className="flex items-center gap-2.5 text-[#00ffd0]">
                   <Settings size={20} className="animate-pulse" />
                   <h4 className="text-sm font-sans font-black tracking-widest uppercase">
-                    {settingTab === 'system' ? "PENGATURAN TIPE SISTEM BATCHING PLANT" : "PENGATURAN KAPASITAS TIMBANGAN"}
+                    PENGATURAN TIPE SISTEM BATCHING PLANT
                   </h4>
                 </div>
-                
-                {/* Visual Tab Switcher */}
-                <div className="flex bg-[#05080e] p-1 border border-slate-800 rounded">
-                  <button
-                    onClick={() => setSettingTab('system')}
-                    className={`text-[9.5px] font-mono font-black uppercase px-2.5 py-1 rounded transition-all cursor-pointer ${
-                      settingTab === 'system'
-                        ? 'bg-[#00ffd0]/10 border border-[#00ffd0]/30 text-[#00ffd0] font-extrabold shadow-[0_0_8px_rgba(0,255,208,0.1)]'
-                        : 'bg-transparent text-slate-500 hover:text-slate-300 font-bold'
-                    }`}
-                  >
-                    Tipe Sistem & Hopper
-                  </button>
-                  <button
-                    onClick={() => setSettingTab('capacity')}
-                    className={`text-[9.5px] font-mono font-black uppercase px-2.5 py-1 rounded transition-all cursor-pointer flex items-center gap-1 ${
-                      settingTab === 'capacity'
-                        ? 'bg-[#00ffd0]/10 border border-[#00ffd0]/30 text-[#00ffd0] font-extrabold shadow-[0_0_8px_rgba(0,255,208,0.1)]'
-                        : 'bg-transparent text-slate-500 hover:text-slate-300 font-bold'
-                    }`}
-                  >
-                    Kapasitas Timbangan
-                  </button>
-                </div>
+                <span className="text-[9.5px] font-mono font-bold text-slate-400 uppercase px-2.5 py-1 rounded bg-[#05080e] border border-slate-800">
+                  Tipe Sistem &amp; Hopper
+                </span>
               </div>
 
-              {settingTab === 'system' ? (
-                <>
-                  <p className="text-[10px] font-mono text-slate-400 uppercase leading-relaxed max-w-2xl">
-                    Konfigurasi ini menentukan diagram SCADA, jalur pipa timbangan, rute konveyor, sensor loadcell sisa berat material, serta logika penimbangan aggregate paralel/serial dan kendali pulse flow gate.
-                  </p>
+              <p className="text-[10px] font-mono text-slate-400 uppercase leading-relaxed max-w-2xl">
+                Konfigurasi ini menentukan diagram SCADA, jalur pipa timbangan, rute konveyor, sensor loadcell sisa berat material, serta logika penimbangan aggregate paralel/serial dan kendali pulse flow gate.
+              </p>
 
               {/* System Selector Card */}
               <div className="bg-[#060a12]/80 border border-slate-800/80 rounded-[5px] p-4 space-y-4">
@@ -848,7 +844,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <span className="text-[#00ffd0] font-bold">DESKRIPSI INTEGRASI SISTEM:</span>
                   {draftBatchingMode === 'SYSTEM_1' && (
                     <p className="text-slate-400">
-                      Sistem Multi-Hopper konvensional. Pasir dan Batu ditimbang secara bersamaan (paralel) menggunakan 2 hopper timbangan terpisah dengan indikator pembacaan mandiri dari sensor loadcell.
+                      Sistem Multi-Hopper 2 Pintu Discharge (Pasir 2 Pintu & Batu 2 Pintu). Pintu 1 buka hingga turun 50% (atau otomatis pindah ke Pintu 2 jika aliran terhenti/stagnan). Pada sisa 20% target, kedua pintu terbuka bersamaan disertai Vibrator (3 detik ON / 1 detik OFF) hingga kosong (≤ 20 kg aggregate; ≤ 5 kg/L semen & air).
                     </p>
                   )}
                   {draftBatchingMode === 'SYSTEM_2' && (
@@ -863,6 +859,65 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   )}
                 </div>
               </div>
+
+              {/* Config options for System 2: Kumulatif vs Independen */}
+              {draftBatchingMode === 'SYSTEM_2' && (
+                <div className="bg-[#060a12]/80 border border-cyan-900/40 rounded-[5px] p-4 space-y-4">
+                  <div className="flex items-center justify-between border-b border-cyan-950/70 pb-2.5 flex-wrap gap-3">
+                    <div className="flex flex-col">
+                      <span className="text-[10px] font-sans font-black text-[#00ffd0] uppercase tracking-wider">
+                        METODE PENIMBANGAN SYSTEM 2 (1 TIMBANGAN TUNGGAL)
+                      </span>
+                      <span className="text-[8.5px] font-mono text-slate-500 uppercase mt-0.5">
+                        PILIH CARA KERJA TIMBANGAN AGGREGATE TUNGGAL: AKUMULATIF BERSAMAAN ATAU INDEPENDEN BERGANTIAN.
+                      </span>
+                    </div>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDraftSystem2WeighingMethod('kumulatif');
+                          setSystemSettingSavedMsg(null);
+                        }}
+                        className={`text-[9.5px] font-black px-3.5 py-1.5 rounded transition-all cursor-pointer select-none font-mono uppercase ${
+                          draftSystem2WeighingMethod === 'kumulatif'
+                            ? 'bg-[#00ffd0] hover:bg-[#00e5ff] text-black shadow-[0_0_10px_rgba(0,255,208,0.25)]'
+                            : 'bg-[#121c32] hover:bg-slate-800 text-slate-400 border border-slate-800 font-bold'
+                        }`}
+                      >
+                        MODE KUMULATIF
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDraftSystem2WeighingMethod('independen');
+                          setSystemSettingSavedMsg(null);
+                        }}
+                        className={`text-[9.5px] font-black px-3.5 py-1.5 rounded transition-all cursor-pointer select-none font-mono uppercase ${
+                          draftSystem2WeighingMethod === 'independen'
+                            ? 'bg-amber-400 hover:bg-amber-300 text-black shadow-[0_0_10px_rgba(251,191,36,0.25)]'
+                            : 'bg-[#121c32] hover:bg-slate-800 text-slate-400 border border-slate-800 font-bold'
+                        }`}
+                      >
+                        MODE INDEPENDEN
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="p-3 bg-slate-900/30 border border-slate-850/55 rounded text-[10px] font-mono uppercase space-y-1.5 leading-relaxed">
+                    <span className="text-cyan-400 font-bold block">ALUR KERJA METODE DIPILIH:</span>
+                    {draftSystem2WeighingMethod === 'kumulatif' ? (
+                      <p className="text-slate-400 normal-case leading-normal">
+                        <strong className="text-[#00ffd0]">Mode Kumulatif:</strong> Pasir 1 → Pasir 2 → Batu 1 → Batu 2 ditimbang berurutan menumpuk ke dalam 1 timbangan aggregate, lalu di-<em>discharge</em> bersamaan ke konveyor/mixer (atau Waiting Hopper).
+                      </p>
+                    ) : (
+                      <p className="text-slate-400 normal-case leading-normal">
+                        <strong className="text-amber-300">Mode Independen:</strong> Pertama sistem menimbang <strong className="text-slate-200">Pasir saja</strong> (Pasir 1 + Pasir 2), lalu <em>discharge</em> Pasir hingga timbangan kosong (0 kg). Pada mode tanpa Waiting Hopper, saat Pasir mulai <em>discharge</em> ke Twin Shaft Mixer maka Air &amp; Semen langsung ikut <em>discharge</em> sesuai timer Urutan Mixing. Setelah timbangan kosong, sistem otomatis menimbang <strong className="text-slate-200">Batu saja</strong> (Batu 1 + Batu 2) lalu <em>discharge</em> ke mixer sebelum pengadukan dimulai.
+                      </p>
+                    )}
+                  </div>
+                </div>
+              )}
 
               {/* Config fields for System 3 if selected */}
               {draftBatchingMode === 'SYSTEM_3' && (
@@ -1235,21 +1290,41 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </div>
                 )}
               </div>
-            </>
-          ) : (
+            </div>
+
+            <div className="mt-6 bg-[#0c1220] border-t border-slate-850/50 pt-4 flex justify-between text-[8px] font-mono text-slate-500 uppercase select-none">
+              <span>Mencakup 3 Modul Model Dinamis PLC</span>
+              <span>SINKRONISASI AKTIF LUAR JARINGAN</span>
+            </div>
+          </div>
+        );
+
+      case "Kapasitas Timbangan":
+        return (
+          <div className="flex-1 bg-[#0b1329]/85 border border-[#1e293b]/80 rounded-[6px] p-6 flex flex-col justify-between overflow-y-auto scrollbar-thin">
             <div className="space-y-6">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <p className="text-[10px] font-mono text-slate-400 uppercase leading-relaxed max-w-2xl">
-                  Nilai kapasitas timbangan adalah rasio absolut pembagi level visualisasi SCADA (Maximum Scale Capacity) guna memastikan penunjukan grafis sesuai spesifikasi fisik loadcell di lapangan.
-                </p>
+              {/* Header Title */}
+              <div className="flex items-center justify-between gap-4 border-b border-slate-800 pb-3 flex-wrap">
+                <div className="flex items-center gap-2.5 text-[#00ffd0]">
+                  <Scale size={20} className="animate-pulse" />
+                  <h4 className="text-sm font-sans font-black tracking-widest uppercase">
+                    KAPASITAS TIMBANGAN &amp; LOGIKA MULTI-TIMBANG
+                  </h4>
+                </div>
                 <div className="px-3 py-1.5 rounded bg-cyan-950/40 border border-cyan-800/60 text-[9.5px] font-mono font-black text-cyan-300 uppercase">
                   {batchingPlantMode === 'SYSTEM_2'
-                    ? `MODE 2 AKTIF — AKUMULATIF AGGREGATE: ${((draftCapacities?.pasir ?? 5000) + (draftCapacities?.batu ?? 5000)).toLocaleString('id-ID')} KG`
+                    ? (system2WeighingMethod === 'independen'
+                        ? `MODE 2 INDEPENDEN — KAPASITAS PASIR ${(draftCapacities?.pasir ?? 5000).toLocaleString('id-ID')} KG / BATU ${(draftCapacities?.batu ?? 5000).toLocaleString('id-ID')} KG`
+                        : `MODE 2 KUMULATIF — AKUMULATIF AGGREGATE: ${((draftCapacities?.pasir ?? 5000) + (draftCapacities?.batu ?? 5000)).toLocaleString('id-ID')} KG`)
                     : batchingPlantMode === 'SYSTEM_3'
                       ? 'MODE 3 AKTIF — LOSS-IN-WEIGHT (PASIR 15.000 KG / BATU 20.000 KG)'
                       : 'MODE 1 AKTIF — TIMBANGAN TERPISAH'}
                 </div>
               </div>
+
+              <p className="text-[10px] font-mono text-slate-400 uppercase leading-relaxed max-w-3xl">
+                Nilai kapasitas timbangan di bawah menjadi referensi langsung logika alur kerja penimbangan otomatis SCADA serta pembagi level visualisasi loadcell. Jika kebutuhan material dalam 1 kali mixing melebihi kapasitas timbangan, sistem otomatis memecah penimbangan &amp; discharge menjadi beberapa tahap sebelum Twin Shaft Mixer melakukan pengadukan.
+              </p>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
                 {/* Pasir */}
@@ -1262,7 +1337,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <span className="text-[7.5px] font-mono text-slate-500 font-bold uppercase">SAND SCALE</span>
                   </div>
                   <div className="space-y-2">
-                    <label className="text-[8.5px] font-mono text-slate-400 uppercase font-black block">Spesifikasi Kapasitas (kg)</label>
+                    <label className="text-[8.5px] font-mono text-slate-400 uppercase font-black block">Spesifikasi Kapasitas Maksimal (kg)</label>
                     <div className="relative">
                       <input
                         type="number"
@@ -1282,7 +1357,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <p className="text-[8px] font-mono text-slate-500 normal-case leading-relaxed">
                     {batchingPlantMode === 'SYSTEM_3'
                       ? 'Kapasitas total grup bin pasir pada Mode 3 Loss-In-Weight (Default: 15.000 kg).'
-                      : 'Kapasitas ini digunakan sebagai pembagi maksimum untuk menghitung tinggi level tumpukan pasir pada diagram utama (Default Mode 1 & 2: 5.000 kg).'}
+                      : 'Referensi batas atas sekali timbang pasir. Contoh: jika 1 mixing butuh 2.700 kg dan kapasitas 2.000 kg, sistem menimbang 2.000 kg lalu discharge, lalu menimbang sisa 700 kg dan discharge sebelum mixing.'}
                   </p>
                 </div>
 
@@ -1296,7 +1371,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <span className="text-[7.5px] font-mono text-slate-500 font-bold uppercase">STONE SCALE</span>
                   </div>
                   <div className="space-y-2">
-                    <label className="text-[8.5px] font-mono text-slate-404 uppercase font-black block">Spesifikasi Kapasitas (kg)</label>
+                    <label className="text-[8.5px] font-mono text-slate-404 uppercase font-black block">Spesifikasi Kapasitas Maksimal (kg)</label>
                     <div className="relative">
                       <input
                         type="number"
@@ -1316,7 +1391,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <p className="text-[8px] font-mono text-slate-500 normal-case leading-relaxed">
                     {batchingPlantMode === 'SYSTEM_3'
                       ? 'Kapasitas total grup bin batu pada Mode 3 Loss-In-Weight (Default: 20.000 kg).'
-                      : 'Kapasitas ini digunakan sebagai pembagi maksimum untuk menghitung tinggi level tumpukan batu pada diagram utama (Default Mode 1 & 2: 5.000 kg).'}
+                      : (batchingPlantMode === 'SYSTEM_2' && system2WeighingMethod === 'independen'
+                          ? 'Referensi batas atas sekali timbang batu/split saat Mode 2 Independen aktif (Pasir & Batu ditimbang bergantian sampai kosong). Otomatis multi-timbang jika melebihi kapasitas.'
+                          : 'Referensi batas atas sekali timbang batu/split. Pada Mode 2 (Kumulatif), kapasitas hopper gabungan dihitung dari Pasir + Batu. Otomatis multi-timbang jika target melebihi kapasitas.')}
                   </p>
                 </div>
 
@@ -1330,7 +1407,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <span className="text-[7.5px] font-mono text-slate-500 font-bold uppercase">CEMENT SCALE</span>
                   </div>
                   <div className="space-y-2">
-                    <label className="text-[8.5px] font-mono text-slate-404 uppercase font-black block">Spesifikasi Kapasitas (kg)</label>
+                    <label className="text-[8.5px] font-mono text-slate-404 uppercase font-black block">Spesifikasi Kapasitas Maksimal (kg)</label>
                     <div className="relative">
                       <input
                         type="number"
@@ -1348,7 +1425,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </div>
                   </div>
                   <p className="text-[8px] font-mono text-slate-500 normal-case leading-relaxed">
-                    Kapasitas ini digunakan sebagai pembagi maksimum untuk menghitung tinggi level pengisian tabung timbangan semen (Default: 2.000 kg).
+                    Kapasitas maksimum tabung timbangan semen sekali timbang (Default: 2.000 kg). Sistem juga mendukung multi-timbang jika target semen melebihi kapasitas ini.
                   </p>
                 </div>
 
@@ -1362,7 +1439,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <span className="text-[7.5px] font-mono text-slate-500 font-bold uppercase">WATER SCALE</span>
                   </div>
                   <div className="space-y-2">
-                    <label className="text-[8.5px] font-mono text-slate-404 uppercase font-black block">Spesifikasi Kapasitas (kg)</label>
+                    <label className="text-[8.5px] font-mono text-slate-404 uppercase font-black block">Spesifikasi Kapasitas Maksimal (kg)</label>
                     <div className="relative">
                       <input
                         type="number"
@@ -1380,7 +1457,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </div>
                   </div>
                   <p className="text-[8px] font-mono text-slate-500 normal-case leading-relaxed">
-                    Kapasitas ini digunakan sebagai pembagi maksimum untuk menghitung tinggi level air dalam tabung timbangan air (Default: 1.000 kg).
+                    Kapasitas maksimum tabung timbangan air sekali timbang (Default: 1.000 kg). Sistem juga mendukung multi-timbang jika target air melebihi kapasitas ini.
                   </p>
                 </div>
 
@@ -1446,12 +1523,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </div>
                   </div>
                   <p className="text-[8px] font-mono text-slate-500 normal-case leading-relaxed">
-                    Kapasitas maksimum pengadukan beton basah aman (Default: 3.5 m³) agar material tidak meluber melampaui batas geometric mixer.
+                    Kapasitas maksimum beton basah aman per 1x pengadukan Twin Shaft Mixer (Default: 3.5 m³). Digunakan untuk menghitung otomatis jumlah mixing pada form Konfigurasi Batch.
                   </p>
                 </div>
               </div>
 
-              {/* Save Bar for Kapasitas Timbangan Tab */}
+              {/* Save Bar for Kapasitas Timbangan */}
               <div className="bg-[#060a12]/95 border border-slate-800 rounded-[5px] p-4 flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5 flex-wrap">
                   <button
@@ -1477,24 +1554,22 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </div>
 
               {/* Informational Guidelines Banner */}
-              <div className="bg-[#050912]/80 border border-slate-900 rounded-[5px] p-4 text-[10px] font-mono uppercase space-y-2 leading-relaxed shadow-md">
-                <span className="text-[#00ffd0] font-bold block">INFO REKAYASA SISTEM SCADA:</span>
+              <div className="bg-[#050912]/80 border border-slate-900 rounded-[5px] p-4 text-[10px] font-mono uppercase space-y-2.5 leading-relaxed shadow-md">
+                <span className="text-[#00ffd0] font-bold block">ALUR KERJA MULTI-TIMBANG &amp; REKAYASA SCADA:</span>
                 <p className="text-slate-400 normal-case leading-relaxed">
-                  Semua visualisasi level filling dan level material timbangan dihitung secara matematis proporsional berdasarkan kapasitas maksimum yang diset di atas. Formula SCADA:
+                  1. <strong className="text-slate-200">Multi-Stage Weighing Otomatis:</strong> Jika target material per 1x mixing melebihi kapasitas timbangan (misal target Pasir 2.700 kg &gt; kapasitas 2.000 kg), sistem otomatis menimbang tahap 1 (2.000 kg) lalu discharge hingga timbangan kosong, kemudian menimbang sisa kekurangan tahap 2 (700 kg) lalu discharge sebelum proses mixing dimulai. Total aktual (2.000 + 700 = 2.700 kg) diakumulasi otomatis ke laporan produksi &amp; tiket cetak.
+                </p>
+                <p className="text-slate-400 normal-case leading-relaxed">
+                  2. <strong className="text-slate-200">Skala Visualisasi Loadcell:</strong> Semua grafik tinggi material di hopper dihitung proporsional terhadap kapasitas maksimal di atas:
                 </p>
                 <div className="p-2.5 bg-slate-950 rounded text-center text-[#00ffd0] text-xs font-bold border border-slate-800 font-mono tracking-wider">
                   TINGGI FILLING LEVEL ANIMASI (%) = (BERAT AKTUAL / KAPASITAS TIMBANGAN) x 100%
                 </div>
-                <p className="text-slate-500 text-[9px] lowercase leading-normal text-left">
-                  * perubahan kapasitas ini akan tersimpan permanen setelah menekan tombol Simpan dan disinkronkan ke seluruh visualisasi timbangan (System 1, System 2, dan System 3).
-                </p>
               </div>
             </div>
-          )}
-        </div>
 
-        <div className="mt-6 bg-[#0c1220] border-t border-slate-850/50 pt-4 flex justify-between text-[8px] font-mono text-slate-500 uppercase select-none">
-              <span>Mencakup 3 Modul Model Dinamis PLC</span>
+            <div className="mt-6 bg-[#0c1220] border-t border-slate-850/50 pt-4 flex justify-between text-[8px] font-mono text-slate-500 uppercase select-none">
+              <span>Referensi Logika Multi-Timbang Aktif</span>
               <span>SINKRONISASI AKTIF LUAR JARINGAN</span>
             </div>
           </div>

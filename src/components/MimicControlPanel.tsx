@@ -5,9 +5,11 @@ export interface MimicPanelState {
   gatePasir1SiloOpen: boolean;
   gatePasir2SiloOpen: boolean;
   gatePasirHopperOpen: boolean;
+  gatePasir2HopperOpen?: boolean;
   gateBatu1SiloOpen: boolean;
   gateBatu2SiloOpen: boolean;
   gateBatuHopperOpen: boolean;
+  gateBatu2HopperOpen?: boolean;
   activeSiloSemen: string;
   screwSemenActive: boolean;
   gateSemenHopperOpen: boolean;
@@ -50,9 +52,11 @@ const DEFAULT_MIMIC_STATE: MimicPanelState = {
   gatePasir1SiloOpen: false,
   gatePasir2SiloOpen: false,
   gatePasirHopperOpen: false,
+  gatePasir2HopperOpen: false,
   gateBatu1SiloOpen: false,
   gateBatu2SiloOpen: false,
   gateBatuHopperOpen: false,
+  gateBatu2HopperOpen: false,
   activeSiloSemen: "Silo 1",
   screwSemenActive: false,
   gateSemenHopperOpen: false,
@@ -999,13 +1003,13 @@ export const MimicControlPanel: React.FC<MimicControlPanelProps> = ({
             <IndustrialPushButton
               label="DUMP PASIR 2"
               color="red"
-              active={panelState.gatePasirHopperOpen}
+              active={!!panelState.gatePasir2HopperOpen}
               hwActive={!!hwButtons.dump_pasir_2}
               disabled={isControlsLocked}
               momentary={false}
-              onPressStart={() => dispatchDeviceAction("dischargePasir", true)}
-              onPressEnd={() => dispatchDeviceAction("dischargePasir", false)}
-              onToggle={() => dispatchDeviceAction("dischargePasir")}
+              onPressStart={() => dispatchDeviceAction("dischargePasir2", true)}
+              onPressEnd={() => dispatchDeviceAction("dischargePasir2", false)}
+              onToggle={() => dispatchDeviceAction("dischargePasir2")}
             />
             <IndustrialPushButton
               label="DUMP BATU 1"
@@ -1021,13 +1025,13 @@ export const MimicControlPanel: React.FC<MimicControlPanelProps> = ({
             <IndustrialPushButton
               label="DUMP BATU 2"
               color="red"
-              active={panelState.gateBatuHopperOpen}
+              active={!!panelState.gateBatu2HopperOpen}
               hwActive={!!hwButtons.dump_batu_2}
               disabled={isControlsLocked}
               momentary={false}
-              onPressStart={() => dispatchDeviceAction("dischargeBatu", true)}
-              onPressEnd={() => dispatchDeviceAction("dischargeBatu", false)}
-              onToggle={() => dispatchDeviceAction("dischargeBatu")}
+              onPressStart={() => dispatchDeviceAction("dischargeBatu2", true)}
+              onPressEnd={() => dispatchDeviceAction("dischargeBatu2", false)}
+              onToggle={() => dispatchDeviceAction("dischargeBatu2")}
             />
             <IndustrialPushButton
               label="KOMPRESOR"

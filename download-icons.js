@@ -96,23 +96,21 @@ function compilePngToIco(srcPngPath, destIcoPath) {
 async function start() {
   console.log('HMI Packager: Initializing packaging assets...');
 
-  // 1. Determine if a custom icon.png already exists
+  // 1. Check if custom batching plant icon.png already exists
   let pngExists = fs.existsSync(pngPath);
 
   if (pngExists) {
-    console.log('✓ Found custom icon.png in build folder. Packaging local logo...');
+    console.log('✓ Found custom batching plant icon.png in build folder.');
   } else {
-    // Attempt download of high-quality fallback PNG
-    console.log('No custom icon.png found. Fetching industrial design launcher template...');
+    console.log('No custom icon.png found. Attempting to download fallback icon...');
     try {
       await downloadFile(FALLBACK_PNG_URL, pngPath);
-      console.log('✓ Downloaded high-resolution industrial template icon!');
+      console.log('✓ Downloaded industrial template icon!');
       pngExists = true;
     } catch (err) {
-      console.log(`Fallback download failed (${err.message}). Generating synthetic launcher icon...`);
+      console.log(`Fallback download failed (${err.message}). Using synthetic launcher icon...`);
       try {
         fs.writeFileSync(pngPath, Buffer.from(BASE64_FALLBACK_PNG, 'base64'));
-        console.log('✓ Created fallback launcher template icon.');
         pngExists = true;
       } catch (writeErr) {
         console.error('Failed to write fallback icon:', writeErr.message);
@@ -120,28 +118,35 @@ async function start() {
     }
   }
 
-  // 2. Generate the .ico using our custom professional PNG wrapper code
-  if (pngExists) {
+  // 2. Preserve existing multi-resolution build/icon.ico if present; only compile if missing
+  if (fs.existsSync(icoPath) && fs.statSync(icoPath).size > 1000) {
+    console.log('✓ Found existing multi-resolution build/icon.ico. Preserving crisp desktop icon...');
+  } else if (pngExists) {
     compilePngToIco(pngPath, icoPath);
   } else {
     console.error('⚠ Error: Could not prepare PNG file. Cannot generate .ico file.');
   }
 
-  // 3. Generate PWA launcher icons inside the /public directory for Android PWA compliance
+  // 3. Ensure PWA launcher icons exist inside /public without overwriting properly sized icons
   try {
     const publicDir = path.join(process.cwd(), 'public');
     if (!fs.existsSync(publicDir)) {
       fs.mkdirSync(publicDir, { recursive: true });
     }
-    
-    // Read the compiled build image if available, else fallback
+
+    const icon192Path = path.join(publicDir, 'icon-192.png');
+    const icon512Path = path.join(publicDir, 'icon-512.png');
     const finalPngBuffer = pngExists ? fs.readFileSync(pngPath) : Buffer.from(BASE64_FALLBACK_PNG, 'base64');
-    
-    fs.writeFileSync(path.join(publicDir, 'icon-192.png'), finalPngBuffer);
-    fs.writeFileSync(path.join(publicDir, 'icon-512.png'), finalPngBuffer);
-    console.log('✓ Cloned raw binary PNG launcher icons in /public/ for professional PWA setup!');
+
+    if (!fs.existsSync(icon192Path) || fs.statSync(icon192Path).size < 1000) {
+      fs.writeFileSync(icon192Path, finalPngBuffer);
+    }
+    if (!fs.existsSync(icon512Path) || fs.statSync(icon512Path).size < 1000) {
+      fs.writeFileSync(icon512Path, finalPngBuffer);
+    }
+    console.log('✓ PWA launcher icons in /public/ verified!');
   } catch (err) {
-    console.error('⚠ Failed to generate PWA PNG files:', err.message);
+    console.error('⚠ Failed to verify PWA PNG files:', err.message);
   }
 
   console.log('✓ HMI Launcher & Installer asset preparations complete!');

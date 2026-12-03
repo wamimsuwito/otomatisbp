@@ -1,31 +1,59 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
   <defs>
-    <radialGradient id="bgGrad" cx="50%" cy="50%" r="50%">
+    <radialGradient id="bgGrad" cx="50%" cy="40%" r="65%">
       <stop offset="0%" stop-color="#1e293b"/>
-      <stop offset="100%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#09111e"/>
     </radialGradient>
-    <linearGradient id="glowGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#06b6d4" stop-opacity="0.9"/>
-      <stop offset="100%" stop-color="#10b981" stop-opacity="0.9"/>
+    <linearGradient id="siloGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#64748b"/>
+      <stop offset="45%" stop-color="#e2e8f0"/>
+      <stop offset="100%" stop-color="#334155"/>
+    </linearGradient>
+    <linearGradient id="cyanAccent" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#22d3ee"/>
+      <stop offset="100%" stop-color="#0891b2"/>
     </linearGradient>
   </defs>
-  
-  <!-- Outer Slate Background -->
-  <rect width="512" height="512" rx="128" fill="url(#bgGrad)"/>
-  
-  <!-- Glowing Tech Circular Ring -->
-  <circle cx="256" cy="256" r="180" fill="none" stroke="url(#glowGrad)" stroke-width="12" />
-  <circle cx="256" cy="256" r="150" fill="none" stroke="#1e293b" stroke-width="4" stroke-dasharray="10, 15" stroke-opacity="0.6"/>
-  
-  <!-- Concrete Batch Mixer Geometric Icon in Center -->
-  <g transform="translate(156, 156)" stroke-linecap="round" stroke-linejoin="round">
-    <!-- Outer batch kettle body -->
-    <path d="M 50,40 L 150,40 L 170,110 L 140,160 L 60,160 L 30,110 Z" fill="#111827" stroke="#06b6d4" stroke-width="16" />
-    <!-- Mixing blade indicator / center rotor -->
-    <circle cx="100" cy="100" r="28" fill="none" stroke="#10b981" stroke-width="12" />
-    <line x1="100" y1="52" x2="100" y2="72" stroke="#10b981" stroke-width="12" />
-    <line x1="100" y1="128" x2="100" y2="148" stroke="#10b981" stroke-width="12" />
-    <!-- Concrete flow dropping down -->
-    <path d="M 85,175 Q 100,210 115,175" fill="none" stroke="#f59e0b" stroke-width="12" stroke-linecap="round" />
-  </g>
+
+  <rect width="512" height="512" rx="112" fill="url(#bgGrad)"/>
+  <rect x="20" y="20" width="472" height="472" rx="96" fill="none" stroke="#334155" stroke-width="4" opacity="0.6"/>
+
+  <!-- Left Cement Silo -->
+  <rect x="150" y="130" width="60" height="150" rx="6" fill="url(#siloGrad)" stroke="#0f172a" stroke-width="6"/>
+  <rect x="150" y="140" width="60" height="22" fill="url(#cyanAccent)"/>
+  <polygon points="150,280 210,280 190,320 170,320" fill="#475569" stroke="#0f172a" stroke-width="5"/>
+  <line x1="158" y1="280" x2="158" y2="390" stroke="#94a3b8" stroke-width="7" stroke-linecap="round"/>
+  <line x1="202" y1="280" x2="202" y2="390" stroke="#94a3b8" stroke-width="7" stroke-linecap="round"/>
+
+  <!-- Right Cement Silo -->
+  <rect x="355" y="130" width="60" height="150" rx="6" fill="url(#siloGrad)" stroke="#0f172a" stroke-width="6"/>
+  <rect x="355" y="140" width="60" height="22" fill="url(#cyanAccent)"/>
+  <polygon points="355,280 415,280 395,320 375,320" fill="#475569" stroke="#0f172a" stroke-width="5"/>
+  <line x1="363" y1="280" x2="363" y2="390" stroke="#94a3b8" stroke-width="7" stroke-linecap="round"/>
+  <line x1="407" y1="280" x2="407" y2="390" stroke="#94a3b8" stroke-width="7" stroke-linecap="round"/>
+
+  <!-- Aggregate Hopper (Bottom Left) -->
+  <polygon points="75,295 160,295 140,342 95,342" fill="#94a3b8" stroke="#0f172a" stroke-width="6" stroke-linejoin="round"/>
+  <line x1="95" y1="342" x2="95" y2="390" stroke="#64748b" stroke-width="6" stroke-linecap="round"/>
+  <line x1="140" y1="342" x2="140" y2="390" stroke="#64748b" stroke-width="6" stroke-linecap="round"/>
+
+  <!-- Inclined Conveyor -->
+  <line x1="120" y1="368" x2="258" y2="232" stroke="#0f172a" stroke-width="22" stroke-linecap="round"/>
+  <line x1="120" y1="368" x2="258" y2="232" stroke="#10b981" stroke-width="12" stroke-linecap="round"/>
+
+  <!-- Central Mixer Tower -->
+  <rect x="242" y="218" width="84" height="58" rx="8" fill="#1e293b" stroke="#22d3ee" stroke-width="6"/>
+  <rect x="260" y="232" width="48" height="22" rx="4" fill="#06b6d4"/>
+  <polygon points="268,276 300,276 290,305 278,305" fill="#475569" stroke="#0f172a" stroke-width="4"/>
+  <line x1="242" y1="276" x2="226" y2="390" stroke="#94a3b8" stroke-width="7" stroke-linecap="round"/>
+  <line x1="326" y1="276" x2="342" y2="390" stroke="#94a3b8" stroke-width="7" stroke-linecap="round"/>
+
+  <!-- Mixer Truck Under Chute -->
+  <ellipse cx="272" cy="346" rx="24" ry="15" transform="rotate(-14 272 346)" fill="#e2e8f0" stroke="#0f172a" stroke-width="5"/>
+  <path d="M296 336 H325 L334 356 V372 H296 Z" fill="#f59e0b" stroke="#0f172a" stroke-width="5" stroke-linejoin="round"/>
+  <rect x="303" y="342" width="20" height="11" rx="2" fill="#38bdf8"/>
+  <rect x="246" y="366" width="88" height="10" rx="3" fill="#475569"/>
+  <circle cx="262" cy="380" r="10" fill="#0f172a" stroke="#94a3b8" stroke-width="4"/>
+  <circle cx="282" cy="380" r="10" fill="#0f172a" stroke="#94a3b8" stroke-width="4"/>
+  <circle cx="318" cy="380" r="10" fill="#0f172a" stroke="#94a3b8" stroke-width="4"/>
 </svg>

@@ -48,6 +48,7 @@ interface BatchLog {
   productionMode?: string;
   startTime?: string;
   endTime?: string;
+  operatorName?: string;
   quarryPasir1?: string;
   quarryPasir2?: string;
   quarryBatu1?: string;
@@ -61,16 +62,6 @@ interface DatabaseProduksiProps {
 export const DatabaseProduksi: React.FC<DatabaseProduksiProps> = ({ logs }) => {
   const [searchTerm, setSearchTerm] = useState("");
   const [expandedId, setExpandedId] = useState<string | null>(null);
-
-  const qPasir1 = localStorage.getItem("quarry_pasir_1") || "";
-  const qPasir2 = localStorage.getItem("quarry_pasir_2") || "";
-  const qBatu1 = localStorage.getItem("quarry_batu_1") || "";
-  const qBatu2 = localStorage.getItem("quarry_batu_2") || "";
-
-  const labelPasir1 = qPasir1 ? `PASIR 1 / ${qPasir1.toUpperCase()}` : "PASIR 1 (SAND 1)";
-  const labelPasir2 = qPasir2 ? `PASIR 2 / ${qPasir2.toUpperCase()}` : "PASIR 2 (SAND 2)";
-  const labelBatu1 = qBatu1 ? `BATU 1 / ${qBatu1.toUpperCase()}` : "BATU 1 (STONE 1)";
-  const labelBatu2 = qBatu2 ? `BATU 2 / ${qBatu2.toUpperCase()}` : "BATU 2 (STONE 2)";
 
   // Filter logs based on search term
   const filteredLogs = logs.filter(l => {
@@ -224,10 +215,10 @@ export const DatabaseProduksi: React.FC<DatabaseProduksiProps> = ({ logs }) => {
               filteredLogs.map(l => {
                 const isExpanded = expandedId === l.id;
                 
-                const logPasir1 = l.quarryPasir1 !== undefined ? l.quarryPasir1 : (localStorage.getItem("quarry_pasir_1") || "");
-                const logPasir2 = l.quarryPasir2 !== undefined ? l.quarryPasir2 : (localStorage.getItem("quarry_pasir_2") || "");
-                const logBatu1 = l.quarryBatu1 !== undefined ? l.quarryBatu1 : (localStorage.getItem("quarry_batu_1") || "");
-                const logBatu2 = l.quarryBatu2 !== undefined ? l.quarryBatu2 : (localStorage.getItem("quarry_batu_2") || "");
+                const logPasir1 = l.quarryPasir1 ?? "";
+                const logPasir2 = l.quarryPasir2 ?? "";
+                const logBatu1 = l.quarryBatu1 ?? "";
+                const logBatu2 = l.quarryBatu2 ?? "";
 
                 const rowLabelPasir1 = logPasir1 ? `PASIR 1 / ${logPasir1.toUpperCase()}` : "PASIR 1 (SAND 1)";
                 const rowLabelPasir2 = logPasir2 ? `PASIR 2 / ${logPasir2.toUpperCase()}` : "PASIR 2 (SAND 2)";

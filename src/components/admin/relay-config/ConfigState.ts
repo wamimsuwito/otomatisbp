@@ -22,8 +22,8 @@ export const DEFAULT_RELAY_DATA: RelayRow[] = [
   { name: "Pintu pasir 2", relay: 6, modbusCoil: "5", arduinoPin: "32", timer1: "0", timer2: "", timer3: "", timer4: "", timer5: "", timer6: "" },
   { name: "Pintu batu 1", relay: 7, modbusCoil: "6", arduinoPin: "34", timer1: "0", timer2: "", timer3: "", timer4: "", timer5: "", timer6: "" },
   { name: "Pintu batu 2", relay: 8, modbusCoil: "7", arduinoPin: "36", timer1: "0", timer2: "", timer3: "", timer4: "", timer5: "", timer6: "" },
-  { name: "Dump material", relay: 9, modbusCoil: "8", arduinoPin: "38", timer1: "0", timer2: "", timer3: "", timer4: "", timer5: "", timer6: "" },
-  { name: "Dump material 2", relay: 10, modbusCoil: "9", arduinoPin: "40", timer1: "0", timer2: "", timer3: "", timer4: "", timer5: "", timer6: "" },
+  { name: "Dump Pasir 1", relay: 9, modbusCoil: "8", arduinoPin: "38", timer1: "0", timer2: "", timer3: "", timer4: "", timer5: "", timer6: "" },
+  { name: "Dump Batu 1", relay: 10, modbusCoil: "9", arduinoPin: "40", timer1: "0", timer2: "", timer3: "", timer4: "", timer5: "", timer6: "" },
   { name: "Vibrator", relay: 11, modbusCoil: "10", arduinoPin: "42", timer1: "0", timer2: "", timer3: "", timer4: "", timer5: "", timer6: "" },
   { name: "Tuang air", relay: 12, modbusCoil: "11", arduinoPin: "44", timer1: "0", timer2: "", timer3: "", timer4: "", timer5: "", timer6: "" },
   { name: "Tuang additive", relay: 13, modbusCoil: "12", arduinoPin: "48", timer1: "0", timer2: "", timer3: "", timer4: "", timer5: "", timer6: "" },
@@ -40,8 +40,8 @@ export const DEFAULT_RELAY_DATA: RelayRow[] = [
   { name: "Silo 6", relay: 22, modbusCoil: "21", arduinoPin: "43", timer1: "0", timer2: "", timer3: "", timer4: "", timer5: "", timer6: "" },
   { name: "Dump semen", relay: 23, modbusCoil: "22", arduinoPin: "45", timer1: "0", timer2: "", timer3: "", timer4: "", timer5: "", timer6: "" },
   { name: "Pintu waiting hopper", relay: 24, modbusCoil: "23", arduinoPin: "47", timer1: "0", timer2: "", timer3: "", timer4: "", timer5: "", timer6: "" },
-  { name: "Spare 3", relay: 25, modbusCoil: "24", arduinoPin: "49", timer1: "0", timer2: "", timer3: "", timer4: "", timer5: "", timer6: "" },
-  { name: "Spare 4", relay: 26, modbusCoil: "25", arduinoPin: "51", timer1: "0", timer2: "", timer3: "", timer4: "", timer5: "", timer6: "" },
+  { name: "Dump Pasir 2", relay: 25, modbusCoil: "24", arduinoPin: "49", timer1: "0", timer2: "", timer3: "", timer4: "", timer5: "", timer6: "" },
+  { name: "Dump Batu 2", relay: 26, modbusCoil: "25", arduinoPin: "51", timer1: "0", timer2: "", timer3: "", timer4: "", timer5: "", timer6: "" },
   { name: "Spare 5", relay: 27, modbusCoil: "26", arduinoPin: "53", timer1: "0", timer2: "", timer3: "", timer4: "", timer5: "", timer6: "" }
 ];
 

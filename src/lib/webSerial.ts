@@ -51,8 +51,8 @@ class WebSerialManager {
     "Pintu Pasir 2 (Pin 32)",
     "Pintu Batu 1 (Pin 34)",
     "Pintu Batu 2 (Pin 36)",
-    "Dump Pasir (Pin 38)",
-    "Dump Batu (Pin 40)",
+    "Dump Pasir 1 (Pin 38)",
+    "Dump Batu 1 (Pin 40)",
     "Vibrator Hopper (Pin 42)",
     "Tuang Air (Pin 44)",
     "Air Timbang / Aditif In (Pin 48)",
@@ -67,8 +67,8 @@ class WebSerialManager {
     "Silo Semen 6 (Pin 43)",
     "Dump Semen (Pin 45)",
     "Pintu Waiting Hopper (Pin 47)",
-    "Spare 3 / Admix In (Pin 49)",
-    "Spare 4 / Admix Out (Pin 51)",
+    "Dump Pasir 2 (Pin 49)",
+    "Dump Batu 2 (Pin 51)",
     "Spare 5 (Pin 53)",
   ];
 
