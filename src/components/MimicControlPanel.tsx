@@ -598,14 +598,10 @@ export const MimicControlPanel: React.FC<MimicControlPanelProps> = ({
   };
 
   const dispatchDeviceAction = (deviceKey: string, valForce?: boolean, selectSiloIdx?: number) => {
-    // Kunci hanya saat mode AUTO sedang aktif produksi berjalan
-    if (panelState.isAuto && panelState.isRunning) return;
+    // Kunci hanya saat mode AUTO sedang aktif produksi berjalan dan TIDAK sedang di-PAUSE
+    if (panelState.isAuto && panelState.isRunning && !panelState.isPaused) return;
 
-    // Jika mode AUTO sedang standby, otomatis alihkan ke MANUAL saat tombol panel diklik
-    if (panelState.isAuto && !panelState.isRunning) {
-      sendModeChange("MANUAL");
-      setPanelState((prev) => ({ ...prev, isAuto: false, batchingMode: "MANUAL" }));
-    }
+    // Tidak boleh pindah mode secara otomatis saat tombol mimic ditekan; perpindahan mode hanya lewat tombol mode.
 
     if (onAction) {
       if (selectSiloIdx !== undefined) {
@@ -685,7 +681,8 @@ export const MimicControlPanel: React.FC<MimicControlPanelProps> = ({
     selectSiloIdx?: number
   ) => {
     const isSemi = !panelState.isAuto && panelState.batchingMode === "SEMI_AUTO";
-    if (!manualJogMode || isSemi || (panelState.isAuto && !panelState.isRunning)) {
+    const isAutoPaused = panelState.isAuto && panelState.isRunning && panelState.isPaused;
+    if (!manualJogMode || isSemi || isAutoPaused || (panelState.isAuto && !panelState.isRunning)) {
       if (selectSiloIdx !== undefined) {
         const isSelected = activeSiloNum === selectSiloIdx;
         const nextVal = !(isSemenFlowing && isSelected);
@@ -720,8 +717,9 @@ export const MimicControlPanel: React.FC<MimicControlPanelProps> = ({
     panelState.activeSiloSemen?.match(/(\d+)/);
   const activeSiloNum = activeSiloMatch ? parseInt(activeSiloMatch[1], 10) : 1;
 
-  // Semua tombol push-button pada Layar 2 berfungsi click-to-toggle (ON/OFF) kecuali klakson yang berbunyi per klik/tekan
-  const isControlsLocked = panelState.isAuto && panelState.isRunning;
+  // Semua tombol push-button pada Layar 2 berfungsi click-to-toggle (ON/OFF) kecuali klakson yang berbunyi per klik/tekan.
+  // Saat mode AUTO sedang di-PAUSE, seluruh tombol Mimic diizinkan aktif untuk penyelesaian manual tanpa berpindah mode.
+  const isControlsLocked = panelState.isAuto && panelState.isRunning && !panelState.isPaused;
 
   // Interlock Pintu Mixer Buka vs Tutup: keduanya tidak boleh ON bersamaan, dan animasi buka mengikuti solenoid bertahap (OFF saat jeda/diam)
   const isAnyOpenSolenoidActive =
@@ -765,9 +763,10 @@ export const MimicControlPanel: React.FC<MimicControlPanelProps> = ({
 
   const isBottomConveyorLit =
     !!panelState.conveyorBottomActive &&
-    !(panelState.isAuto && (!panelState.isRunning || panelState.productionState === "COMPLETE"));
+    !(panelState.isAuto && ((!panelState.isRunning && !panelState.isPaused) || panelState.productionState === "COMPLETE"));
 
   const formatJogTag = (key: string): string | undefined => {
+    if (panelState.isPaused) return undefined;
     const phase = panelState.jogPhases?.[key];
     if (!phase || phase === "done" || phase === "fast") return undefined;
     if (phase === "jeda") return "JEDA";
@@ -1076,8 +1075,8 @@ export const MimicControlPanel: React.FC<MimicControlPanelProps> = ({
             {[1, 2, 3, 4, 5, 6].map((siloNum) => {
               const isSelectedSilo = activeSiloNum === siloNum;
               const semenJogPhase = panelState.jogPhases?.semen;
-              const isSemenJogPaused = semenJogPhase === "jeda" || semenJogPhase === "jog_off";
-              const isSemenJogPulsingOn = semenJogPhase === "jog_on";
+              const isSemenJogPaused = !panelState.isPaused && (semenJogPhase === "jeda" || semenJogPhase === "jog_off");
+              const isSemenJogPulsingOn = !panelState.isPaused && semenJogPhase === "jog_on";
               const isSiloOn =
                 !isDumpSemenActive &&
                 !isSemenJogPaused && (

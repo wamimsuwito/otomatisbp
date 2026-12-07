@@ -26,8 +26,12 @@ class WebSerialManager {
   private isReading: boolean = false;
   private lastSentFrame: string = "";
 
-  // Serialized write mutex agar TX RELAY dan PING_HB tidak pernah bentrok
-  private writeQueue: Promise<void> = Promise.resolve();
+  // Serialized write state agar TX RELAY dan PING_HB tidak pernah bentrok & respon pulse 0.1s tetap instan
+  private textEncoder = new TextEncoder();
+  private pendingRelayFrame: string | null = null;
+  private pendingControlWrites: Array<{ text: string; resolve: (ok: boolean) => void }> = [];
+  private isWritingLoopActive: boolean = false;
+  private activeWriter: any | null = null;
   private hasBootSynced: boolean = false;
   private bootFlushTimer: any = null;
   private lastTelemetryLogTime: number = 0;
@@ -41,35 +45,35 @@ class WebSerialManager {
   private lastRelaysState: boolean[] | null = null;
   private hasRegisteredListeners: boolean = false;
 
-  // Pemetaan label Pin 22 - 53 Arduino Mega 2560 (27 Relai)
+  // Pemetaan label 27 Relai Arduino Mega 2560 sesuai alokasi Pin
   public static RELAY_LABELS = [
-    "Mixer Shaft (Pin 22)",
-    "Konveyor Atas (Pin 24)",
-    "Konveyor Bawah (Pin 26)",
-    "Kompresor Angin (Pin 28)",
-    "Pintu Pasir 1 (Pin 30)",
-    "Pintu Pasir 2 (Pin 32)",
-    "Pintu Batu 1 (Pin 34)",
-    "Pintu Batu 2 (Pin 36)",
-    "Dump Pasir 1 (Pin 38)",
-    "Dump Batu 1 (Pin 40)",
-    "Vibrator Hopper (Pin 42)",
-    "Tuang Air (Pin 44)",
-    "Air Timbang / Aditif In (Pin 48)",
-    "Pintu Mixer Buka (Pin 50)",
-    "Pintu Mixer Tutup (Pin 52)",
-    "Klakson Warning (Pin 33)",
-    "Silo Semen 1 (Pin 31)",
-    "Silo Semen 2 (Pin 35)",
-    "Silo Semen 3 (Pin 37)",
-    "Silo Semen 4 (Pin 39)",
-    "Silo Semen 5 (Pin 41)",
-    "Silo Semen 6 (Pin 43)",
-    "Dump Semen (Pin 45)",
-    "Pintu Waiting Hopper (Pin 47)",
-    "Dump Pasir 2 (Pin 49)",
-    "Dump Batu 2 (Pin 51)",
-    "Spare 5 (Pin 53)",
+    "Pintu Pasir 1 Gate (Pin 22)",
+    "Pintu Pasir 2 Gate (Pin 24)",
+    "Pintu Batu 1 Gate (Pin 26)",
+    "Pintu Batu 2 Gate (Pin 28)",
+    "Dump Pasir Gate 1 (Pin 30)",
+    "Dump Pasir Gate 2 (Pin 32)",
+    "Dump Batu Gate 1 (Pin 34)",
+    "Dump Batu Gate 2 (Pin 36)",
+    "Katup Timbang Air (Pin 38)",
+    "Tuang Air Timbang Valve (Pin 40)",
+    "Dump Semen (Pin 42)",
+    "Katup Silo Semen 1 (Pin 44)",
+    "Katup Silo Semen 2 (Pin 31)",
+    "Katup Silo Semen 3 (Pin 33)",
+    "Katup Silo Semen 4 (Pin 35)",
+    "Katup Silo Semen 5 (Pin 37)",
+    "Katup Silo Semen 6 (Pin 39)",
+    "Vibrator Hopper (Pin 46)",
+    "Pintu Mixer Buka (Pin 48)",
+    "Pintu Mixer Tutup (Pin 50)",
+    "Klakson Sirene (Pin 52)",
+    "Mixer Shaft Motor (Pin 41)",
+    "Konveyor Atas (Pin 43)",
+    "Konveyor Bawah (Pin 45)",
+    "Kompresor Angin (Pin 47)",
+    "Pintu Waiting Hopper Gate (Pin 49)",
+    "Spare 5 (Pin 51)",
   ];
 
   constructor() {
@@ -82,12 +86,12 @@ class WebSerialManager {
 
     try {
       (navigator as any).serial.addEventListener("connect", () => {
-        this.addLog("Kabel USB Arduino Mega 2560 terpasang kembali!", "info");
+        this.addLog("Kabel USB Kontroler terpasang kembali!", "info");
         this.triggerAutoReconnectBackground();
       });
 
       (navigator as any).serial.addEventListener("disconnect", () => {
-        this.addLog("Kabel USB Arduino Mega 2560 terlepas secara fisik!", "warning");
+        this.addLog("Kabel USB Kontroler terlepas secara fisik!", "warning");
         if (this.status === "CONNECTED") {
           this.handleDisconnectTransition();
         }
@@ -105,7 +109,7 @@ class WebSerialManager {
     setTimeout(async () => {
       const lastUsed = localStorage.getItem("arduino_last_used");
       if (lastUsed === "true") {
-        this.addLog("Mendeteksi sesi USB Arduino Mega 2560 sebelumnya, memindai COM Port...", "info");
+        this.addLog("Mendeteksi sesi USB Kontroler sebelumnya, memindai COM Port...", "info");
         await this.attemptBackgroundReconnect();
       }
     }, 500);
@@ -183,7 +187,7 @@ class WebSerialManager {
     }
 
     if (this.status === "CONNECTED" || this.isAttemptingConnection) {
-      this.addLog("Sambungan USB Arduino Mega 2560 sudah aktif.", "warning");
+      this.addLog("Sambungan USB Kontroler sudah aktif.", "warning");
       return true;
     }
 
@@ -191,7 +195,7 @@ class WebSerialManager {
 
     try {
       this.setStatus("CONNECTING");
-      this.addLog("Menunggu pemilihan Port USB Arduino Mega 2560...", "info");
+      this.addLog("Menunggu pemilihan Port USB Kontroler...", "info");
 
       if (this.reconnectTimeout) {
         clearTimeout(this.reconnectTimeout);
@@ -207,7 +211,7 @@ class WebSerialManager {
 
       const requestedPort = await (navigator as any).serial.requestPort();
       this.port = requestedPort;
-      this.addLog(`Port USB dipilih. Membuka koneksi Arduino Mega 2560 (${baudRate} bps)...`, "info");
+      this.addLog(`Port USB dipilih. Membuka koneksi Kontroler (${baudRate} bps)...`, "info");
 
       try {
         await this.port.open({ baudRate });
@@ -220,7 +224,7 @@ class WebSerialManager {
       }
 
       this.setStatus("CONNECTED");
-      this.addLog("USB SERIAL TERHUBUNG KE ARDUINO MEGA 2560 (27 RELAY SIAP)!", "success");
+      this.addLog("USB SERIAL TERHUBUNG KE KONTROLER (27 RELAY SIAP)!", "success");
 
       this.saveLastConnectedDetails(this.port, baudRate);
 
@@ -234,7 +238,7 @@ class WebSerialManager {
       return true;
     } catch (err: any) {
       console.error("Connection failed:", err);
-      this.addLog(`Gagal menghubungkan USB Arduino Mega 2560: ${err.message || err}`, "error");
+      this.addLog(`Gagal menghubungkan USB Kontroler: ${err.message || err}`, "error");
       this.setStatus(this.status === "CONNECTING" ? "DISCONNECTED" : "ERROR");
       this.isAttemptingConnection = false;
       return false;
@@ -242,7 +246,7 @@ class WebSerialManager {
   }
 
   public async disconnect(): Promise<void> {
-    this.addLog("Memutus koneksi USB Arduino Mega 2560 atas permintaan operator...", "info");
+    this.addLog("Memutus koneksi USB Kontroler atas permintaan operator...", "info");
     localStorage.setItem("arduino_last_used", "false");
     this.setStatus("DISCONNECTED");
 
@@ -252,7 +256,7 @@ class WebSerialManager {
     }
 
     await this.cleanup();
-    this.addLog("Port USB Arduino Mega 2560 berhasil diputus.", "warning");
+    this.addLog("Port USB Kontroler berhasil diputus.", "warning");
   }
 
   private saveLastConnectedDetails(port: any, baudRate: number) {
@@ -273,11 +277,24 @@ class WebSerialManager {
     this.stopHeartbeat();
     this.isReading = false;
     this.lastSentFrame = "";
+    this.pendingRelayFrame = null;
     this.hasBootSynced = false;
+
+    while (this.pendingControlWrites.length > 0) {
+      const pending = this.pendingControlWrites.shift();
+      pending?.resolve(false);
+    }
 
     if (this.bootFlushTimer) {
       clearTimeout(this.bootFlushTimer);
       this.bootFlushTimer = null;
+    }
+
+    if (this.activeWriter) {
+      try {
+        this.activeWriter.releaseLock();
+      } catch {}
+      this.activeWriter = null;
     }
 
     if (this.reader) {
@@ -312,7 +329,7 @@ class WebSerialManager {
 
   private async handleDisconnectTransition() {
     this.setStatus("RECONNECTING");
-    this.addLog("Koneksi USB Arduino Mega 2560 terputus. Memulai auto-reconnect...", "warning");
+    this.addLog("Koneksi USB Kontroler terputus. Memulai auto-reconnect...", "warning");
     await this.cleanup();
     this.scheduleReconnect();
   }
@@ -322,13 +339,13 @@ class WebSerialManager {
     if (this.status === "DISCONNECTED") return;
 
     this.setStatus("RECONNECTING");
-    this.addLog("Menjadwalkan reconnect USB Arduino Mega 2560 dalam 2 detik...", "info");
+    this.addLog("Menjadwalkan reconnect USB Kontroler dalam 2 detik...", "info");
 
     this.reconnectTimeout = setTimeout(async () => {
       this.reconnectTimeout = null;
       if (this.status === "DISCONNECTED") return;
 
-      this.addLog("Mencoba auto-reconnect USB Arduino Mega 2560...", "info");
+      this.addLog("Mencoba auto-reconnect USB Kontroler...", "info");
       const connected = await this.attemptBackgroundReconnect();
       if (!connected) {
         this.scheduleReconnect();
@@ -380,13 +397,13 @@ class WebSerialManager {
       }
 
       if (!matchedPort) {
-        this.addLog("Auto Scan USB: Arduino Mega 2560 belum terdeteksi.", "warning");
+        this.addLog("Auto Scan USB: Kontroler belum terdeteksi.", "warning");
         this.isAttemptingConnection = false;
         return false;
       }
 
       this.port = matchedPort;
-      this.addLog(`Auto Scan USB: Membuka koneksi Arduino Mega 2560 (${baudRate} bps)...`, "info");
+      this.addLog(`Auto Scan USB: Membuka koneksi Kontroler (${baudRate} bps)...`, "info");
 
       try {
         await this.port.open({ baudRate });
@@ -399,7 +416,7 @@ class WebSerialManager {
       }
 
       this.setStatus("CONNECTED");
-      this.addLog("USB SERIAL TERHUBUNG KEMBALI KE ARDUINO MEGA 2560!", "success");
+      this.addLog("USB SERIAL TERHUBUNG KEMBALI KE KONTROLER!", "success");
 
       this.lastReceivedTime = Date.now();
       this.hasBootSynced = false;
@@ -418,31 +435,88 @@ class WebSerialManager {
   }
 
   /**
-   * Serialized write helper agar tidak pernah terjadi WritableStream lock conflict
+   * Priority serial write pump: prioritizes latest relay frame (coalesced so fast 0.1s toggles never lag behind a backlog)
    */
-  private enqueueWrite(payloadText: string): Promise<boolean> {
-    const task = this.writeQueue.then(async () => {
-      if (this.status !== "CONNECTED" || !this.port || !this.port.writable) {
-        return false;
-      }
-      const outputStream = this.port.writable;
-      if (outputStream.locked) {
-        return false;
-      }
-      const tempWriter = outputStream.getWriter();
-      try {
-        const encoder = new TextEncoder();
-        await tempWriter.write(encoder.encode(payloadText));
-        return true;
-      } finally {
-        try {
-          tempWriter.releaseLock();
-        } catch {}
-      }
-    });
+  private async flushWriteLoop(): Promise<void> {
+    if (this.isWritingLoopActive) return;
+    if (this.status !== "CONNECTED" || !this.port || !this.port.writable) return;
 
-    this.writeQueue = task.then(() => undefined, () => undefined);
-    return task;
+    this.isWritingLoopActive = true;
+    try {
+      while (
+        this.status === "CONNECTED" &&
+        this.port &&
+        this.port.writable &&
+        (this.pendingRelayFrame !== null || this.pendingControlWrites.length > 0)
+      ) {
+        if (!this.activeWriter) {
+          if (this.port.writable.locked) {
+            await new Promise((r) => setTimeout(r, 2));
+            continue;
+          }
+          this.activeWriter = this.port.writable.getWriter();
+        }
+
+        if (this.pendingRelayFrame !== null) {
+          const frameToWrite = this.pendingRelayFrame;
+          this.pendingRelayFrame = null;
+          await this.activeWriter.write(this.textEncoder.encode(frameToWrite));
+          if (this.logCallbacks.size > 0) {
+            this.addLog(`TX USB Kontroler -> ${frameToWrite.trim()}`, "tx");
+          }
+          continue;
+        }
+
+        const ctrl = this.pendingControlWrites.shift();
+        if (ctrl) {
+          try {
+            await this.activeWriter.write(this.textEncoder.encode(ctrl.text));
+            ctrl.resolve(true);
+          } catch (writeErr) {
+            ctrl.resolve(false);
+            throw writeErr;
+          }
+        }
+      }
+    } catch (err: any) {
+      console.error("Serial flushWriteLoop error:", err);
+      this.addLog(`Kesalahan pengiriman USB Serial: ${err?.message || err}`, "error");
+      this.lastSentFrame = "";
+      while (this.pendingControlWrites.length > 0) {
+        const pending = this.pendingControlWrites.shift();
+        pending?.resolve(false);
+      }
+      if (this.status === "CONNECTED") {
+        this.handleDisconnectTransition();
+      }
+    } finally {
+      if (this.activeWriter) {
+        try {
+          this.activeWriter.releaseLock();
+        } catch {}
+        this.activeWriter = null;
+      }
+      this.isWritingLoopActive = false;
+      if (
+        this.status === "CONNECTED" &&
+        this.port?.writable &&
+        (this.pendingRelayFrame !== null || this.pendingControlWrites.length > 0)
+      ) {
+        queueMicrotask(() => {
+          void this.flushWriteLoop();
+        });
+      }
+    }
+  }
+
+  private enqueueWrite(payloadText: string): Promise<boolean> {
+    if (this.status !== "CONNECTED" || !this.port || !this.port.writable) {
+      return Promise.resolve(false);
+    }
+    return new Promise<boolean>((resolve) => {
+      this.pendingControlWrites.push({ text: payloadText, resolve });
+      void this.flushWriteLoop();
+    });
   }
 
   /**
@@ -464,7 +538,7 @@ class WebSerialManager {
       // Toleransi 4.5 detik (mengakomodasi proses reset bootloader Mega 2560 saat awal konek)
       const elapsedSinceLastMessage = Date.now() - this.lastReceivedTime;
       if (elapsedSinceLastMessage > 4500) {
-        this.addLog("HEARTBEAT TIMEOUT (>4.5 detik tanpa respon USB Mega 2560). Reconnecting...", "warning");
+        this.addLog("HEARTBEAT TIMEOUT (>4.5 detik tanpa respon USB Kontroler). Reconnecting...", "warning");
         await this.handleDisconnectTransition();
       }
     }, 1000);
@@ -478,7 +552,7 @@ class WebSerialManager {
   }
 
   /**
-   * Mengirim vektor status 27 relai (Pin 22 - 53) secara nyata ke Arduino Mega 2560 via kabel USB
+   * Mengirim vektor status 27 relai secara langsung & instan ke Arduino Mega 2560 via kabel USB
    */
   public async sendRelaysState(states: boolean[]): Promise<void> {
     this.lastRelaysState = [...states];
@@ -492,17 +566,9 @@ class WebSerialManager {
 
     if (dataToSend === this.lastSentFrame) return;
 
-    try {
-      const ok = await this.enqueueWrite(dataToSend);
-      if (ok) {
-        this.lastSentFrame = dataToSend;
-        this.addLog(`TX USB Mega 2560 -> RELAY (${states.length} Ch): [${commandPayload}]`, "tx");
-      }
-    } catch (err: any) {
-      console.error("Write error:", err);
-      this.addLog(`Kesalahan pengiriman USB Serial: ${err.message || err}`, "error");
-      this.handleDisconnectTransition();
-    }
+    this.lastSentFrame = dataToSend;
+    this.pendingRelayFrame = dataToSend;
+    void this.flushWriteLoop();
   }
 
   /**
@@ -520,14 +586,14 @@ class WebSerialManager {
 
     if (this.status !== "CONNECTED" || !this.port) {
       this.commandQueue.push(formatted);
-      this.addLog(`USB Mega 2560 Offline. Antre perintah [${formatted.trim()}]...`, "warning");
+      this.addLog(`USB Kontroler Offline. Antre perintah [${formatted.trim()}]...`, "warning");
       return;
     }
 
     try {
       const ok = await this.enqueueWrite(formatted);
       if (ok && !formatted.startsWith("PING_HB")) {
-        this.addLog(`TX USB Mega 2560 -> ${formatted.trim()}`, "tx");
+        this.addLog(`TX USB Kontroler -> ${formatted.trim()}`, "tx");
       }
     } catch (err: any) {
       console.error("SendCommand error:", err);
@@ -538,7 +604,7 @@ class WebSerialManager {
 
   private flushCommandQueue() {
     if (this.commandQueue.length > 0) {
-      this.addLog(`Mengirim ${this.commandQueue.length} perintah tertunda ke Arduino Mega 2560...`, "info");
+      this.addLog(`Mengirim ${this.commandQueue.length} perintah tertunda ke Kontroler...`, "info");
       while (this.commandQueue.length > 0) {
         const cmd = this.commandQueue.shift();
         if (cmd) {
@@ -548,7 +614,7 @@ class WebSerialManager {
     }
 
     if (this.lastRelaysState) {
-      this.addLog("Menyelaraskan 27 kanal Relay HMI saat ini ke Arduino Mega 2560...", "info");
+      this.addLog("Menyelaraskan 27 kanal Relay HMI saat ini ke Kontroler...", "info");
       this.lastSentFrame = "";
       this.sendRelaysState(this.lastRelaysState);
     }
@@ -613,7 +679,7 @@ class WebSerialManager {
                     const now = Date.now();
                     if (now - this.lastTelemetryLogTime >= 3000) {
                       this.lastTelemetryLogTime = now;
-                      this.addLog(`RX Mega 2560 Telemetry: ${cleaned}`, "rx");
+                      this.addLog(`RX Kontroler Telemetry: ${cleaned}`, "rx");
                     }
                     continue;
                   } catch {
@@ -621,7 +687,7 @@ class WebSerialManager {
                   }
                 }
 
-                this.addLog(`RX Mega 2560: ${cleaned}`, "rx");
+                this.addLog(`RX Kontroler: ${cleaned}`, "rx");
               }
             }
           }

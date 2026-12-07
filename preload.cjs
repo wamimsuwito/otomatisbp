@@ -43,7 +43,18 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Pemilihan USB Serial Port Arduino Mega 2560 di Electron
   setPreferredSerialPort: (portName) => ipcRenderer.send('serial:set-preferred-port', portName),
   selectSerialPort: (portId) => ipcRenderer.send('serial:select-port-response', portId),
-  onSerialPortsAvailable: (callback) => subscribeChannel('serial:ports-available', callback)
+  onSerialPortsAvailable: (callback) => subscribeChannel('serial:ports-available', callback),
+
+  // Koneksi 4 Port COM PCI Express DB9 - Indikator Timbangan GSC SGW-3015s
+  listScaleComPorts: () => ipcRenderer.invoke('scale:list-ports'),
+  connectScaleChannel: (channel, config) => ipcRenderer.invoke('scale:connect-channel', { channel, config }),
+  disconnectScaleChannel: (channel) => ipcRenderer.invoke('scale:disconnect-channel', channel),
+  connectAllScaleChannels: (settings) => ipcRenderer.invoke('scale:connect-all', settings),
+  disconnectAllScaleChannels: () => ipcRenderer.invoke('scale:disconnect-all'),
+  getScaleStatuses: () => ipcRenderer.invoke('scale:get-statuses'),
+  onScaleStatusUpdate: (callback) => subscribeChannel('scale:status-update', callback),
+  onScaleTelemetryUpdate: (callback) => subscribeChannel('scale:telemetry-update', callback),
+  onScaleLog: (callback) => subscribeChannel('scale:log', callback)
 });
 
 window.addEventListener('DOMContentLoaded', () => {

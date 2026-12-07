@@ -15,6 +15,8 @@ import { PrintTiket } from "./PrintTiket";
 import { RemoteTablet } from "./RemoteTablet";
 import { DirectorDashboard } from "../director/DirectorDashboard";
 import { TanpaOperator } from "./TanpaOperator";
+import { DriverArmadaManagement } from "./DriverArmadaManagement";
+import { CustomerManagement } from "./CustomerManagement";
 import { getSyncStats, savePlantIdentity, getPlantIdentity, queueForCloudSync } from "../../lib/syncService";
 import {
   BookOpen,
@@ -776,6 +778,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           <UserManagement />
         );
 
+      case "Driver dan Armada":
+        return (
+          <DriverArmadaManagement />
+        );
+
+      case "Daftar Pelanggan":
+        return (
+          <CustomerManagement />
+        );
+
       case "Urutan Mixing":
         return (
           <MixingSequenceConfig
@@ -834,7 +846,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     className="bg-[#0a0f18] border border-cyan-800/60 hover:border-cyan-400 text-slate-200 p-2 rounded-[4px] text-xs font-mono font-bold uppercase transition-colors outline-none cursor-pointer"
                   >
                     <option value="SYSTEM_1">SYSTEM 1: DUAL AGGREGATE SCALE (Terpisah / Paralel)</option>
-                    <option value="SYSTEM_2">SYSTEM 2: ACCUMULATIVE AGGREGATE SCALE (1 Timbangan Tunggal / Akumulatif Serial)</option>
+                    <option value="SYSTEM_2">SYSTEM 2: SINGLE AGGREGATE SCALE (Pasir Tuntas → Batu Tuntas Serial)</option>
                     <option value="SYSTEM_3">SYSTEM 3: BIN LOADCELL LOSS-IN-WEIGHT (Sisa Berat / Pulse Flow Gate Serial)</option>
                   </select>
                 </div>
@@ -844,78 +856,36 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <span className="text-[#00ffd0] font-bold">DESKRIPSI INTEGRASI SISTEM:</span>
                   {draftBatchingMode === 'SYSTEM_1' && (
                     <p className="text-slate-400">
-                      Sistem Multi-Hopper 2 Pintu Discharge (Pasir 2 Pintu & Batu 2 Pintu). Pintu 1 buka hingga turun 50% (atau otomatis pindah ke Pintu 2 jika aliran terhenti/stagnan). Pada sisa 20% target, kedua pintu terbuka bersamaan disertai Vibrator (3 detik ON / 1 detik OFF) hingga kosong (≤ 20 kg aggregate; ≤ 5 kg/L semen & air).
+                      Sistem Multi-Hopper 2 Pintu Discharge (Pasir 2 Pintu &amp; Batu 2 Pintu). Pintu 1 buka hingga turun 50% (atau otomatis pindah ke Pintu 2 jika aliran terhenti/stagnan). Pada sisa 20% target, kedua pintu terbuka bersamaan disertai Vibrator (3 detik ON / 1 detik OFF) hingga kosong (≤ 20 kg aggregate; ≤ 5 kg/L semen &amp; air).
                     </p>
                   )}
                   {draftBatchingMode === 'SYSTEM_2' && (
                     <p className="text-slate-400">
-                      Sistem Akumulatif Tunggal. Seluruh aggregate (Pasir 1, Pasir 2, Batu 1, Batu 2) dikerjakan satu per satu secara berurutan masuk ke satu timbangan aggregate memanjang di bawah bin, berat dihitung secara kumulatif bertambah.
+                      Sistem 1 Timbangan Aggregate Serial (Tidak Tercampur). Penimbangan selalu mendahulukan Pasir saja sampai selesai total (mengacu Kapasitas Timbangan Pasir) dan di-discharge hingga kosong (0 kg), baru dilanjutkan menimbang Batu sampai selesai (mengacu Kapasitas Timbangan Batu).
                     </p>
                   )}
                   {draftBatchingMode === 'SYSTEM_3' && (
                     <p className="text-slate-400">
-                      Sistem Loss-In-Weight. Aggregate didefinisikan per grup (Grup Pasir & Batu). Berat material di dalam bin dibaca langsung oleh loadcell penyangga. Berat awal berkurang saat pintu gate dibuka secara berdenyut (Pulse Flow Gate ON/OFF) langsung menuju sabuk conveyor.
+                      Sistem Loss-In-Weight. Aggregate didefinisikan per grup (Grup Pasir &amp; Batu). Berat material di dalam bin dibaca langsung oleh loadcell penyangga. Berat awal berkurang saat pintu gate dibuka secara berdenyut (Pulse Flow Gate ON/OFF) langsung menuju sabuk conveyor.
                     </p>
                   )}
                 </div>
               </div>
 
-              {/* Config options for System 2: Kumulatif vs Independen */}
+              {/* Info box for System 2: Pasir-first -> Batu-second strictly separated */}
               {draftBatchingMode === 'SYSTEM_2' && (
-                <div className="bg-[#060a12]/80 border border-cyan-900/40 rounded-[5px] p-4 space-y-4">
-                  <div className="flex items-center justify-between border-b border-cyan-950/70 pb-2.5 flex-wrap gap-3">
-                    <div className="flex flex-col">
-                      <span className="text-[10px] font-sans font-black text-[#00ffd0] uppercase tracking-wider">
-                        METODE PENIMBANGAN SYSTEM 2 (1 TIMBANGAN TUNGGAL)
-                      </span>
-                      <span className="text-[8.5px] font-mono text-slate-500 uppercase mt-0.5">
-                        PILIH CARA KERJA TIMBANGAN AGGREGATE TUNGGAL: AKUMULATIF BERSAMAAN ATAU INDEPENDEN BERGANTIAN.
-                      </span>
-                    </div>
-                    <div className="flex gap-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setDraftSystem2WeighingMethod('kumulatif');
-                          setSystemSettingSavedMsg(null);
-                        }}
-                        className={`text-[9.5px] font-black px-3.5 py-1.5 rounded transition-all cursor-pointer select-none font-mono uppercase ${
-                          draftSystem2WeighingMethod === 'kumulatif'
-                            ? 'bg-[#00ffd0] hover:bg-[#00e5ff] text-black shadow-[0_0_10px_rgba(0,255,208,0.25)]'
-                            : 'bg-[#121c32] hover:bg-slate-800 text-slate-400 border border-slate-800 font-bold'
-                        }`}
-                      >
-                        MODE KUMULATIF
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setDraftSystem2WeighingMethod('independen');
-                          setSystemSettingSavedMsg(null);
-                        }}
-                        className={`text-[9.5px] font-black px-3.5 py-1.5 rounded transition-all cursor-pointer select-none font-mono uppercase ${
-                          draftSystem2WeighingMethod === 'independen'
-                            ? 'bg-amber-400 hover:bg-amber-300 text-black shadow-[0_0_10px_rgba(251,191,36,0.25)]'
-                            : 'bg-[#121c32] hover:bg-slate-800 text-slate-400 border border-slate-800 font-bold'
-                        }`}
-                      >
-                        MODE INDEPENDEN
-                      </button>
-                    </div>
+                <div className="bg-[#060a12]/80 border border-amber-500/35 rounded-[5px] p-4 space-y-2.5">
+                  <div className="flex items-center justify-between border-b border-amber-500/20 pb-2 flex-wrap gap-2">
+                    <span className="text-[10px] font-sans font-black text-amber-300 uppercase tracking-wider">
+                      LOGIKA KERJA SYSTEM 2 (PASIR TUNTAS → BATU TUNTAS)
+                    </span>
+                    <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-400/40 text-[8.5px] font-mono font-black text-amber-300 uppercase">
+                      TIDAK BERCAMPUR • KAPASITAS TERPISAH
+                    </span>
                   </div>
-
-                  <div className="p-3 bg-slate-900/30 border border-slate-850/55 rounded text-[10px] font-mono uppercase space-y-1.5 leading-relaxed">
-                    <span className="text-cyan-400 font-bold block">ALUR KERJA METODE DIPILIH:</span>
-                    {draftSystem2WeighingMethod === 'kumulatif' ? (
-                      <p className="text-slate-400 normal-case leading-normal">
-                        <strong className="text-[#00ffd0]">Mode Kumulatif:</strong> Pasir 1 → Pasir 2 → Batu 1 → Batu 2 ditimbang berurutan menumpuk ke dalam 1 timbangan aggregate, lalu di-<em>discharge</em> bersamaan ke konveyor/mixer (atau Waiting Hopper).
-                      </p>
-                    ) : (
-                      <p className="text-slate-400 normal-case leading-normal">
-                        <strong className="text-amber-300">Mode Independen:</strong> Pertama sistem menimbang <strong className="text-slate-200">Pasir saja</strong> (Pasir 1 + Pasir 2), lalu <em>discharge</em> Pasir hingga timbangan kosong (0 kg). Pada mode tanpa Waiting Hopper, saat Pasir mulai <em>discharge</em> ke Twin Shaft Mixer maka Air &amp; Semen langsung ikut <em>discharge</em> sesuai timer Urutan Mixing. Setelah timbangan kosong, sistem otomatis menimbang <strong className="text-slate-200">Batu saja</strong> (Batu 1 + Batu 2) lalu <em>discharge</em> ke mixer sebelum pengadukan dimulai.
-                      </p>
-                    )}
-                  </div>
+                  <p className="text-[10px] font-mono text-slate-300 normal-case leading-relaxed">
+                    Sistem selalu menimbang <strong className="text-[#00ffd0]">Pasir saja terlebih dahulu sampai 100% selesai</strong> (menggunakan referensi <strong>Kapasitas Timbangan Pasir</strong>; otomatis dipecah multi-tahap jika target Pasir melebihi kapasitas Pasir). Setelah seluruh Pasir selesai di-<em>discharge</em> hingga kosong (0 kg), barulah sistem menimbang <strong className="text-amber-300">Batu sampai selesai</strong> (menggunakan referensi <strong>Kapasitas Timbangan Batu</strong>). Kapasitas Pasir dan Batu berdiri sendiri, tidak pernah tertukar dan tidak pernah tercampur.
+                  </p>
                 </div>
               )}
 
@@ -1211,11 +1181,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <span className="text-cyan-400 font-bold col-span-full">DESKRIPSI SUMBER DATA OPERASIONAL:</span>
                   {draftOperationMode === 'SIMULASI' ? (
                     <p className="text-slate-400 normal-case leading-normal mt-1">
-                      Sistem menggunakan simulator berat timbangan &amp; sensor virtual (tanpa loadcell fisik), namun <strong className="text-amber-300">seluruh 27 output relai Arduino Mega 2560 tetap aktif dan bekerja secara nyata melalui kabel USB</strong> di mode Auto, Semi Auto, Manual, maupun Panel Mimic.
+                      Sistem menggunakan simulator berat timbangan &amp; sensor virtual (tanpa loadcell fisik), namun <strong className="text-amber-300">seluruh 27 output relai Kontroler tetap aktif dan bekerja secara nyata melalui kabel USB</strong> di mode Auto, Semi Auto, Manual, maupun Panel Mimic.
                     </p>
                   ) : (
                     <p className="text-slate-400 normal-case leading-normal mt-1">
-                      Sistem membaca berat aktual, tekanan angin, ampere mixer, dan status level langsung dari Sensor Loadcell &amp; Arduino Mega 2560 via kabel USB Serial secara realtime. Seluruh 27 output relai bekerja penuh mengikuti pembacaan sensor nyata.
+                      Sistem membaca berat aktual, tekanan angin, ampere mixer, dan status level langsung dari Sensor Loadcell &amp; Kontroler via kabel USB Serial secara realtime. Seluruh 27 output relai bekerja penuh mengikuti pembacaan sensor nyata.
                     </p>
                   )}
                 </div>
@@ -1313,9 +1283,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </div>
                 <div className="px-3 py-1.5 rounded bg-cyan-950/40 border border-cyan-800/60 text-[9.5px] font-mono font-black text-cyan-300 uppercase">
                   {batchingPlantMode === 'SYSTEM_2'
-                    ? (system2WeighingMethod === 'independen'
-                        ? `MODE 2 INDEPENDEN — KAPASITAS PASIR ${(draftCapacities?.pasir ?? 5000).toLocaleString('id-ID')} KG / BATU ${(draftCapacities?.batu ?? 5000).toLocaleString('id-ID')} KG`
-                        : `MODE 2 KUMULATIF — AKUMULATIF AGGREGATE: ${((draftCapacities?.pasir ?? 5000) + (draftCapacities?.batu ?? 5000)).toLocaleString('id-ID')} KG`)
+                    ? `MODE 2 AKTIF — PASIR ${(draftCapacities?.pasir ?? 5000).toLocaleString('id-ID')} KG → BATU ${(draftCapacities?.batu ?? 5000).toLocaleString('id-ID')} KG`
                     : batchingPlantMode === 'SYSTEM_3'
                       ? 'MODE 3 AKTIF — LOSS-IN-WEIGHT (PASIR 15.000 KG / BATU 20.000 KG)'
                       : 'MODE 1 AKTIF — TIMBANGAN TERPISAH'}
@@ -1391,9 +1359,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <p className="text-[8px] font-mono text-slate-500 normal-case leading-relaxed">
                     {batchingPlantMode === 'SYSTEM_3'
                       ? 'Kapasitas total grup bin batu pada Mode 3 Loss-In-Weight (Default: 20.000 kg).'
-                      : (batchingPlantMode === 'SYSTEM_2' && system2WeighingMethod === 'independen'
-                          ? 'Referensi batas atas sekali timbang batu/split saat Mode 2 Independen aktif (Pasir & Batu ditimbang bergantian sampai kosong). Otomatis multi-timbang jika melebihi kapasitas.'
-                          : 'Referensi batas atas sekali timbang batu/split. Pada Mode 2 (Kumulatif), kapasitas hopper gabungan dihitung dari Pasir + Batu. Otomatis multi-timbang jika target melebihi kapasitas.')}
+                      : (batchingPlantMode === 'SYSTEM_2'
+                          ? 'Referensi batas atas sekali timbang batu/split khusus pada SYSTEM 2 setelah seluruh Pasir selesai ditimbang & di-discharge hingga kosong. Otomatis multi-timbang jika target Batu melebihi kapasitas ini (tidak tertukar dengan kapasitas Pasir).'
+                          : 'Referensi batas atas sekali timbang batu/split. Otomatis multi-timbang jika target melebihi kapasitas ini.')}
                   </p>
                 </div>
 

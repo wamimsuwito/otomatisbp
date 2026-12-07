@@ -82,7 +82,12 @@ export const JobMixFormula: React.FC = () => {
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          return parsed.map((j: JobMix) => ({
+            ...j,
+            mutuBeton: String(j.mutuBeton || "").replace(/^\s*beton\s+/i, "").trim()
+          }));
+        }
       } catch (err) {}
     }
     return DEFAULT_JOB_MIX_LIST;
@@ -93,17 +98,20 @@ export const JobMixFormula: React.FC = () => {
     localStorage.setItem("batching_plant_jmf_list", JSON.stringify(jobMixes));
     
     // Map JMFs to RECIPES-format for App.tsx compatibility
-    const mappedRecipes = jobMixes.map(jmf => ({
-      id: jmf.mutuBeton.toLowerCase().replace(/[^a-z0-h0-9]/g, ""),
-      name: `Beton ${jmf.mutuBeton}`,
-      targets: {
-        pasir: jmf.pasir1 + jmf.pasir2,
-        batu: jmf.batu1 + jmf.batu2,
-        semen: jmf.semen,
-        air: jmf.air
-      },
-      jobMixDetails: jmf
-    }));
+    const mappedRecipes = jobMixes.map(jmf => {
+      const cleanMutu = String(jmf.mutuBeton || "").replace(/^\s*beton\s+/i, "").trim();
+      return {
+        id: cleanMutu.toLowerCase().replace(/[^a-z0-9]/g, ""),
+        name: cleanMutu,
+        targets: {
+          pasir: jmf.pasir1 + jmf.pasir2,
+          batu: jmf.batu1 + jmf.batu2,
+          semen: jmf.semen,
+          air: jmf.air
+        },
+        jobMixDetails: { ...jmf, mutuBeton: cleanMutu }
+      };
+    });
     localStorage.setItem("batching_plant_recipes_data_scada", JSON.stringify(mappedRecipes));
 
     // Dispatch custom event to notify App.tsx of recipe database updates immediately
@@ -174,7 +182,7 @@ export const JobMixFormula: React.FC = () => {
     e.preventDefault();
     setErrorMsg(null);
 
-    const trimmedMutu = mutuBeton.trim().toUpperCase();
+    const trimmedMutu = mutuBeton.trim().replace(/^\s*beton\s+/i, "").trim().toUpperCase();
     if (!trimmedMutu) {
       setErrorMsg("NAMA MUTU BETON TIDAK BOLEH KOSONG");
       return;

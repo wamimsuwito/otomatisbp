@@ -21,12 +21,12 @@ export const RelayTable: React.FC<RelayTableProps> = ({ rows, onRowChange, activ
             <div className="text-center flex items-center justify-center">Relay #</div>
             <div className="text-center flex items-center justify-center">Modbus Coil</div>
             <div className="text-center text-cyan-400 font-extrabold flex items-center justify-center">Pin Arduino</div>
-            <div className="text-center flex flex-col justify-center">Timer 1 <span className="text-slate-500 font-semibold block text-[7.5px] leading-tight">(Buka 1 - ms)</span></div>
-            <div className="text-center flex flex-col justify-center">Timer 2 <span className="text-slate-500 font-semibold block text-[7.5px] leading-tight">(Diam 1 - ms)</span></div>
-            <div className="text-center flex flex-col justify-center">Timer 3 <span className="text-slate-500 font-semibold block text-[7.5px] leading-tight">(Buka 2 - ms)</span></div>
-            <div className="text-center flex flex-col justify-center">Timer 4 <span className="text-slate-500 font-semibold block text-[7.5px] leading-tight">(Diam 2 - ms)</span></div>
-            <div className="text-center flex flex-col justify-center">Timer 5 <span className="text-slate-500 font-semibold block text-[7.5px] leading-tight">(Buka 3 - ms)</span></div>
-            <div className="text-center flex flex-col justify-center">Timer 6 <span className="text-slate-500 font-semibold block text-[7.5px] leading-tight">(Diam 3 - ms)</span></div>
+            <div className="text-center flex flex-col justify-center">Timer 1 <span className="text-slate-500 font-semibold block text-[7.5px] leading-tight">(Buka 1 / ON - dtk)</span></div>
+            <div className="text-center flex flex-col justify-center">Timer 2 <span className="text-slate-500 font-semibold block text-[7.5px] leading-tight">(Diam 1 / OFF - dtk)</span></div>
+            <div className="text-center flex flex-col justify-center">Timer 3 <span className="text-slate-500 font-semibold block text-[7.5px] leading-tight">(Buka 2 - dtk)</span></div>
+            <div className="text-center flex flex-col justify-center">Timer 4 <span className="text-slate-500 font-semibold block text-[7.5px] leading-tight">(Diam 2 - dtk)</span></div>
+            <div className="text-center flex flex-col justify-center">Timer 5 <span className="text-slate-500 font-semibold block text-[7.5px] leading-tight">(Buka 3 - dtk)</span></div>
+            <div className="text-center flex flex-col justify-center">Timer 6 <span className="text-slate-500 font-semibold block text-[7.5px] leading-tight">(Diam 3 - dtk)</span></div>
           </div>
 
           {/* Dynamic Scrollable Rows Part */}

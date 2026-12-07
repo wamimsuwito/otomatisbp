@@ -49,33 +49,33 @@
  * - Pin A1 : Air Compressor Pressure Transducer (0-1.2 MPa / Skala 0.5V-4.5V = 0-150 PSI)
  * 
  * D. OUTPUT MODUL RELAY (LOW-LEVEL TRIGGER / AKTIF LOW: ON = LOW, OFF = HIGH)
- * - Pin 22 : Relay 1  (Mixer Shaft Motor)
- * - Pin 24 : Relay 2  (Konveyor Atas / Main Feeder)
- * - Pin 26 : Relay 3  (Konveyor Bawah / Bottom Conveyor)
- * - Pin 28 : Relay 4  (Kompressor Angin)
- * - Pin 30 : Relay 5  (Pintu Pasir 1 Gate)
- * - Pin 32 : Relay 6  (Pintu Pasir 2 Gate)
- * - Pin 34 : Relay 7  (Pintu Batu 1 Gate)
- * - Pin 36 : Relay 8  (Pintu Batu 2 Gate)
- * - Pin 38 : Relay 9  (Dump Material Pasir)
- * - Pin 40 : Relay 10 (Dump Material Batu)
- * - Pin 42 : Relay 11 (Vibrator Hopper)
- * - Pin 44 : Relay 12 (Tuang Air Timbang Valve)
- * - Pin 48 : Relay 13 (Tuang Additive Valve)
- * - Pin 50 : Relay 14 (Pintu Mixer Buka)
- * - Pin 52 : Relay 15 (Pintu Mixer Tutup)
- * - Pin 33 : Relay 16 (Klakson Sirene)
- * - Pin 31 : Relay 17 (Katup Silo Semen 1)
- * - Pin 35 : Relay 18 (Katup Silo Semen 2)
- * - Pin 37 : Relay 19 (Katup Silo Semen 3)
- * - Pin 39 : Relay 20 (Katup Silo Semen 4)
- * - Pin 41 : Relay 21 (Katup Silo Semen 5)
- * - Pin 43 : Relay 22 (Katup Silo Semen 6)
- * - Pin 45 : Relay 23 (Spare 1 / Dump Semen Hopper)
- * - Pin 47 : Relay 24 (Pintu Waiting Hopper Gate)
- * - Pin 49 : Relay 25 (Spare 3)
- * - Pin 51 : Relay 26 (Spare 4)
- * - Pin 53 : Relay 27 (Spare 5)
+ * - Pin 22 : Relay 5  (Pintu Pasir 1 Gate)
+ * - Pin 24 : Relay 6  (Pintu Pasir 2 Gate)
+ * - Pin 26 : Relay 7  (Pintu Batu 1 Gate)
+ * - Pin 28 : Relay 8  (Pintu Batu 2 Gate)
+ * - Pin 30 : Relay 9  (Dump Material Pasir gate 1)
+ * - Pin 32 : Relay 25 (Dump Material Pasir gate 2 - hanya pada system 1)
+ * - Pin 34 : Relay 10 (Dump Material Batu gate 1)
+ * - Pin 36 : Relay 26 (Dump Material Batu gate 2 - hanya pada system 1)
+ * - Pin 38 : Relay 13 (Katup timbang air / tank -> timbangan air)
+ * - Pin 40 : Relay 12 (Tuang Air Timbang Valve -> ke mixer twin shaft)
+ * - Pin 42 : Relay 23 (Dump semen -> dari timbangan semen ke mixer twin shaft)
+ * - Pin 44 : Relay 17 (Katup Silo Semen 1)
+ * - Pin 31 : Relay 18 (Katup Silo Semen 2)
+ * - Pin 33 : Relay 19 (Katup Silo Semen 3)
+ * - Pin 35 : Relay 20 (Katup Silo Semen 4)
+ * - Pin 37 : Relay 21 (Katup Silo Semen 5)
+ * - Pin 39 : Relay 22 (Katup Silo Semen 6)
+ * - Pin 46 : Relay 11 (Vibrator Hopper)
+ * - Pin 48 : Relay 14 (Pintu Mixer Buka)
+ * - Pin 50 : Relay 15 (Pintu Mixer Tutup)
+ * - Pin 52 : Relay 16 (Klakson Sirene)
+ * - Pin 41 : Relay 1  (Mixer Shaft Motor)
+ * - Pin 43 : Relay 2  (Konveyor Atas / Main Feeder)
+ * - Pin 45 : Relay 3  (Konveyor Bawah / Bottom Conveyor)
+ * - Pin 47 : Relay 4  (Kompressor Angin)
+ * - Pin 49 : Relay 24 (Pintu Waiting Hopper Gate)
+ * - Pin 51 : Relay 27 (Spare 5)
  */
 
 // Konfigurasi Jenis Modul Relai (true = Low-Level Trigger / Active LOW: ON=LOW / OFF=HIGH)
@@ -83,8 +83,9 @@ const bool ACTIVE_LOW_RELAYS = true;
 
 // Output Relays Pin Mapping
 const int NUM_RELAYS = 27;
+const int MIXER_RELAY_INDEX = 21; // Pin 41 = Mixer Shaft Motor
 const int relayPins[NUM_RELAYS] = {
-  22, 24, 26, 28, 30, 32, 34, 36, 38, 40, 42, 44, 48, 50, 52, 33, 31, 35, 37, 39, 41, 43, 45, 47, 49, 51, 53
+  22, 24, 26, 28, 30, 32, 34, 36, 38, 40, 42, 44, 31, 33, 35, 37, 39, 46, 48, 50, 52, 41, 43, 45, 47, 49, 51
 };
 
 // Input Emergency Stop Pin
@@ -242,7 +243,7 @@ void transmitTelemetry() {
   // Kalibrasi standar CT: Misalkan 0V = 0 Ampere, maks 5V = 150 Ampere
   float ampereMixer = voltageAmp * 30.0;
   // Jika mesin mixer mati (pin relay Mixer mati), amankan ampere ke nol (opsional)
-  if (!currentStates[0]) {
+  if (!currentStates[MIXER_RELAY_INDEX]) {
     ampereMixer = 0.0;
   }
   

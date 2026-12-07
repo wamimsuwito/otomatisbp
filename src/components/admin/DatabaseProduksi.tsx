@@ -72,7 +72,8 @@ export const DatabaseProduksi: React.FC<DatabaseProduksiProps> = ({ logs }) => {
       (l.pelanggan || "").toLowerCase().includes(term) ||
       (l.sopir || "").toLowerCase().includes(term) ||
       (l.lokasi || "").toLowerCase().includes(term) ||
-      (l.noKendaraan || "").toLowerCase().includes(term)
+      (l.noKendaraan || "").toLowerCase().includes(term) ||
+      (l.operatorName || "").toLowerCase().includes(term)
     );
   });
 
@@ -182,7 +183,7 @@ export const DatabaseProduksi: React.FC<DatabaseProduksiProps> = ({ logs }) => {
         </div>
         <input
           type="text"
-          placeholder="Cari berdasarkan Resep, ID, Nama Pelanggan, Lokasi, Driver atau Nopol..."
+          placeholder="Cari berdasarkan Resep, ID, Nama Pelanggan, Lokasi, Operator, Driver atau Nopol..."
           value={searchTerm}
           onChange={(e) => setSearchTerm(e.target.value)}
           className="w-full text-[11px] font-sans h-[32px] pl-9 pr-4 bg-slate-950 border border-slate-800 rounded placeholder-slate-500 text-slate-300 focus:outline-none focus:border-cyan-500/80 text-white font-medium"
@@ -236,6 +237,7 @@ export const DatabaseProduksi: React.FC<DatabaseProduksiProps> = ({ logs }) => {
                         <div className="flex flex-col gap-0.5">
                           <span className="text-white font-mono font-bold text-[10px] tracking-tight">{l.timestamp}</span>
                           <span className="text-[8.5px] font-mono text-slate-500">ID: #{l.id}</span>
+                          <span className="text-[8.5px] font-mono font-bold text-cyan-400 uppercase">OP: {l.operatorName || "-"}</span>
                         </div>
                       </td>
                       {/* Resep */}
@@ -321,6 +323,9 @@ export const DatabaseProduksi: React.FC<DatabaseProduksiProps> = ({ logs }) => {
                                   JAM SELESAI: <span className="text-white font-bold font-mono">{l.endTime}</span>
                                 </div>
                               )}
+                              <div className="text-slate-400">
+                                OPERATOR BERTUGAS: <span className="text-cyan-300 font-bold uppercase">{l.operatorName || "-"}</span>
+                              </div>
                             </div>
 
                             {/* Aggregates Weighing Grid */}

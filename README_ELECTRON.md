@@ -62,8 +62,11 @@ npm run electron:pack
 ```
 
 ### Hasil Output Build:
-Perintah di atas akan melakukan instalasi build Vite, mengemas file, dan menghasilkan folder baru bernama **`dist-electron/`**:
-- 🪟 **Windows**: Menghasilkan installer `.exe` berbasis NSIS (siap dipasang di PC industri batching plant).
+Perintah `npm run electron:pack` akan melakukan build Vite, mengemas Electron untuk arsitektur Windows 64-bit (`x64`) dan Windows 32-bit (`ia32`), lalu menyalin installer ke folder **`dist/`**:
+- 🪟 **Windows 64-bit (`x64`)**: `dist/Lisa BatchPlantHMI_Setup_x64.exe`
+- 🪟 **Windows 32-bit (`ia32`)**: `dist/Lisa BatchPlantHMI_Setup_ia32.exe`
+- Build terpisah juga tersedia via `npm run electron:pack:x64` dan `npm run electron:pack:ia32`.
+- *Catatan*: Kedua versi menggunakan prebuild N-API (`@serialport/bindings-cpp`) untuk `win32-x64` & `win32-ia32`, sehingga build tidak memerlukan instalasi Python maupun Visual Studio C++ Build Tools, dan fitur tetap identik penuh (Dual-Monitor Mimic, Remote Android LAN port 3001, USB Kontroler, dan RS-232 SGW-3015s).
 - 🍎 **macOS**: Menghasilkan file `.dmg` siap pakai.
 - 🐧 **Linux**: Menghasilkan bundel portable `.AppImage`.
 

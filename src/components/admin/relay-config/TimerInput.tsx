@@ -10,7 +10,7 @@ interface TimerInputProps {
 export const TimerInput: React.FC<TimerInputProps> = ({
   value,
   onChange,
-  placeholder = "ms",
+  placeholder = "dtk",
   disabled = false
 }) => {
   return (
@@ -19,8 +19,10 @@ export const TimerInput: React.FC<TimerInputProps> = ({
         type="text"
         value={value}
         onChange={(e) => {
-          // Allow only numeric digits or empty value
-          const cleanVal = e.target.value.replace(/[^0-9]/g, "");
+          // Allow numeric digits and at most one decimal dot for seconds (supports comma input e.g. 0,1 -> 0.1)
+          const raw = e.target.value.replace(/,/g, ".").replace(/[^0-9.]/g, "");
+          const parts = raw.split(".");
+          const cleanVal = parts.length > 2 ? `${parts[0]}.${parts.slice(1).join("")}` : raw;
           onChange(cleanVal);
         }}
         placeholder={placeholder}

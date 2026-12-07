@@ -71,7 +71,7 @@ export const RelayConfigView: React.FC<RelayConfigViewProps> = ({ activePins }) 
         <div className="flex items-center gap-1.5 text-slate-400 font-sans text-[10.5px]">
           <HelpCircle size={12} className="text-slate-500 shrink-0" />
           <span>
-            <strong>Catatan:</strong> Nilai dalam milliseconds (ms). Contoh: <span className="font-mono font-bold text-[#00ffd0]">2000</span> = 2 detik.
+            <strong>Catatan:</strong> Nilai dalam satuan detik (second). Contoh: <span className="font-mono font-bold text-[#00ffd0]">2</span> = 2 detik (mendukung desimal, mis. <span className="font-mono font-bold text-[#00ffd0]">1.5</span>). Dump Pasir/Batu 1 &amp; 2: <span className="text-cyan-300 font-semibold">Timer 1 = ON (Buka)</span>, <span className="text-amber-300 font-semibold">Timer 2 = OFF (Tutup)</span>.
           </span>
         </div>
 

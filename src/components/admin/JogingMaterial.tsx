@@ -57,8 +57,7 @@ export const JogingMaterial: React.FC = () => {
     const jeda = parseFloat(row.jeda as string) || 0;
     const onTime = parseFloat(row.onTime as string) || 0;
     const offTime = parseFloat(row.offTime as string) || 0;
-    const tolerance = parseFloat(row.tolerance as string) || 0;
-    return target > 0 || jeda > 0 || onTime > 0 || offTime > 0 || tolerance > 0;
+    return target > 0 || jeda > 0 || onTime > 0 || offTime > 0;
   };
 
   const handleInputChange = (index: number, key: keyof JogingRow, valStr: string) => {
@@ -182,7 +181,11 @@ export const JogingMaterial: React.FC = () => {
                               <span className={`text-[8.5px] font-mono font-black uppercase tracking-wider mt-0.5 ${
                                 isActive ? "text-[#00ffd0]" : "text-slate-500"
                               }`}>
-                                {isActive ? "● Jogging Active" : "○ Jogging Off"}
+                                {isActive
+                                  ? "● Jogging Active"
+                                  : (parseFloat(row.tolerance as string) || 0) > 0
+                                    ? `○ Jogging Off (Cut-Off -${parseFloat(row.tolerance as string)} Kg)`
+                                    : "○ Jogging Off"}
                               </span>
                             </div>
                           </td>
@@ -254,7 +257,7 @@ export const JogingMaterial: React.FC = () => {
               <div>
                 <span className="text-[9px] font-sans font-black text-amber-400 uppercase tracking-wider block">INFO PENGATURAN IN-FLIGHT MATERIAL</span>
                 <span className="text-[8.5px] font-mono text-slate-400 uppercase">
-                  Semakin kecil Target %, semakin cepat main gate tertutup untuk mengurangi over-shot berat. Pastikan ON Pulse disetel seringkas mungkin untuk bahan sensitif (Semen / Cairan). Parameter ini akan langsung diterapkan secara live ke timbangan utama HMI saat proses auto-batching berjalan.
+                  Semakin kecil Target %, semakin cepat main gate tertutup untuk mengurangi over-shot berat. Jika kolom Target (%), Jeda, ON Pulse, dan OFF Delay dikosongkan / diisi 0, fitur joging dianggap nonaktif dan penimbangan langsung berjalan hingga (Target - Toleransi) lalu relay otomatis OFF.
                 </span>
               </div>
             </div>

@@ -1,6 +1,14 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef, useMemo } from "react";
 import { X, AlertTriangle, ChevronDown } from "lucide-react";
 import { motion } from "motion/react";
+import {
+  DriverArmadaItem,
+  loadDriverArmadaList,
+} from "./admin/DriverArmadaManagement";
+import {
+  CustomerItem,
+  loadCustomerList,
+} from "./admin/CustomerManagement";
 
 export interface Recipe {
   id: string;
@@ -26,6 +34,143 @@ interface BatchConfigModalProps {
     noKendaraan: string;
     sopir: string;
   }) => void;
+}
+
+interface DropdownOption<T = unknown> {
+  value: string;
+  label: string;
+  sublabel?: string;
+  raw?: T;
+}
+
+interface SearchableDropdownProps<T> {
+  value: string;
+  onChange: (val: string) => void;
+  options: DropdownOption<T>[];
+  onSelectOption: (option: DropdownOption<T>) => void;
+  placeholder: string;
+  emptyText?: string;
+}
+
+function SearchableDropdown<T>({
+  value,
+  onChange,
+  options,
+  onSelectOption,
+  placeholder,
+  emptyText = "Tidak ada data cocok",
+}: SearchableDropdownProps<T>) {
+  const [isOpen, setIsOpen] = useState(false);
+  const containerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const handleClickOutside = (e: MouseEvent) => {
+      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+        setIsOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handleClickOutside);
+    return () => document.removeEventListener("mousedown", handleClickOutside);
+  }, []);
+
+  const filteredOptions = useMemo(() => {
+    const q = value.trim().toLowerCase();
+    if (!q) return options;
+    return options.filter(
+      (opt) =>
+        opt.label.toLowerCase().includes(q) ||
+        opt.value.toLowerCase().includes(q) ||
+        (opt.sublabel && opt.sublabel.toLowerCase().includes(q))
+    );
+  }, [options, value]);
+
+  return (
+    <div ref={containerRef} className="relative">
+      <div className="relative">
+        <input
+          type="text"
+          value={value}
+          placeholder={placeholder}
+          onFocus={() => setIsOpen(true)}
+          onChange={(e) => {
+            onChange(e.target.value);
+            setIsOpen(true);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              setIsOpen(false);
+            } else if (e.key === "Enter" && isOpen && filteredOptions.length > 0) {
+              e.preventDefault();
+              onSelectOption(filteredOptions[0]);
+              setIsOpen(false);
+            }
+          }}
+          className="w-full h-[38px] bg-[#070b13] border border-slate-800 hover:border-slate-700 focus:border-cyan-400 focus:shadow-[0_0_8px_rgba(34,211,238,0.25)] text-white text-[12px] font-sans rounded-[4px] pl-3 pr-14 outline-hidden transition-all placeholder:text-slate-650"
+        />
+        {value && (
+          <button
+            type="button"
+            tabIndex={-1}
+            onClick={() => {
+              onChange("");
+              setIsOpen(true);
+            }}
+            title="Hapus"
+            className="absolute right-8 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-200 p-1 cursor-pointer"
+          >
+            <X size={12} />
+          </button>
+        )}
+        <button
+          type="button"
+          tabIndex={-1}
+          onClick={() => setIsOpen((prev) => !prev)}
+          title="Tampilkan daftar"
+          className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-500 hover:text-cyan-400 p-1 cursor-pointer"
+        >
+          <ChevronDown
+            size={14}
+            className={`transition-transform ${isOpen ? "rotate-180 text-cyan-400" : ""}`}
+          />
+        </button>
+      </div>
+
+      {isOpen && (
+        <div className="absolute left-0 right-0 mt-1 z-50 max-h-44 overflow-y-auto bg-[#0b1329] border border-cyan-500/40 rounded-[4px] shadow-[0_12px_28px_rgba(0,0,0,0.85)] scrollbar-thin">
+          {filteredOptions.length === 0 ? (
+            <div className="px-3 py-2 text-[11px] font-mono text-slate-500">
+              {options.length === 0
+                ? "Belum ada data di menu Admin"
+                : emptyText}
+            </div>
+          ) : (
+            filteredOptions.map((opt, idx) => (
+              <button
+                key={`${opt.value}-${opt.sublabel || ""}-${idx}`}
+                type="button"
+                onMouseDown={(e) => {
+                  // Use onMouseDown so selection executes cleanly before input blur/outside handlers
+                  e.preventDefault();
+                  onSelectOption(opt);
+                  setIsOpen(false);
+                }}
+                className="w-full text-left px-3 py-2 hover:bg-cyan-950/70 border-b border-slate-800/60 last:border-b-0 transition-colors cursor-pointer flex items-center justify-between gap-2"
+              >
+                <span className="text-[12px] font-sans font-bold text-white truncate">
+                  {opt.label}
+                </span>
+                {opt.sublabel && (
+                  <span className="text-[10px] font-mono text-cyan-300/80 shrink-0 truncate max-w-[55%]">
+                    {opt.sublabel}
+                  </span>
+                )}
+              </button>
+            ))
+          )}
+        </div>
+      )}
+    </div>
+  );
 }
 
 export const BatchConfigModal: React.FC<BatchConfigModalProps> = ({
@@ -66,10 +211,105 @@ export const BatchConfigModal: React.FC<BatchConfigModalProps> = ({
       localStorage.setItem('active_mixing_time', mixingTime);
     }
   }, [mixingTime]);
+
   const [pelanggan, setPelanggan] = useState<string>("");
   const [lokasi, setLokasi] = useState<string>("");
-  const [noKendaraan, setNoKendaraan] = useState<string>("");
+  const [noTm, setNoTm] = useState<string>("");
+  const [noPolisi, setNoPolisi] = useState<string>("");
   const [sopir, setSopir] = useState<string>("");
+
+  // Master data synced from Admin
+  const [customerList, setCustomerList] = useState<CustomerItem[]>(() => loadCustomerList());
+  const [driverArmadaList, setDriverArmadaList] = useState<DriverArmadaItem[]>(() =>
+    loadDriverArmadaList()
+  );
+
+  useEffect(() => {
+    const reloadCustomers = () => setCustomerList(loadCustomerList());
+    const reloadArmada = () => setDriverArmadaList(loadDriverArmadaList());
+    const handleStorage = () => {
+      reloadCustomers();
+      reloadArmada();
+    };
+
+    window.addEventListener("customer_list_updated", reloadCustomers);
+    window.addEventListener("driver_armada_updated", reloadArmada);
+    window.addEventListener("storage", handleStorage);
+    return () => {
+      window.removeEventListener("customer_list_updated", reloadCustomers);
+      window.removeEventListener("driver_armada_updated", reloadArmada);
+      window.removeEventListener("storage", handleStorage);
+    };
+  }, []);
+
+  const customerOptions = useMemo<DropdownOption<CustomerItem>[]>(
+    () =>
+      customerList.map((c) => ({
+        value: c.namaPelanggan,
+        label: c.namaPelanggan,
+        sublabel: c.lokasi,
+        raw: c,
+      })),
+    [customerList]
+  );
+
+  const locationOptions = useMemo<DropdownOption<CustomerItem>[]>(() => {
+    const seen = new Set<string>();
+    const opts: DropdownOption<CustomerItem>[] = [];
+    customerList.forEach((c) => {
+      const key = `${c.lokasi.trim().toLowerCase()}`;
+      if (c.lokasi.trim() && !seen.has(key)) {
+        seen.add(key);
+        opts.push({
+          value: c.lokasi,
+          label: c.lokasi,
+          sublabel: c.namaPelanggan,
+          raw: c,
+        });
+      }
+    });
+    return opts;
+  }, [customerList]);
+
+  const noTmOptions = useMemo<DropdownOption<DriverArmadaItem>[]>(
+    () =>
+      driverArmadaList.map((d) => ({
+        value: d.noTm,
+        label: d.noTm,
+        sublabel: `${d.noPolisi} • ${d.namaDriver}`,
+        raw: d,
+      })),
+    [driverArmadaList]
+  );
+
+  const noPolisiOptions = useMemo<DropdownOption<DriverArmadaItem>[]>(
+    () =>
+      driverArmadaList.map((d) => ({
+        value: d.noPolisi,
+        label: d.noPolisi,
+        sublabel: `${d.noTm} • ${d.namaDriver}`,
+        raw: d,
+      })),
+    [driverArmadaList]
+  );
+
+  const sopirOptions = useMemo<DropdownOption<DriverArmadaItem>[]>(() => {
+    const seen = new Set<string>();
+    const opts: DropdownOption<DriverArmadaItem>[] = [];
+    driverArmadaList.forEach((d) => {
+      const key = d.namaDriver.trim().toLowerCase();
+      if (d.namaDriver.trim() && !seen.has(key)) {
+        seen.add(key);
+        opts.push({
+          value: d.namaDriver,
+          label: d.namaDriver,
+          sublabel: `${d.noTm} • ${d.noPolisi}`,
+          raw: d,
+        });
+      }
+    });
+    return opts;
+  }, [driverArmadaList]);
 
   // Manage whether volume-to-mixing auto-calculation has been manually overridden
   const [isMixingOverridden, setIsMixingOverridden] = useState(false);
@@ -106,6 +346,10 @@ export const BatchConfigModal: React.FC<BatchConfigModalProps> = ({
     const recipe = recipes.find((r) => r.id === selectedRecipeId);
     if (!recipe) return;
 
+    const combinedNoKendaraan = [noTm.trim(), noPolisi.trim()]
+      .filter(Boolean)
+      .join(" - ");
+
     onConfirm({
       recipe,
       volume: parseFloat(volume),
@@ -113,10 +357,10 @@ export const BatchConfigModal: React.FC<BatchConfigModalProps> = ({
       slump,
       siloSemen,
       mixingTime: parseInt(mixingTime),
-      pelanggan,
-      lokasi,
-      noKendaraan,
-      sopir,
+      pelanggan: pelanggan.trim(),
+      lokasi: lokasi.trim(),
+      noKendaraan: combinedNoKendaraan,
+      sopir: sopir.trim(),
     });
   };
 
@@ -288,59 +532,129 @@ export const BatchConfigModal: React.FC<BatchConfigModalProps> = ({
             </h3>
           </div>
 
-          {/* Pelanggan */}
+          {/* Pelanggan (Searchable Dropdown from Daftar Pelanggan) */}
           <div className="space-y-1.5">
             <label className="block text-slate-350 text-[11.5px] font-bold font-sans">
               Pelanggan
             </label>
-            <input
-              type="text"
-              placeholder="Masukkan nama pelanggan"
+            <SearchableDropdown<CustomerItem>
               value={pelanggan}
-              onChange={(e) => setPelanggan(e.target.value)}
-              className="w-full h-[38px] bg-[#070b13] border border-slate-800 hover:border-slate-700 focus:border-cyan-400 focus:shadow-[0_0_8px_rgba(34,211,238,0.25)] text-white text-[12px] font-sans rounded-[4px] px-3 outline-hidden transition-all placeholder:text-slate-650"
+              onChange={(val) => {
+                setPelanggan(val);
+                const exact = customerList.find(
+                  (c) => c.namaPelanggan.trim().toLowerCase() === val.trim().toLowerCase()
+                );
+                if (exact && !lokasi.trim()) {
+                  setLokasi(exact.lokasi);
+                }
+              }}
+              options={customerOptions}
+              onSelectOption={(opt) => {
+                setPelanggan(opt.raw?.namaPelanggan || opt.value);
+                if (opt.raw?.lokasi) {
+                  setLokasi(opt.raw.lokasi);
+                }
+              }}
+              placeholder="Pilih atau ketik nama pelanggan"
             />
           </div>
 
-          {/* Lokasi */}
+          {/* Lokasi (Searchable Dropdown from Daftar Pelanggan) */}
           <div className="space-y-1.5">
             <label className="block text-slate-350 text-[11.5px] font-bold font-sans">
               Lokasi
             </label>
-            <input
-              type="text"
-              placeholder="Masukkan lokasi"
+            <SearchableDropdown<CustomerItem>
               value={lokasi}
-              onChange={(e) => setLokasi(e.target.value)}
-              className="w-full h-[38px] bg-[#070b13] border border-slate-800 hover:border-slate-700 focus:border-cyan-400 focus:shadow-[0_0_8px_rgba(34,211,238,0.25)] text-white text-[12px] font-sans rounded-[4px] px-3 outline-hidden transition-all placeholder:text-slate-650"
+              onChange={(val) => setLokasi(val)}
+              options={locationOptions}
+              onSelectOption={(opt) => {
+                setLokasi(opt.raw?.lokasi || opt.value);
+              }}
+              placeholder="Pilih atau ketik lokasi"
             />
           </div>
 
-          {/* No. Kendaraan */}
-          <div className="space-y-1.5">
-            <label className="block text-slate-350 text-[11.5px] font-bold font-sans">
-              No. Kendaraan
-            </label>
-            <input
-              type="text"
-              placeholder="Masukkan no. kendaraan"
-              value={noKendaraan}
-              onChange={(e) => setNoKendaraan(e.target.value)}
-              className="w-full h-[38px] bg-[#070b13] border border-slate-800 hover:border-slate-700 focus:border-cyan-400 focus:shadow-[0_0_8px_rgba(34,211,238,0.25)] text-white text-[12px] font-sans rounded-[4px] px-3 outline-hidden transition-all placeholder:text-slate-650"
-            />
+          {/* Kendaraan: 2 columns side-by-side (No TM & No Polisi) */}
+          <div className="grid grid-cols-2 gap-3">
+            <div className="space-y-1.5">
+              <label className="block text-slate-350 text-[11.5px] font-bold font-sans">
+                No TM
+              </label>
+              <SearchableDropdown<DriverArmadaItem>
+                value={noTm}
+                onChange={(val) => {
+                  setNoTm(val);
+                  const exact = driverArmadaList.find(
+                    (d) => d.noTm.trim().toLowerCase() === val.trim().toLowerCase()
+                  );
+                  if (exact) {
+                    setNoPolisi(exact.noPolisi);
+                    setSopir(exact.namaDriver);
+                  }
+                }}
+                options={noTmOptions}
+                onSelectOption={(opt) => {
+                  if (opt.raw) {
+                    setNoTm(opt.raw.noTm);
+                    setNoPolisi(opt.raw.noPolisi);
+                    setSopir(opt.raw.namaDriver);
+                  } else {
+                    setNoTm(opt.value);
+                  }
+                }}
+                placeholder="Pilih / ketik No TM"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="block text-slate-350 text-[11.5px] font-bold font-sans">
+                No Polisi
+              </label>
+              <SearchableDropdown<DriverArmadaItem>
+                value={noPolisi}
+                onChange={(val) => {
+                  setNoPolisi(val);
+                  const exact = driverArmadaList.find(
+                    (d) => d.noPolisi.trim().toLowerCase() === val.trim().toLowerCase()
+                  );
+                  if (exact) {
+                    setNoTm(exact.noTm);
+                    setSopir(exact.namaDriver);
+                  }
+                }}
+                options={noPolisiOptions}
+                onSelectOption={(opt) => {
+                  if (opt.raw) {
+                    setNoPolisi(opt.raw.noPolisi);
+                    setNoTm(opt.raw.noTm);
+                    setSopir(opt.raw.namaDriver);
+                  } else {
+                    setNoPolisi(opt.value);
+                  }
+                }}
+                placeholder="Pilih / ketik No Polisi"
+              />
+            </div>
           </div>
 
-          {/* Sopir */}
+          {/* Sopir (Searchable Dropdown from Driver dan Armada) */}
           <div className="space-y-1.5">
             <label className="block text-slate-350 text-[11.5px] font-bold font-sans">
               Sopir
             </label>
-            <input
-              type="text"
-              placeholder="Masukkan nama sopir"
+            <SearchableDropdown<DriverArmadaItem>
               value={sopir}
-              onChange={(e) => setSopir(e.target.value)}
-              className="w-full h-[38px] bg-[#070b13] border border-slate-800 hover:border-slate-700 focus:border-cyan-400 focus:shadow-[0_0_8px_rgba(34,211,238,0.25)] text-white text-[12px] font-sans rounded-[4px] px-3 outline-hidden transition-all placeholder:text-slate-650"
+              onChange={(val) => setSopir(val)}
+              options={sopirOptions}
+              onSelectOption={(opt) => {
+                setSopir(opt.raw?.namaDriver || opt.value);
+                if (opt.raw && !noTm.trim() && !noPolisi.trim()) {
+                  setNoTm(opt.raw.noTm);
+                  setNoPolisi(opt.raw.noPolisi);
+                }
+              }}
+              placeholder="Pilih atau ketik nama sopir"
             />
           </div>
 

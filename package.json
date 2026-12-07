@@ -13,7 +13,9 @@
     "clean": "rm -rf dist",
     "lint": "tsc --noEmit",
     "electron:start": "electron .",
-    "electron:pack": "node download-icons.js && vite build && electron-builder && node move-installer.js"
+    "electron:pack": "node download-icons.js && vite build && electron-builder --win --x64 && electron-builder --win --ia32 && node move-installer.js",
+    "electron:pack:x64": "node download-icons.js && vite build && electron-builder --win --x64 && node move-installer.js",
+    "electron:pack:ia32": "node download-icons.js && vite build && electron-builder --win --ia32 && node move-installer.js"
   },
   "dependencies": {
     "@google/genai": "^1.29.0",
@@ -25,6 +27,7 @@
     "motion": "^12.23.24",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
+    "serialport": "^13.0.0",
     "vite": "^6.2.0",
     "ws": "^8.21.0"
   },
@@ -43,6 +46,12 @@
   "build": {
     "appId": "com.farika.batchingplant",
     "productName": "Lisa Batch Plant HMI",
+    "npmRebuild": false,
+    "buildDependenciesFromSource": false,
+    "asarUnpack": [
+      "node_modules/@serialport/bindings-cpp/prebuilds/**/*",
+      "**/*.node"
+    ],
     "directories": {
       "output": "dist-package"
     },
@@ -56,7 +65,13 @@
     ],
     "win": {
       "target": [
-        "nsis"
+        {
+          "target": "nsis",
+          "arch": [
+            "x64",
+            "ia32"
+          ]
+        }
       ],
       "icon": "build/icon.ico",
       "publisherName": "Wamin Suwito"
@@ -67,7 +82,7 @@
       "createDesktopShortcut": "always",
       "createStartMenuShortcut": true,
       "shortcutName": "Lisa Batch Plant HMI",
-      "artifactName": "Lisa BatchPlantHMI_Setup.exe",
+      "artifactName": "Lisa BatchPlantHMI_Setup_${arch}.exe",
       "uninstallDisplayName": "Lisa Batch Plant HMI",
       "installerIcon": "build/icon.ico",
       "uninstallerIcon": "build/icon.ico",
