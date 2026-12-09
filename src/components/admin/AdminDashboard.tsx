@@ -17,6 +17,7 @@ import { DirectorDashboard } from "../director/DirectorDashboard";
 import { TanpaOperator } from "./TanpaOperator";
 import { DriverArmadaManagement } from "./DriverArmadaManagement";
 import { CustomerManagement } from "./CustomerManagement";
+import { CloudSyncPanel } from "./CloudSyncPanel";
 import { getSyncStats, savePlantIdentity, getPlantIdentity, queueForCloudSync } from "../../lib/syncService";
 import {
   BookOpen,
@@ -706,6 +707,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       {bpCodeInput || "PKU-BP#1"}
                     </span>
                   </div>
+                </div>
+                <div className="text-[9px] font-mono text-emerald-300/90 bg-emerald-950/30 border border-emerald-500/25 rounded px-3 py-1.5 flex items-center justify-between flex-wrap gap-2">
+                  <span>
+                    Acuan Android Monitoring → Cabang: <strong>BP {(plantNameState || "PEKANBARU").trim().toUpperCase()}</strong>
+                  </span>
+                  <span>
+                    Label Unit (4 Karakter Terakhir): <strong>{((bpCodeInput || "PKU-BP#1").trim().toUpperCase()).slice(-4)}</strong>
+                  </span>
                 </div>
               </div>
 
@@ -1863,119 +1872,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </div>
                 </div>
 
-                {/* Kolom Kanan: Cloud Sync & Monitoring Layer */}
-                <div className="bg-[#05080e]/90 border border-slate-800 rounded p-5 space-y-4 flex flex-col justify-between shadow-lg">
-                  <div>
-                    <span className="text-[10px] font-sans font-black text-rose-500 tracking-wider uppercase border-b border-slate-800 pb-2 block">
-                      2. DESKTOP LOCAL DB TO CLOUD SYNC ENGINE
-                    </span>
-
-                    {/* Sync Telemetry Panel */}
-                    <div className="grid grid-cols-2 gap-4 mt-4">
-                      <div className="p-3 bg-slate-950 border border-slate-850 rounded">
-                        <span className="text-[8px] text-slate-500 font-sans font-black uppercase">Fase Koneksi</span>
-                        <div className="flex items-center gap-1.5 mt-1">
-                          <span className="w-2 h-2 rounded-full bg-emerald-500 shadow-[0_0_8px_#10b981] animate-pulse" />
-                          <span className="text-[#00ffd0] font-mono text-[9px] font-black uppercase">DESKTOP OFFLINE-READY</span>
-                        </div>
-                      </div>
-
-                      <div className="p-3 bg-slate-950 border border-slate-850 rounded">
-                        <span className="text-[8px] text-slate-500 font-sans font-black uppercase">Perekaman Telemetri</span>
-                        <div className="flex items-center gap-1 mt-1 text-slate-200">
-                          <span className="text-[9px] font-mono font-black text-cyan-400">AUTOMATED SENSORS SYSTEM</span>
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Sync Stats Database */}
-                    <div className="p-4 bg-slate-950/80 border border-slate-850 rounded text-slate-300 font-mono text-[10px] space-y-2 uppercase mt-4">
-                      <div className="flex items-center justify-between">
-                        <span>Database Utama</span>
-                        <span className="text-slate-200 font-bold">SQL / LocalStorage Schema</span>
-                      </div>
-                      <div className="flex items-center justify-between">
-                        <span>Antrean Offline (Pending)</span>
-                        <span className="text-amber-500 font-black">{isSyncingSimulated ? 0 : getSyncStats().pendingRecords} File</span>
-                      </div>
-                      <div className="flex items-center justify-between flex-wrap">
-                        <span>Sistem Cloud Target</span>
-                        <span className="text-cyan-400 font-bold">Future API Endpoint Layer</span>
-                      </div>
-                    </div>
-
-                    {/* Simu Log Console */}
-                    <div className="mt-4 p-3 bg-[#030712] border border-slate-900 rounded font-mono text-[9px] text-[#00ffcc] space-y-1 h-[95px] overflow-y-auto scrollbar-thin">
-                      {syncHistoryLogs.map((logLine, idx) => (
-                        <div key={idx} className="truncate select-none">{logLine}</div>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="space-y-3">
-                    <button
-                      onClick={() => {
-                        if (isSyncingSimulated) return;
-                        setIsSyncingSimulated(true);
-                        setSyncHistoryLogs(prev => [
-                          `[${new Date().toLocaleTimeString()}] MEMULAI PILAR SINKRONISASI CLOUD...`,
-                          `[${new Date().toLocaleTimeString()}] MENGHUBUNGKAN KE SERVER PEMANTAUAN UTAMA: PT FARIKA CLOUD`,
-                          ...prev
-                        ]);
-
-                        setTimeout(() => {
-                          const queueStr = localStorage.getItem("cloud_sync_queue") || "[]";
-                          let queue = [];
-                          try {
-                            queue = JSON.parse(queueStr);
-                          } catch (e) {}
-
-                          // Mark all as synced
-                          const updatedQueue = queue.map((r: any) => ({ ...r, synced: true }));
-                          localStorage.setItem("cloud_sync_queue", JSON.stringify(updatedQueue));
-                          window.dispatchEvent(new Event("cloud_sync_queue_updated"));
-
-                          setIsSyncingSimulated(false);
-                          setSyncHistoryLogs(prev => [
-                            `[${new Date().toLocaleTimeString()}] SENSORS DATA TRANSMITTED SUCCESSFULLY! ✅`,
-                            `[${new Date().toLocaleTimeString()}] SINKRONISASI SELESAI. ${updatedQueue.length} records sukses disimpan ke Cloud.`,
-                            ...prev
-                          ]);
-                          const msg = `Sinkronisasi selesai! ${updatedQueue.length} unit data tersimpan ke Cloud Monitoring.`;
-                          setCloudSyncSavedMsg(msg);
-                          setTimeout(() => {
-                            setCloudSyncSavedMsg((curr) => (curr === msg ? null : curr));
-                          }, 4500);
-                        }, 1800);
-                      }}
-                      disabled={isSyncingSimulated}
-                      className="w-full bg-blue-950/40 hover:bg-blue-900/60 disabled:opacity-50 border border-blue-800 text-blue-400 font-sans font-black text-[10px] tracking-widest uppercase py-3 rounded transition-all cursor-pointer flex items-center justify-center gap-2"
-                    >
-                      {isSyncingSimulated ? (
-                        <>
-                          <div className="w-3.5 h-3.5 border-t-2 border-r-2 border-cyan-400 rounded-full animate-spin shrink-0" />
-                          <span>MENSINKRONKAN DATA KE CLOUD...</span>
-                        </>
-                      ) : (
-                        <>
-                          <Cloud size={12} className="text-[#00ffd0]" />
-                          <span>SIMULASIKAN SINKRONISASI SEKARANG</span>
-                        </>
-                      )}
-                    </button>
-
-                    {cloudSyncSavedMsg && (
-                      <div className="flex items-center gap-2 text-[10px] font-mono font-bold text-emerald-300 bg-emerald-950/70 border border-emerald-500/50 px-3 py-2 rounded uppercase">
-                        <CheckCircle2 size={14} className="text-emerald-400 shrink-0" />
-                        <span>{cloudSyncSavedMsg}</span>
-                      </div>
-                    )}
-                    
-                    <div className="p-3 bg-blue-950/10 border border-blue-900/25 rounded text-[8.5px] text-slate-400 font-mono uppercase leading-relaxed text-center animate-pulse">
-                      🔐 Sistem HMI berjalan 100% offline secara lokal. Sinkronisasi dilakukan secara asinkron di latar belakang saat terminal memiliki akses internet.
-                    </div>
-                  </div>
-                </div>
+                {/* Kolom Kanan: Real Firebase Firestore Cloud Sync & Monitoring Android */}
+                <CloudSyncPanel
+                  logs={logs}
+                  branchName={plantNameState}
+                  bpCodeFull={bpCodeInput}
+                  bpFullName={bpNameInput}
+                />
               </div>
             </div>
 

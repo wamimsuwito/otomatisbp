@@ -53,6 +53,7 @@ import { webSerialService, SerialStatus } from "./lib/webSerial";
 import { scaleIndicatorService, ScaleChannel, ScaleChannelState } from "./lib/scaleIndicatorService";
 import { loadRelayConfig } from "./components/admin/relay-config/ConfigState";
 import { queueForCloudSync } from "./lib/syncService";
+import { buildPlantCloudSnapshot, pushPlantCloudSnapshot } from "./lib/cloudMonitoring";
 import {
   MaterialCycleState,
   createMaterialCycleState,
@@ -7559,6 +7560,81 @@ export default function App() {
   useEffect(() => {
     isPausedRef.current = isPaused;
   }, [isPaused]);
+
+  // Sinkronisasi Otomatis Cloud Monitoring (Desktop HMI Electron -> Firebase Firestore -> Android 10 Cabang)
+  const cloudSyncLatestInputsRef = useRef({
+    plantName,
+    batchingPlantCode,
+    batchingPlantName,
+    logs,
+    isRunning,
+    isPaused,
+    recipeName: selectedRecipe?.name || ''
+  });
+  cloudSyncLatestInputsRef.current = {
+    plantName,
+    batchingPlantCode,
+    batchingPlantName,
+    logs,
+    isRunning,
+    isPaused,
+    recipeName: selectedRecipe?.name || ''
+  };
+
+  const triggerCloudMonitoringPush = useRef<() => void>(() => {});
+  triggerCloudMonitoringPush.current = () => {
+    try {
+      if (typeof window === 'undefined') return;
+      const viewParam = new URLSearchParams(window.location.search).get('view');
+      if (viewParam) return; // Hanya Window 1 (Main HMI) yang mengirim ke Cloud agar tidak dobel
+      if (!(window as any).electronAPI?.cloudSyncPushSnapshot) return;
+
+      const cur = cloudSyncLatestInputsRef.current;
+      const snapshot = buildPlantCloudSnapshot({
+        branchName: cur.plantName,
+        bpCodeFull: cur.batchingPlantCode,
+        bpFullName: cur.batchingPlantName,
+        logs: cur.logs,
+        isRunning: cur.isRunning,
+        isPaused: cur.isPaused,
+        currentConcreteGrade: cur.recipeName
+      });
+      void pushPlantCloudSnapshot(snapshot);
+    } catch {
+      // Tetap senyap agar tidak mengganggu operasional batching plant lokal
+    }
+  };
+
+  // Kirim snapshot saat terjadi perubahan batch selesai, status produksi, atau penamaan BP (debounce 1.5 detik)
+  useEffect(() => {
+    const viewParam = new URLSearchParams(window.location.search).get('view');
+    if (viewParam) return;
+    const timer = setTimeout(() => {
+      triggerCloudMonitoringPush.current();
+    }, 1500);
+    return () => clearTimeout(timer);
+  }, [logs, isRunning, isPaused, plantName, batchingPlantCode, batchingPlantName, selectedRecipe?.name]);
+
+  // Heartbeat berkala tiap 45 detik agar status ACTIVE/IDLE selalu segar di Android & otomatis reset jam 00:00 WIB
+  useEffect(() => {
+    const viewParam = new URLSearchParams(window.location.search).get('view');
+    if (viewParam) return;
+    const initialTimer = setTimeout(() => {
+      triggerCloudMonitoringPush.current();
+    }, 5000);
+    const interval = setInterval(() => {
+      triggerCloudMonitoringPush.current();
+    }, 45000);
+    const onIdentityUpdated = () => {
+      setTimeout(() => triggerCloudMonitoringPush.current(), 300);
+    };
+    window.addEventListener('plant_identity_updated', onIdentityUpdated);
+    return () => {
+      clearTimeout(initialTimer);
+      clearInterval(interval);
+      window.removeEventListener('plant_identity_updated', onIdentityUpdated);
+    };
+  }, []);
 
   const pausedSnapshotRef = useRef<{
     scales: { pasir: number; batu: number; semen: number; air: number };

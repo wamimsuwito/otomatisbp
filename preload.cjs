@@ -62,7 +62,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getScaleStatuses: () => ipcRenderer.invoke('scale:get-statuses'),
   onScaleStatusUpdate: (callback) => subscribeChannel('scale:status-update', callback),
   onScaleTelemetryUpdate: (callback) => subscribeChannel('scale:telemetry-update', callback),
-  onScaleLog: (callback) => subscribeChannel('scale:log', callback)
+  onScaleLog: (callback) => subscribeChannel('scale:log', callback),
+
+  // Firebase Firestore Cloud Monitoring Sync (Desktop HMI -> Android Monitoring)
+  cloudSyncGetStatus: () => ipcRenderer.invoke('cloudSync:get-status'),
+  cloudSyncSaveConfig: (payload) => ipcRenderer.invoke('cloudSync:save-config', payload),
+  cloudSyncClearCredentials: () => ipcRenderer.invoke('cloudSync:clear-credentials'),
+  cloudSyncPushSnapshot: (snapshot) => ipcRenderer.invoke('cloudSync:push-snapshot', snapshot),
+  onCloudSyncStatusUpdated: (callback) => subscribeChannel('cloudSync:status-updated', callback)
 });
 
 window.addEventListener('DOMContentLoaded', () => {

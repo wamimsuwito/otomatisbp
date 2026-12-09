@@ -1,8 +1,11 @@
-const { app, BrowserWindow, Menu, ipcMain, screen, session } = require('electron');
+const { app, BrowserWindow, Menu, ipcMain, screen, session, safeStorage } = require('electron');
 const path = require('path');
+const fs = require('fs');
+const crypto = require('crypto');
 const os = require('os');
 const express = require('express');
 const http = require('http');
+const https = require('https');
 const WebSocket = require('ws');
 
 if (process.platform === 'win32' && typeof app.setAppUserModelId === 'function') {
@@ -1323,10 +1326,570 @@ function setupScaleIndicatorIpcHandlers() {
   });
 }
 
+// ============================================================================
+// 6. FIREBASE FIRESTORE CLOUD MONITORING SYNC ENGINE (DESKTOP HMI -> ANDROID)
+//    Menulis langsung ke Firestore Named Database menggunakan Google OAuth2
+//    Service Account JWT (Node built-in crypto + https, tanpa dependency berat)
+// ============================================================================
+const DEFAULT_CLOUD_PROJECT_ID = 'gen-lang-client-0934043564';
+const DEFAULT_CLOUD_DATABASE_ID = 'ai-studio-android-monitori-e2d568e6-908b-4edc-9c62-638d6115f9c2';
+const GOOGLE_OAUTH_TOKEN_HOST = 'oauth2.googleapis.com';
+const GOOGLE_OAUTH_TOKEN_PATH = '/token';
+const FIRESTORE_API_HOST = 'firestore.googleapis.com';
+const CLOUD_SYNC_CONFIG_FILENAME = 'cloud-sync-config.json';
+const DROP_IN_SERVICE_ACCOUNT_FILENAME = 'firebase-service-account.json';
+
+let cloudSyncState = {
+  enabled: true,
+  projectId: process.env.FIREBASE_PROJECT_ID || DEFAULT_CLOUD_PROJECT_ID,
+  databaseId: process.env.FIREBASE_DATABASE_ID || DEFAULT_CLOUD_DATABASE_ID,
+  source: 'none', // 'userData' | 'env' | 'file' | 'none'
+  credentials: null, // { client_email, private_key, project_id }
+  tokenCache: { accessToken: null, expiresAt: 0 },
+  lastSyncAt: null,
+  lastSyncOk: null,
+  lastError: null,
+  lastDocId: null,
+  lastSummary: null,
+  inFlight: false
+};
+
+function isValidFirebaseProjectId(val) {
+  return typeof val === 'string' && /^[a-zA-Z0-9-]{4,80}$/.test(val.trim());
+}
+
+function isValidFirestoreDatabaseId(val) {
+  return typeof val === 'string' && /^(\(default\)|[a-zA-Z0-9-]{3,100})$/.test(val.trim());
+}
+
+function sanitizeFirestoreDocSegment(raw, fallback) {
+  const cleaned = String(raw || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9_-]+/g, '')
+    .slice(0, 48);
+  return cleaned || fallback;
+}
+
+function parseAndValidateServiceAccount(rawInput) {
+  let obj = rawInput;
+  if (typeof rawInput === 'string') {
+    const trimmed = rawInput.trim();
+    if (!trimmed) {
+      throw new Error('JSON Service Account kosong.');
+    }
+    try {
+      obj = JSON.parse(trimmed);
+    } catch {
+      // Coba decode base64 jika datang dari environment variable ter-encode
+      try {
+        const decoded = Buffer.from(trimmed, 'base64').toString('utf8');
+        obj = JSON.parse(decoded);
+      } catch {
+        throw new Error('Format JSON Service Account tidak valid. Pastikan seluruh isi file .json disalin dengan benar.');
+      }
+    }
+  }
+  if (!obj || typeof obj !== 'object') {
+    throw new Error('Objek Service Account tidak valid.');
+  }
+  if (obj.type !== 'service_account') {
+    throw new Error('Field "type" harus bernilai "service_account".');
+  }
+  const clientEmail = typeof obj.client_email === 'string' ? obj.client_email.trim() : '';
+  const privateKeyRaw = typeof obj.private_key === 'string' ? obj.private_key : '';
+  const privateKey = privateKeyRaw.replace(/\\n/g, '\n').trim();
+  const projectId = typeof obj.project_id === 'string' ? obj.project_id.trim() : '';
+
+  if (!clientEmail || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(clientEmail)) {
+    throw new Error('Field "client_email" tidak valid pada Service Account JSON.');
+  }
+  if (!privateKey.includes('-----BEGIN') || !privateKey.includes('PRIVATE KEY-----')) {
+    throw new Error('Field "private_key" tidak valid pada Service Account JSON.');
+  }
+  if (projectId && !isValidFirebaseProjectId(projectId)) {
+    throw new Error('Field "project_id" tidak valid pada Service Account JSON.');
+  }
+
+  return {
+    client_email: clientEmail,
+    private_key: privateKey,
+    project_id: projectId || DEFAULT_CLOUD_PROJECT_ID
+  };
+}
+
+function getCloudSyncConfigPath() {
+  return path.join(app.getPath('userData'), CLOUD_SYNC_CONFIG_FILENAME);
+}
+
+function encryptSecretString(plainText) {
+  try {
+    if (safeStorage && typeof safeStorage.isEncryptionAvailable === 'function' && safeStorage.isEncryptionAvailable()) {
+      return {
+        encrypted: true,
+        value: safeStorage.encryptString(plainText).toString('base64')
+      };
+    }
+  } catch (err) {
+    console.warn('[CloudSync] safeStorage encrypt fallback:', err?.message || err);
+  }
+  return {
+    encrypted: false,
+    value: Buffer.from(plainText, 'utf8').toString('base64')
+  };
+}
+
+function decryptSecretString(payload) {
+  if (!payload || typeof payload.value !== 'string') return '';
+  const buf = Buffer.from(payload.value, 'base64');
+  if (payload.encrypted) {
+    if (!safeStorage || typeof safeStorage.decryptString !== 'function') {
+      throw new Error('safeStorage decrypt tidak tersedia di sistem ini.');
+    }
+    return safeStorage.decryptString(buf);
+  }
+  return buf.toString('utf8');
+}
+
+function getCloudSyncPublicStatus() {
+  return {
+    supported: true,
+    configured: Boolean(cloudSyncState.credentials && cloudSyncState.credentials.private_key),
+    enabled: Boolean(cloudSyncState.enabled),
+    source: cloudSyncState.source,
+    projectId: cloudSyncState.projectId,
+    databaseId: cloudSyncState.databaseId,
+    clientEmail: cloudSyncState.credentials?.client_email || '',
+    lastSyncAt: cloudSyncState.lastSyncAt,
+    lastSyncOk: cloudSyncState.lastSyncOk,
+    lastError: cloudSyncState.lastError,
+    lastDocId: cloudSyncState.lastDocId,
+    lastSummary: cloudSyncState.lastSummary
+  };
+}
+
+function broadcastCloudSyncStatus() {
+  broadcastToAllWindows('cloudSync:status-updated', getCloudSyncPublicStatus());
+}
+
+function loadCloudSyncConfigFromDiskOrEnv() {
+  cloudSyncState.tokenCache = { accessToken: null, expiresAt: 0 };
+
+  // 1. Cek konfigurasi tersimpan di app.getPath('userData')
+  try {
+    const cfgPath = getCloudSyncConfigPath();
+    if (fs.existsSync(cfgPath)) {
+      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+      if (typeof parsed.enabled === 'boolean') cloudSyncState.enabled = parsed.enabled;
+      if (isValidFirebaseProjectId(parsed.projectId)) cloudSyncState.projectId = parsed.projectId.trim();
+      if (isValidFirestoreDatabaseId(parsed.databaseId)) cloudSyncState.databaseId = parsed.databaseId.trim();
+
+      if (parsed.clientEmail && parsed.privateKeyPayload) {
+        const decryptedKey = decryptSecretString(parsed.privateKeyPayload);
+        cloudSyncState.credentials = parseAndValidateServiceAccount({
+          type: 'service_account',
+          client_email: parsed.clientEmail,
+          private_key: decryptedKey,
+          project_id: cloudSyncState.projectId
+        });
+        cloudSyncState.source = 'userData';
+        cloudSyncState.lastError = null;
+        return;
+      }
+    }
+  } catch (err) {
+    console.warn('[CloudSync] Gagal membaca konfigurasi userData:', err?.message || err);
+  }
+
+  // 2. Cek environment variable FIREBASE_SERVICE_ACCOUNT_JSON atau FIREBASE_SERVICE_ACCOUNT_PATH
+  try {
+    if (process.env.FIREBASE_SERVICE_ACCOUNT_JSON && process.env.FIREBASE_SERVICE_ACCOUNT_JSON.trim()) {
+      const creds = parseAndValidateServiceAccount(process.env.FIREBASE_SERVICE_ACCOUNT_JSON);
+      cloudSyncState.credentials = creds;
+      if (!process.env.FIREBASE_PROJECT_ID && creds.project_id) {
+        cloudSyncState.projectId = creds.project_id;
+      }
+      cloudSyncState.source = 'env';
+      cloudSyncState.lastError = null;
+      return;
+    }
+    if (process.env.FIREBASE_SERVICE_ACCOUNT_PATH && fs.existsSync(process.env.FIREBASE_SERVICE_ACCOUNT_PATH)) {
+      const raw = fs.readFileSync(process.env.FIREBASE_SERVICE_ACCOUNT_PATH, 'utf8');
+      const creds = parseAndValidateServiceAccount(raw);
+      cloudSyncState.credentials = creds;
+      if (!process.env.FIREBASE_PROJECT_ID && creds.project_id) {
+        cloudSyncState.projectId = creds.project_id;
+      }
+      cloudSyncState.source = 'env';
+      cloudSyncState.lastError = null;
+      return;
+    }
+  } catch (err) {
+    console.warn('[CloudSync] Gagal membaca kredensial dari env:', err?.message || err);
+  }
+
+  // 3. Auto-detect file drop-in `firebase-service-account.json` di userData atau samping executable (untuk deployment 10 cabang)
+  const candidateFiles = [
+    path.join(app.getPath('userData'), DROP_IN_SERVICE_ACCOUNT_FILENAME)
+  ];
+  if (app.isPackaged) {
+    candidateFiles.push(path.join(path.dirname(process.execPath), DROP_IN_SERVICE_ACCOUNT_FILENAME));
+  }
+  for (const filePath of candidateFiles) {
+    try {
+      if (fs.existsSync(filePath)) {
+        const raw = fs.readFileSync(filePath, 'utf8');
+        const creds = parseAndValidateServiceAccount(raw);
+        cloudSyncState.credentials = creds;
+        if (creds.project_id && isValidFirebaseProjectId(creds.project_id)) {
+          cloudSyncState.projectId = creds.project_id;
+        }
+        cloudSyncState.source = 'file';
+        cloudSyncState.lastError = null;
+        return;
+      }
+    } catch (err) {
+      console.warn('[CloudSync] File drop-in tidak valid:', err?.message || err);
+    }
+  }
+
+  cloudSyncState.credentials = null;
+  cloudSyncState.source = 'none';
+}
+
+function persistCloudSyncConfigToDisk() {
+  const cfgPath = getCloudSyncConfigPath();
+  const payload = {
+    enabled: Boolean(cloudSyncState.enabled),
+    projectId: cloudSyncState.projectId,
+    databaseId: cloudSyncState.databaseId,
+    clientEmail: cloudSyncState.credentials?.client_email || '',
+    privateKeyPayload: cloudSyncState.credentials?.private_key
+      ? encryptSecretString(cloudSyncState.credentials.private_key)
+      : null,
+    updatedAt: Date.now()
+  };
+  fs.writeFileSync(cfgPath, JSON.stringify(payload, null, 2), { encoding: 'utf8', mode: 0o600 });
+}
+
+function base64UrlEncode(input) {
+  const buf = Buffer.isBuffer(input) ? input : Buffer.from(String(input), 'utf8');
+  return buf.toString('base64').replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_');
+}
+
+function httpsJsonRequest({ hostname, path: reqPath, method, headers, body, timeoutMs = 12000 }) {
+  return new Promise((resolve, reject) => {
+    const req = https.request(
+      {
+        hostname,
+        port: 443,
+        path: reqPath,
+        method,
+        headers: headers || {},
+        timeout: timeoutMs
+      },
+      (res) => {
+        let chunks = '';
+        res.on('data', (d) => { chunks += d; });
+        res.on('end', () => {
+          let parsed = null;
+          try {
+            parsed = chunks ? JSON.parse(chunks) : null;
+          } catch {
+            parsed = { raw: chunks };
+          }
+          if (res.statusCode >= 200 && res.statusCode < 300) {
+            resolve({ statusCode: res.statusCode, data: parsed });
+          } else {
+            const errDetail =
+              parsed?.error?.message ||
+              parsed?.error_description ||
+              parsed?.error ||
+              `HTTP ${res.statusCode}`;
+            reject(new Error(`HTTP ${res.statusCode}: ${errDetail}`));
+          }
+        });
+      }
+    );
+
+    req.on('timeout', () => {
+      req.destroy(new Error('Koneksi ke Google Firebase timeout (periksa jaringan internet PC).'));
+    });
+    req.on('error', (err) => {
+      reject(new Error(`Gagal terhubung ke server Cloud: ${err?.message || String(err)}`));
+    });
+
+    if (body) {
+      req.write(body);
+    }
+    req.end();
+  });
+}
+
+async function getGoogleOAuthAccessToken() {
+  if (!cloudSyncState.credentials) {
+    throw new Error('Kunci Service Account Firebase belum terpasang.');
+  }
+  const now = Date.now();
+  if (cloudSyncState.tokenCache.accessToken && now < cloudSyncState.tokenCache.expiresAt - 300000) {
+    return cloudSyncState.tokenCache.accessToken;
+  }
+
+  const iat = Math.floor(now / 1000);
+  const exp = iat + 3600;
+  const jwtHeader = base64UrlEncode(JSON.stringify({ alg: 'RS256', typ: 'JWT' }));
+  const jwtClaim = base64UrlEncode(
+    JSON.stringify({
+      iss: cloudSyncState.credentials.client_email,
+      scope: 'https://www.googleapis.com/auth/datastore',
+      aud: `https://${GOOGLE_OAUTH_TOKEN_HOST}${GOOGLE_OAUTH_TOKEN_PATH}`,
+      iat,
+      exp
+    })
+  );
+
+  const unsignedJwt = `${jwtHeader}.${jwtClaim}`;
+  const signer = crypto.createSign('RSA-SHA256');
+  signer.update(unsignedJwt);
+  signer.end();
+  const signature = base64UrlEncode(signer.sign(cloudSyncState.credentials.private_key));
+  const assertion = `${unsignedJwt}.${signature}`;
+
+  const formBody = `grant_type=${encodeURIComponent('urn:ietf:params:oauth:grant-type:jwt-bearer')}&assertion=${encodeURIComponent(assertion)}`;
+
+  const { data } = await httpsJsonRequest({
+    hostname: GOOGLE_OAUTH_TOKEN_HOST,
+    path: GOOGLE_OAUTH_TOKEN_PATH,
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      'Content-Length': Buffer.byteLength(formBody)
+    },
+    body: formBody
+  });
+
+  if (!data || !data.access_token) {
+    throw new Error('Gagal mendapatkan token autentikasi Google OAuth2.');
+  }
+
+  const expiresInSec = Number(data.expires_in) || 3600;
+  cloudSyncState.tokenCache = {
+    accessToken: data.access_token,
+    expiresAt: now + expiresInSec * 1000
+  };
+  return data.access_token;
+}
+
+async function patchFirestoreDocument(collectionName, documentId, fieldsObject, accessToken) {
+  const safeProject = encodeURIComponent(cloudSyncState.projectId);
+  const safeDatabase = encodeURIComponent(cloudSyncState.databaseId);
+  const safeCollection = encodeURIComponent(collectionName);
+  const safeDocId = encodeURIComponent(documentId);
+
+  const reqPath = `/v1/projects/${safeProject}/databases/${safeDatabase}/documents/${safeCollection}/${safeDocId}`;
+  const body = JSON.stringify({ fields: fieldsObject });
+
+  return httpsJsonRequest({
+    hostname: FIRESTORE_API_HOST,
+    path: reqPath,
+    method: 'PATCH',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+      'Content-Length': Buffer.byteLength(body)
+    },
+    body
+  });
+}
+
+async function pushPlantSnapshotToFirestore(snapshot) {
+  if (!cloudSyncState.credentials) {
+    return {
+      ok: false,
+      skipped: true,
+      error: 'Kunci Service Account Firebase belum terpasang.',
+      status: getCloudSyncPublicStatus()
+    };
+  }
+  if (!cloudSyncState.enabled) {
+    return {
+      ok: false,
+      skipped: true,
+      error: 'Sinkronisasi otomatis sedang dinonaktifkan.',
+      status: getCloudSyncPublicStatus()
+    };
+  }
+  if (cloudSyncState.inFlight) {
+    return {
+      ok: false,
+      skipped: true,
+      error: 'Sinkronisasi sebelumnya masih berjalan.',
+      status: getCloudSyncPublicStatus()
+    };
+  }
+
+  const branchName = String(snapshot?.branchName || 'PEKANBARU').trim().toUpperCase() || 'PEKANBARU';
+  const bpCodeFull = String(snapshot?.bpCodeFull || 'PKU-BP#1').trim().toUpperCase() || 'PKU-BP#1';
+  const bpLabel = bpCodeFull.length <= 4 ? bpCodeFull : bpCodeFull.slice(-4);
+  const bpFullName = String(snapshot?.bpFullName || 'BATCHING PLANT').trim().toUpperCase() || 'BATCHING PLANT';
+  const productionDate = /^\d{4}-\d{2}-\d{2}$/.test(String(snapshot?.productionDate || ''))
+    ? String(snapshot.productionDate)
+    : new Date(Date.now() + 7 * 60 * 60 * 1000).toISOString().slice(0, 10);
+
+  const todayVolumeM3 = Math.max(0, Math.round((Number(snapshot?.todayVolumeM3) || 0) * 100) / 100);
+  const todayBatchCount = Math.max(0, Math.floor(Number(snapshot?.todayBatchCount) || 0));
+  const currentConcreteGrade = String(snapshot?.currentConcreteGrade || '').trim().slice(0, 60);
+  const statusStr = snapshot?.status === 'ACTIVE' ? 'ACTIVE' : 'IDLE';
+  const lastUpdatedMillis = Date.now();
+
+  const branchSeg = sanitizeFirestoreDocSegment(branchName, 'CABANG');
+  const codeSeg = sanitizeFirestoreDocSegment(bpCodeFull, 'BP1');
+  const docId = `${branchSeg}__${codeSeg}`;
+  const historyDocId = `${productionDate}__${docId}`;
+
+  cloudSyncState.inFlight = true;
+  try {
+    const accessToken = await getGoogleOAuthAccessToken();
+
+    const liveFields = {
+      branchName: { stringValue: branchName },
+      bpCodeFull: { stringValue: bpCodeFull },
+      bpLabel: { stringValue: bpLabel },
+      bpFullName: { stringValue: bpFullName },
+      productionDate: { stringValue: productionDate },
+      todayVolumeM3: { doubleValue: todayVolumeM3 },
+      todayBatchCount: { integerValue: String(todayBatchCount) },
+      currentConcreteGrade: { stringValue: currentConcreteGrade },
+      status: { stringValue: statusStr },
+      lastUpdatedMillis: { integerValue: String(lastUpdatedMillis) }
+    };
+
+    const historyFields = {
+      productionDate: { stringValue: productionDate },
+      branchName: { stringValue: branchName },
+      bpCodeFull: { stringValue: bpCodeFull },
+      bpLabel: { stringValue: bpLabel },
+      totalVolumeM3: { doubleValue: todayVolumeM3 },
+      totalBatchCount: { integerValue: String(todayBatchCount) },
+      lastUpdatedMillis: { integerValue: String(lastUpdatedMillis) }
+    };
+
+    await Promise.all([
+      patchFirestoreDocument('plant_live_status', docId, liveFields, accessToken),
+      patchFirestoreDocument('plant_daily_history', historyDocId, historyFields, accessToken)
+    ]);
+
+    cloudSyncState.lastSyncAt = lastUpdatedMillis;
+    cloudSyncState.lastSyncOk = true;
+    cloudSyncState.lastError = null;
+    cloudSyncState.lastDocId = docId;
+    cloudSyncState.lastSummary = {
+      branchName,
+      bpLabel,
+      productionDate,
+      todayVolumeM3,
+      todayBatchCount,
+      status: statusStr
+    };
+
+    broadcastCloudSyncStatus();
+    return {
+      ok: true,
+      docId,
+      historyDocId,
+      status: getCloudSyncPublicStatus()
+    };
+  } catch (err) {
+    const errMsg = err?.message || String(err);
+    cloudSyncState.lastSyncOk = false;
+    cloudSyncState.lastError = errMsg;
+    if (/401|403|invalid_grant/i.test(errMsg)) {
+      cloudSyncState.tokenCache = { accessToken: null, expiresAt: 0 };
+    }
+    broadcastCloudSyncStatus();
+    return {
+      ok: false,
+      error: errMsg,
+      status: getCloudSyncPublicStatus()
+    };
+  } finally {
+    cloudSyncState.inFlight = false;
+  }
+}
+
+function setupCloudSyncIpcHandlers() {
+  loadCloudSyncConfigFromDiskOrEnv();
+
+  ipcMain.handle('cloudSync:get-status', () => {
+    return getCloudSyncPublicStatus();
+  });
+
+  ipcMain.handle('cloudSync:save-config', (_event, payload) => {
+    try {
+      const body = payload && typeof payload === 'object' ? payload : {};
+      if (typeof body.enabled === 'boolean') {
+        cloudSyncState.enabled = body.enabled;
+      }
+      if (typeof body.projectId === 'string' && body.projectId.trim()) {
+        if (!isValidFirebaseProjectId(body.projectId.trim())) {
+          return { ok: false, error: 'Project ID Firebase tidak valid.' };
+        }
+        cloudSyncState.projectId = body.projectId.trim();
+      }
+      if (typeof body.databaseId === 'string' && body.databaseId.trim()) {
+        if (!isValidFirestoreDatabaseId(body.databaseId.trim())) {
+          return { ok: false, error: 'Database ID Firestore tidak valid.' };
+        }
+        cloudSyncState.databaseId = body.databaseId.trim();
+      }
+      if (typeof body.serviceAccountJson === 'string' && body.serviceAccountJson.trim()) {
+        const creds = parseAndValidateServiceAccount(body.serviceAccountJson);
+        cloudSyncState.credentials = creds;
+        if (!body.projectId && creds.project_id) {
+          cloudSyncState.projectId = creds.project_id;
+        }
+        cloudSyncState.source = 'userData';
+        cloudSyncState.tokenCache = { accessToken: null, expiresAt: 0 };
+        cloudSyncState.lastError = null;
+      }
+
+      persistCloudSyncConfigToDisk();
+      broadcastCloudSyncStatus();
+      return { ok: true, status: getCloudSyncPublicStatus() };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err?.message || String(err),
+        status: getCloudSyncPublicStatus()
+      };
+    }
+  });
+
+  ipcMain.handle('cloudSync:clear-credentials', () => {
+    try {
+      cloudSyncState.credentials = null;
+      cloudSyncState.source = 'none';
+      cloudSyncState.tokenCache = { accessToken: null, expiresAt: 0 };
+      cloudSyncState.lastSyncOk = null;
+      cloudSyncState.lastError = null;
+      persistCloudSyncConfigToDisk();
+      broadcastCloudSyncStatus();
+      return { ok: true, status: getCloudSyncPublicStatus() };
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) };
+    }
+  });
+
+  ipcMain.handle('cloudSync:push-snapshot', async (_event, snapshot) => {
+    return pushPlantSnapshotToFirestore(snapshot);
+  });
+}
+
 app.on('ready', () => {
   Menu.setApplicationMenu(null);
   setupSerialPortHandlers();
   setupScaleIndicatorIpcHandlers();
+  setupCloudSyncIpcHandlers();
   createMainWindow();
   createMimicWindow();
 
