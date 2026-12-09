@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, ipcMain, screen, session, safeStorage } = require('electron');
+const { app, BrowserWindow, Menu, ipcMain, screen, session, safeStorage, dialog, shell } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
@@ -1885,11 +1885,460 @@ function setupCloudSyncIpcHandlers() {
   });
 }
 
+// ============================================================================
+// 7. PERMANENT APPEND-ONLY LOCAL ARCHIVE ENGINE (ANTI-TIMPA & ANTI-HAPUS)
+//    Menyimpan riwayat produksi per Tahun/Bulan (.jsonl) & Master Data
+//    pada folder pilihan user (Drive D:, E:, F:, Harddisk Eksternal, dll)
+// ============================================================================
+const ARCHIVE_CONFIG_FILENAME = 'archive-storage-config.json';
+let archiveConfigState = {
+  folderPath: '',
+  updatedAt: null
+};
+const archiveMonthIdCache = new Map();
+
+function getArchiveConfigPath() {
+  return path.join(app.getPath('userData'), ARCHIVE_CONFIG_FILENAME);
+}
+
+function getDefaultFallbackArchiveDir() {
+  return path.join(app.getPath('userData'), 'Database_BP_Arsip');
+}
+
+function loadArchiveStorageConfig() {
+  try {
+    const cfgPath = getArchiveConfigPath();
+    if (fs.existsSync(cfgPath)) {
+      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+      if (parsed && typeof parsed.folderPath === 'string') {
+        archiveConfigState.folderPath = parsed.folderPath.trim();
+        archiveConfigState.updatedAt = parsed.updatedAt || null;
+      }
+    }
+  } catch (err) {
+    console.warn('[ArchiveStorage] Gagal membaca konfigurasi folder arsip:', err?.message || err);
+  }
+}
+
+function persistArchiveStorageConfig() {
+  try {
+    fs.writeFileSync(
+      getArchiveConfigPath(),
+      JSON.stringify({
+        folderPath: archiveConfigState.folderPath,
+        updatedAt: Date.now()
+      }, null, 2),
+      'utf8'
+    );
+  } catch (err) {
+    console.error('[ArchiveStorage] Gagal menyimpan konfigurasi folder arsip:', err?.message || err);
+  }
+}
+
+function resolveActiveArchiveRoot() {
+  const custom = archiveConfigState.folderPath;
+  if (custom) {
+    try {
+      if (fs.existsSync(custom)) {
+        fs.accessSync(custom, fs.constants.W_OK);
+        return {
+          rootDir: custom,
+          isCustomFolder: true,
+          folderMissing: false,
+          configuredFolderPath: custom
+        };
+      }
+      // Folder custom belum tersedia (misal harddisk eksternal terlepas)
+      const fallback = getDefaultFallbackArchiveDir();
+      fs.mkdirSync(fallback, { recursive: true });
+      return {
+        rootDir: fallback,
+        isCustomFolder: true,
+        folderMissing: true,
+        configuredFolderPath: custom
+      };
+    } catch {
+      const fallback = getDefaultFallbackArchiveDir();
+      fs.mkdirSync(fallback, { recursive: true });
+      return {
+        rootDir: fallback,
+        isCustomFolder: true,
+        folderMissing: true,
+        configuredFolderPath: custom
+      };
+    }
+  }
+
+  const fallback = getDefaultFallbackArchiveDir();
+  fs.mkdirSync(fallback, { recursive: true });
+  return {
+    rootDir: fallback,
+    isCustomFolder: false,
+    folderMissing: false,
+    configuredFolderPath: ''
+  };
+}
+
+function extractLocalYearMonth(tsInput) {
+  let d = null;
+  if (tsInput instanceof Date && !Number.isNaN(tsInput.getTime())) {
+    d = tsInput;
+  } else if (typeof tsInput === 'number' && Number.isFinite(tsInput)) {
+    d = new Date(tsInput);
+  } else if (typeof tsInput === 'string' && tsInput.trim()) {
+    const parsed = new Date(tsInput.trim());
+    if (!Number.isNaN(parsed.getTime())) {
+      d = parsed;
+    } else {
+      // Handle format dd/MM/yyyy, HH.mm.ss (id-ID)
+      const m = tsInput.trim().match(/^(\d{1,2})[\/-](\d{1,2})[\/-](\d{4})/);
+      if (m) {
+        const day = Number(m[1]);
+        const month = Number(m[2]) - 1;
+        const year = Number(m[3]);
+        const candidate = new Date(year, month, day);
+        if (!Number.isNaN(candidate.getTime())) d = candidate;
+      }
+    }
+  }
+  if (!d || Number.isNaN(d.getTime())) {
+    d = new Date();
+  }
+  const yyyy = String(d.getFullYear());
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  return { year: yyyy, yearMonth: `${yyyy}-${mm}` };
+}
+
+function getMonthArchiveFilePath(rootDir, yearMonth) {
+  const cleanYm = /^\d{4}-\d{2}$/.test(String(yearMonth || '')) ? String(yearMonth) : extractLocalYearMonth(new Date()).yearMonth;
+  const year = cleanYm.slice(0, 4);
+  const yearDir = path.join(rootDir, 'Arsip_Produksi', year);
+  return {
+    yearDir,
+    filePath: path.join(yearDir, `${cleanYm}.jsonl`),
+    yearMonth: cleanYm
+  };
+}
+
+function getExistingBatchIdsSet(filePath) {
+  if (archiveMonthIdCache.has(filePath)) {
+    return archiveMonthIdCache.get(filePath);
+  }
+  const idSet = new Set();
+  if (fs.existsSync(filePath)) {
+    try {
+      const content = fs.readFileSync(filePath, 'utf8');
+      const lines = content.split(/\r?\n/);
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        try {
+          const parsed = JSON.parse(trimmed);
+          if (parsed && parsed._recordType !== 'amendment' && parsed.id) {
+            idSet.add(String(parsed.id));
+          }
+        } catch {}
+      }
+    } catch (err) {
+      console.warn('[ArchiveStorage] Gagal scan ID arsip:', filePath, err?.message || err);
+    }
+  }
+  archiveMonthIdCache.set(filePath, idSet);
+  return idSet;
+}
+
+function appendBatchesToArchiveDir(rootDir, batches) {
+  if (!Array.isArray(batches) || batches.length === 0) {
+    return { appendedCount: 0, skippedDuplicates: 0 };
+  }
+
+  const grouped = new Map();
+  for (const raw of batches) {
+    if (!raw || typeof raw !== 'object' || !raw.id) continue;
+    const { yearMonth } = extractLocalYearMonth(raw.timestamp);
+    if (!grouped.has(yearMonth)) grouped.set(yearMonth, []);
+    grouped.get(yearMonth).push(raw);
+  }
+
+  let appendedCount = 0;
+  let skippedDuplicates = 0;
+
+  for (const [ym, items] of grouped.entries()) {
+    const { yearDir, filePath } = getMonthArchiveFilePath(rootDir, ym);
+    fs.mkdirSync(yearDir, { recursive: true });
+    const existingIds = getExistingBatchIdsSet(filePath);
+    const linesToAppend = [];
+
+    for (const item of items) {
+      const idStr = String(item.id);
+      if (existingIds.has(idStr)) {
+        skippedDuplicates++;
+        continue;
+      }
+      existingIds.add(idStr);
+      linesToAppend.push(JSON.stringify({
+        ...item,
+        _archivedAt: new Date().toISOString()
+      }));
+    }
+
+    if (linesToAppend.length > 0) {
+      fs.appendFileSync(filePath, linesToAppend.join('\n') + '\n', 'utf8');
+      appendedCount += linesToAppend.length;
+    }
+  }
+
+  return { appendedCount, skippedDuplicates };
+}
+
+function appendAmendmentToArchiveDir(rootDir, amendment) {
+  if (!amendment || !amendment.targetId) return { ok: false };
+  const { yearMonth } = extractLocalYearMonth(amendment.timestamp);
+  const { yearDir, filePath } = getMonthArchiveFilePath(rootDir, yearMonth);
+  fs.mkdirSync(yearDir, { recursive: true });
+  const record = {
+    _recordType: 'amendment',
+    targetId: String(amendment.targetId),
+    pelanggan: typeof amendment.pelanggan === 'string' ? amendment.pelanggan : undefined,
+    lokasi: typeof amendment.lokasi === 'string' ? amendment.lokasi : undefined,
+    updatedAt: new Date().toISOString()
+  };
+  fs.appendFileSync(filePath, JSON.stringify(record) + '\n', 'utf8');
+  return { ok: true, yearMonth };
+}
+
+function scanArchiveSummary(rootDir) {
+  const baseDir = path.join(rootDir, 'Arsip_Produksi');
+  const months = [];
+  let totalBatches = 0;
+  let totalBytes = 0;
+
+  if (!fs.existsSync(baseDir)) {
+    return { months, totalBatches, totalBytes };
+  }
+
+  try {
+    const yearEntries = fs.readdirSync(baseDir, { withFileTypes: true });
+    for (const yEnt of yearEntries) {
+      if (!yEnt.isDirectory() || !/^\d{4}$/.test(yEnt.name)) continue;
+      const yearPath = path.join(baseDir, yEnt.name);
+      const fileEntries = fs.readdirSync(yearPath, { withFileTypes: true });
+      for (const fEnt of fileEntries) {
+        if (!fEnt.isFile()) continue;
+        const m = fEnt.name.match(/^(\d{4}-\d{2})\.jsonl$/);
+        if (!m) continue;
+        const ym = m[1];
+        const fullPath = path.join(yearPath, fEnt.name);
+        try {
+          const stat = fs.statSync(fullPath);
+          const idSet = getExistingBatchIdsSet(fullPath);
+          const count = idSet.size;
+          totalBatches += count;
+          totalBytes += stat.size;
+          months.push({
+            yearMonth: ym,
+            year: ym.slice(0, 4),
+            month: ym.slice(5, 7),
+            batchCount: count,
+            fileSizeBytes: stat.size,
+            filePath: fullPath
+          });
+        } catch {}
+      }
+    }
+  } catch (err) {
+    console.warn('[ArchiveStorage] Gagal scan direktori arsip:', err?.message || err);
+  }
+
+  months.sort((a, b) => b.yearMonth.localeCompare(a.yearMonth));
+  return { months, totalBatches, totalBytes };
+}
+
+function readArchiveMonthRecords(rootDir, yearMonth) {
+  const { filePath } = getMonthArchiveFilePath(rootDir, yearMonth);
+  if (!fs.existsSync(filePath)) return [];
+
+  const recordsById = new Map();
+  const orderedIds = [];
+  const content = fs.readFileSync(filePath, 'utf8');
+  const lines = content.split(/\r?\n/);
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (!parsed || typeof parsed !== 'object') continue;
+      if (parsed._recordType === 'amendment' && parsed.targetId) {
+        const key = String(parsed.targetId);
+        const existing = recordsById.get(key);
+        if (existing) {
+          recordsById.set(key, {
+            ...existing,
+            ...(parsed.pelanggan !== undefined ? { pelanggan: parsed.pelanggan } : {}),
+            ...(parsed.lokasi !== undefined ? { lokasi: parsed.lokasi } : {})
+          });
+        }
+      } else if (parsed.id) {
+        const key = String(parsed.id);
+        if (!recordsById.has(key)) {
+          orderedIds.push(key);
+          recordsById.set(key, parsed);
+        }
+      }
+    } catch {}
+  }
+
+  // Kembalikan terbaru di atas
+  return orderedIds.reverse().map((id) => recordsById.get(id));
+}
+
+function setupArchiveStorageIpcHandlers() {
+  loadArchiveStorageConfig();
+
+  const buildStatus = () => {
+    const resolved = resolveActiveArchiveRoot();
+    const summary = scanArchiveSummary(resolved.rootDir);
+    return {
+      supported: true,
+      mode: 'electron-fs',
+      folderPath: resolved.rootDir,
+      configuredFolderPath: resolved.configuredFolderPath,
+      isCustomFolder: resolved.isCustomFolder,
+      folderMissing: resolved.folderMissing,
+      defaultFallbackPath: getDefaultFallbackArchiveDir(),
+      totalMonths: summary.months.length,
+      totalBatches: summary.totalBatches,
+      totalBytes: summary.totalBytes,
+      months: summary.months
+    };
+  };
+
+  ipcMain.handle('archive:get-config', () => {
+    return buildStatus();
+  });
+
+  ipcMain.handle('archive:select-folder', async () => {
+    const resolved = resolveActiveArchiveRoot();
+    const defaultPath = resolved.configuredFolderPath || getDefaultFallbackArchiveDir();
+    const result = await dialog.showOpenDialog(mainWindow || undefined, {
+      title: 'Pilih Folder Penyimpanan Arsip Database Batching Plant (Drive D:, E:, F:, dll.)',
+      defaultPath: fs.existsSync(defaultPath) ? defaultPath : app.getPath('documents'),
+      buttonLabel: 'Pilih Folder Ini',
+      properties: ['openDirectory', 'createDirectory']
+    });
+
+    if (result.canceled || !result.filePaths || result.filePaths.length === 0) {
+      return { ok: false, canceled: true, status: buildStatus() };
+    }
+
+    const chosenDir = path.resolve(result.filePaths[0]);
+    try {
+      fs.mkdirSync(path.join(chosenDir, 'Arsip_Produksi'), { recursive: true });
+      fs.mkdirSync(path.join(chosenDir, 'Master_Data'), { recursive: true });
+      fs.accessSync(chosenDir, fs.constants.W_OK);
+
+      // Jika sebelumnya ada data arsip di folder fallback default, salin (append-only) ke folder baru agar tidak terpisah
+      const fallbackDir = getDefaultFallbackArchiveDir();
+      if (path.resolve(fallbackDir) !== chosenDir && fs.existsSync(path.join(fallbackDir, 'Arsip_Produksi'))) {
+        const oldSummary = scanArchiveSummary(fallbackDir);
+        for (const m of oldSummary.months) {
+          const oldRecords = readArchiveMonthRecords(fallbackDir, m.yearMonth);
+          if (oldRecords.length > 0) {
+            appendBatchesToArchiveDir(chosenDir, oldRecords);
+          }
+        }
+      }
+
+      archiveConfigState.folderPath = chosenDir;
+      archiveConfigState.updatedAt = Date.now();
+      persistArchiveStorageConfig();
+
+      return { ok: true, canceled: false, status: buildStatus() };
+    } catch (err) {
+      return {
+        ok: false,
+        canceled: false,
+        error: `Folder tidak dapat ditulisi (${err?.message || String(err)}). Silakan pilih folder lain di drive D:, E:, atau F:.`,
+        status: buildStatus()
+      };
+    }
+  });
+
+  ipcMain.handle('archive:open-folder', async () => {
+    const resolved = resolveActiveArchiveRoot();
+    try {
+      fs.mkdirSync(resolved.rootDir, { recursive: true });
+      const errMsg = await shell.openPath(resolved.rootDir);
+      return { ok: !errMsg, error: errMsg || null, folderPath: resolved.rootDir };
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err), folderPath: resolved.rootDir };
+    }
+  });
+
+  ipcMain.handle('archive:append-batches', (_event, batches) => {
+    try {
+      const resolved = resolveActiveArchiveRoot();
+      const res = appendBatchesToArchiveDir(resolved.rootDir, batches);
+      return { ok: true, ...res, status: buildStatus() };
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) };
+    }
+  });
+
+  ipcMain.handle('archive:append-amendment', (_event, amendment) => {
+    try {
+      const resolved = resolveActiveArchiveRoot();
+      return appendAmendmentToArchiveDir(resolved.rootDir, amendment);
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) };
+    }
+  });
+
+  ipcMain.handle('archive:list-months', () => {
+    const resolved = resolveActiveArchiveRoot();
+    return scanArchiveSummary(resolved.rootDir);
+  });
+
+  ipcMain.handle('archive:read-month', (_event, yearMonth) => {
+    try {
+      const resolved = resolveActiveArchiveRoot();
+      const records = readArchiveMonthRecords(resolved.rootDir, yearMonth);
+      return { ok: true, yearMonth, records };
+    } catch (err) {
+      return { ok: false, yearMonth, records: [], error: err?.message || String(err) };
+    }
+  });
+
+  ipcMain.handle('archive:save-master-snapshot', (_event, bundle) => {
+    try {
+      if (!bundle || typeof bundle !== 'object') return { ok: false };
+      const resolved = resolveActiveArchiveRoot();
+      const masterDir = path.join(resolved.rootDir, 'Master_Data');
+      const historyDir = path.join(masterDir, 'Riwayat_Harian');
+      fs.mkdirSync(historyDir, { recursive: true });
+
+      const today = extractLocalYearMonth(new Date());
+      const now = new Date();
+      const dateStr = `${today.year}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+      const jsonContent = JSON.stringify(bundle, null, 2);
+
+      fs.writeFileSync(path.join(masterDir, 'Master_Data_Terbaru.json'), jsonContent, 'utf8');
+      const dailyPath = path.join(historyDir, `Master_Data_${dateStr}.json`);
+      fs.writeFileSync(dailyPath, jsonContent, 'utf8');
+      return { ok: true, masterDir, dailyPath };
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) };
+    }
+  });
+}
+
 app.on('ready', () => {
   Menu.setApplicationMenu(null);
   setupSerialPortHandlers();
   setupScaleIndicatorIpcHandlers();
   setupCloudSyncIpcHandlers();
+  setupArchiveStorageIpcHandlers();
   createMainWindow();
   createMimicWindow();
 

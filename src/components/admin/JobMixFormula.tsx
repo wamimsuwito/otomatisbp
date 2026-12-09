@@ -17,6 +17,13 @@ import {
   ArrowUpDown,
   AlertCircle
 } from "lucide-react";
+import { QuickExportImportButtons } from "./QuickExportImportButtons";
+import {
+  buildMasterExportBundle,
+  downloadMasterJsonFile,
+  mergeJmfLists,
+  ImportMergeMode,
+} from "../../lib/masterDataTransfer";
 
 // The full descriptive structure requested by the user:
 export interface JobMix {
@@ -353,9 +360,36 @@ export const JobMixFormula: React.FC = () => {
             </div>
           </div>
           
-          <div className="bg-slate-900 border border-slate-800 px-3 py-1 rounded flex items-center gap-2">
-            <span className="text-[8px] font-mono text-slate-500 uppercase font-black">ACTIVE RECIPES</span>
-            <span className="font-mono text-xs font-bold text-cyan-400">{totalFormulasCount} RESEP</span>
+          <div className="flex flex-wrap items-center gap-2">
+            <QuickExportImportButtons<JobMix>
+              category="jmf"
+              entityLabel="JMF"
+              onExport={() => {
+                const bundle = buildMasterExportBundle({
+                  jmf: true,
+                  driverArmada: false,
+                  customers: false,
+                  users: false,
+                  slumpCalibration: false,
+                  companyProfile: false,
+                });
+                const bpSlug = (bundle.sourcePlantCode || "BP").replace(/[^a-zA-Z0-9_-]/g, "_");
+                const dateSlug = new Date().toISOString().slice(0, 10);
+                downloadMasterJsonFile(`JMF_${bpSlug}_${dateSlug}.json`, bundle);
+                setSuccessMsg(`Export ${jobMixes.length} resep JMF berhasil diunduh!`);
+              }}
+              onImportItems={(incoming, mode: ImportMergeMode) => {
+                setJobMixes((prev) => mergeJmfLists(prev, incoming, mode));
+                setSuccessMsg(
+                  `Import ${incoming.length} resep JMF (${mode === "replace" ? "Samakan Persis" : "Gabungkan"}) berhasil!`
+                );
+              }}
+              onError={(msg) => setErrorMsg(msg)}
+            />
+            <div className="bg-slate-900 border border-slate-800 px-3 py-1 rounded flex items-center gap-2">
+              <span className="text-[8px] font-mono text-slate-500 uppercase font-black">ACTIVE RECIPES</span>
+              <span className="font-mono text-xs font-bold text-cyan-400">{totalFormulasCount} RESEP</span>
+            </div>
           </div>
         </div>
       </div>

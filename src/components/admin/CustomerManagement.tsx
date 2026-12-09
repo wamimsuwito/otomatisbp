@@ -12,6 +12,13 @@ import {
   Plus,
   UserCheck
 } from "lucide-react";
+import { QuickExportImportButtons } from "./QuickExportImportButtons";
+import {
+  buildMasterExportBundle,
+  downloadMasterJsonFile,
+  mergeCustomerLists,
+  ImportMergeMode,
+} from "../../lib/masterDataTransfer";
 
 export interface CustomerItem {
   id: string;
@@ -165,8 +172,35 @@ export const CustomerManagement: React.FC = () => {
             </p>
           </div>
         </div>
-        <div className="px-3 py-1.5 rounded bg-[#05080e] border border-slate-800 text-[10px] font-mono font-bold text-slate-300 uppercase">
-          TOTAL PELANGGAN: <span className="text-[#00ffd0] font-black">{customers.length}</span>
+        <div className="flex flex-wrap items-center gap-2">
+          <QuickExportImportButtons<CustomerItem>
+            category="customers"
+            entityLabel="Pelanggan"
+            onExport={() => {
+              const bundle = buildMasterExportBundle({
+                jmf: false,
+                driverArmada: false,
+                customers: true,
+                users: false,
+                slumpCalibration: false,
+                companyProfile: false,
+              });
+              const bpSlug = (bundle.sourcePlantCode || "BP").replace(/[^a-zA-Z0-9_-]/g, "_");
+              const dateSlug = new Date().toISOString().slice(0, 10);
+              downloadMasterJsonFile(`Pelanggan_${bpSlug}_${dateSlug}.json`, bundle);
+              setSuccessMsg(`Export ${customers.length} data Pelanggan berhasil diunduh!`);
+            }}
+            onImportItems={(incoming, mode: ImportMergeMode) => {
+              setCustomers((prev) => mergeCustomerLists(prev, incoming, mode));
+              setSuccessMsg(
+                `Import ${incoming.length} data Pelanggan (${mode === "replace" ? "Samakan Persis" : "Gabungkan"}) berhasil!`
+              );
+            }}
+            onError={(msg) => setErrorMsg(msg)}
+          />
+          <div className="px-3 py-1.5 rounded bg-[#05080e] border border-slate-800 text-[10px] font-mono font-bold text-slate-300 uppercase">
+            TOTAL PELANGGAN: <span className="text-[#00ffd0] font-black">{customers.length}</span>
+          </div>
         </div>
       </div>
 

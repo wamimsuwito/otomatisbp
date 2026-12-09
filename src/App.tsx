@@ -36,7 +36,9 @@ import {
   Sliders,
   Usb,
   Save,
-  StickyNote
+  StickyNote,
+  Radio,
+  Truck
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { LoginModal } from "./components/admin/LoginModal";
@@ -45,8 +47,14 @@ import { AdminDashboard } from "./components/admin/AdminDashboard";
 import { TabletPage } from "./components/admin/TabletPage";
 import { MimicControlPanel } from "./components/MimicControlPanel";
 import { AdminProduksiStickyNote } from "./components/AdminProduksiStickyNote";
-import { MixingSequence } from "./components/admin/MixingSequenceConfig";
-import { BatchConfigModal } from "./components/BatchConfigModal";
+import { MixingSequence, loadInitialMixingSequence } from "./components/admin/MixingSequenceConfig";
+import { BatchConfigModal, StandbyRfidArmada } from "./components/BatchConfigModal";
+import {
+  findDriverArmadaByRfid,
+  formatArmadaNoKendaraan,
+  normalizeRfidTag,
+  RfidScannedEventDetail,
+} from "./components/admin/DriverArmadaManagement";
 import { MoistureControlModal } from "./components/MoistureControlModal";
 import { QuarryAggregateModal } from "./components/QuarryAggregateModal";
 import { webSerialService, SerialStatus } from "./lib/webSerial";
@@ -54,6 +62,7 @@ import { scaleIndicatorService, ScaleChannel, ScaleChannelState } from "./lib/sc
 import { loadRelayConfig } from "./components/admin/relay-config/ConfigState";
 import { queueForCloudSync } from "./lib/syncService";
 import { buildPlantCloudSnapshot, pushPlantCloudSnapshot } from "./lib/cloudMonitoring";
+import { archiveCompletedBatches, archiveBatchCustomerAmendment, syncMasterSnapshotToArchive } from "./lib/archiveStorage";
 import {
   MaterialCycleState,
   createMaterialCycleState,
@@ -1018,29 +1027,34 @@ const ScadaDiagram = ({
   // Fill percent for display
   const mixerFillPercent = mixerMaxMixing > 0 ? (currentMixerVolume / mixerMaxMixing) * 100 : 0;
 
-  // Material proportions inside the mixer for color blending
-  const totalDry = w_agg + w_cement;
-  const targetAir = targetAirLocked || 150;
+  // Material proportions inside the mixer for color blending (clamped strictly to [0, 1] so RGB never overflows/turns black)
+  const safeAgg = Number.isFinite(w_agg) ? Math.max(0, w_agg) : 0;
+  const safeCement = Number.isFinite(w_cement) ? Math.max(0, w_cement) : 0;
+  const safeWater = Number.isFinite(w_water) ? Math.max(0, w_water) : 0;
+  const totalDry = safeAgg + safeCement;
+  const targetAir = targetAirLocked > 0 ? targetAirLocked : 150;
 
-  const aggRatio = totalDry > 0 ? (w_agg / totalDry) : 1; 
-  const cementRatio = totalDry > 0 ? (w_cement / totalDry) : 0; 
-  const waterRatio = targetAir > 0 ? (w_water / targetAir) : 0;
+  const aggRatio = totalDry > 0 ? Math.max(0, Math.min(1, safeAgg / totalDry)) : 1;
+  const cementRatio = totalDry > 0 ? Math.max(0, Math.min(1, safeCement / totalDry)) : 0;
+  const waterRatio = targetAir > 0 ? Math.max(0, Math.min(1, safeWater / targetAir)) : 0;
 
   // Gradient transitions: Aggregate (sandy brown), Cement (dusty cement grey), Fresh Wet Concrete (distinct wet-slate blue-grey)
   const cAgg = { r: 148, g: 132, b: 114 }; // Sandy-brown dry aggregate tone
   const cSemen = { r: 172, g: 178, b: 188 }; // Distinct concrete dust grey
-  const cWet = { r: 84, g: 96, b: 114 }; // Thick medium-glossy wet concrete slate-blue grey
+  const cWet = { r: 92, g: 108, b: 128 }; // Thick medium-glossy wet concrete slate-blue grey
 
   const dryR = aggRatio * cAgg.r + cementRatio * cSemen.r;
   const dryG = aggRatio * cAgg.g + cementRatio * cSemen.g;
   const dryB = aggRatio * cAgg.b + cementRatio * cSemen.b;
 
-  const finalR = Math.round((1 - waterRatio) * dryR + waterRatio * cWet.r);
-  const finalG = Math.round((1 - waterRatio) * dryG + waterRatio * cWet.g);
-  const finalB = Math.round((1 - waterRatio) * dryB + waterRatio * cWet.b);
+  const clampByte = (v: number) => Math.max(0, Math.min(255, Math.round(Number.isFinite(v) ? v : 96)));
+  const finalR = clampByte((1 - waterRatio) * dryR + waterRatio * cWet.r);
+  const finalG = clampByte((1 - waterRatio) * dryG + waterRatio * cWet.g);
+  const finalB = clampByte((1 - waterRatio) * dryB + waterRatio * cWet.b);
 
   const mixerColor_fg = `rgb(${finalR}, ${finalG}, ${finalB})`;
-  const mixerColor_bg = `rgb(${Math.round(finalR * 0.68)}, ${Math.round(finalG * 0.68)}, ${Math.round(finalB * 0.68)})`;
+  const mixerColor_bg = `rgb(${clampByte(finalR * 0.72)}, ${clampByte(finalG * 0.72)}, ${clampByte(finalB * 0.72)})`;
+  const mixerColor_deep = `rgb(${clampByte(finalR * 0.48)}, ${clampByte(finalG * 0.48)}, ${clampByte(finalB * 0.52)})`;
 
   const isPasirActive = isAuto
     ? (isRunning ? (isPaused ? (gatePasir1SiloOpen || gatePasir2SiloOpen || !!joggingPasir1 || !!joggingPasir2) : gatePasirSiloOpen) : false)
@@ -1554,8 +1568,37 @@ const ScadaDiagram = ({
     return () => cancelAnimationFrame(animationFrameId);
   }, [shouldRunParticles]);
 
+  const scadaContainerRef = useRef<HTMLDivElement | null>(null);
+  const [prodPanelBox, setProdPanelBox] = useState<{ left: number; top: number; width: number; height: number } | null>(null);
+
+  useEffect(() => {
+    const el = scadaContainerRef.current;
+    if (!el) return;
+    const updateBox = () => {
+      const w = el.clientWidth;
+      const h = el.clientHeight;
+      if (w <= 0 || h <= 0) return;
+      // Match SVG viewBox="45 -30 1085 640" with preserveAspectRatio="xMinYMin meet"
+      // Original foreignObject slot: x=68, y=-18, width=462, height=176
+      const scale = Math.min(w / 1085, h / 640);
+      setProdPanelBox({
+        left: Math.round((68 - 45) * scale),
+        top: Math.round((-18 - (-30)) * scale),
+        width: Math.round(462 * scale),
+        height: Math.round(176 * scale),
+      });
+    };
+    updateBox();
+    const ro = new ResizeObserver(updateBox);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
   return (
-    <div className="w-full h-full flex items-center justify-center bg-[#05080c] overflow-hidden lg:overflow-visible rounded-[4px] relative">
+    <div
+      ref={scadaContainerRef}
+      className="w-full h-full flex items-center justify-center bg-[#05080c] overflow-hidden lg:overflow-visible rounded-[4px] relative"
+    >
       <svg 
         viewBox="45 -30 1085 640" 
         className="w-full h-full max-h-full" 
@@ -1606,7 +1649,7 @@ const ScadaDiagram = ({
           </linearGradient>
           <linearGradient id="concrete-bg-gradient" x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%" stopColor={mixerColor_bg} />
-            <stop offset="100%" stopColor="#080c14" />
+            <stop offset="100%" stopColor={mixerColor_deep} />
           </linearGradient>
           <linearGradient id="compressorTankGrad" x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%" stopColor="#2563eb" />
@@ -4192,86 +4235,102 @@ const ScadaDiagram = ({
 
 
 
-          {/* TOP-LEFT DASHBOARD: PRODUKSI HARI INI (DI ATAS HOPPER AGGREGATE, SAMPING SILO) */}
-          <foreignObject x="68" y="-18" width="462" height="176">
-            <div className="w-full h-full bg-[#070b13]/95 border border-cyan-500/30 rounded-[8px] shadow-[0_8px_24px_rgba(0,0,0,0.65)] flex flex-col overflow-hidden text-white select-none">
-              {/* Header */}
-              <div className="bg-[#0b1329] border-b border-slate-800 px-3 py-1.5 flex items-center justify-between shrink-0">
-                <div className="flex items-center gap-2">
-                  <span className="w-2 h-2 rounded-full bg-[#00ffd0] animate-pulse shrink-0" />
-                  <span className="text-[10.5px] font-sans font-black tracking-wider text-[#00ffd0] uppercase">
-                    PRODUKSI HARI INI
-                  </span>
-                  {todayDateLabel && (
-                    <span className="text-[8.5px] font-mono font-bold text-slate-400 border-l border-slate-700 pl-2">
-                      {todayDateLabel}
-                    </span>
-                  )}
-                </div>
-                <div className="flex items-center gap-2">
-                  <span className="px-2 py-0.5 rounded bg-cyan-950/70 border border-cyan-500/30 text-[8px] font-mono font-bold text-cyan-300">
-                    {todayProductionSummary.totalBatches} MIX
-                  </span>
-                  <span className="px-2 py-0.5 rounded bg-emerald-950/70 border border-emerald-500/35 text-[9px] font-mono font-black text-[#00ff9c]">
-                    TOTAL: {formatProdVol(todayProductionSummary.grandTotalVolume)} M³
-                  </span>
-                </div>
-              </div>
+        {/* PLC Control panel and PRODUKSI HARI INI rendered as crisp native HTML overlays outside SVG */}
+      </svg>
 
-              {/* Body per Operator */}
-              <div className="flex-1 overflow-y-auto px-2.5 py-2 scrollbar-thin">
-                {todayProductionSummary.operators.length === 0 ? (
-                  <div className="h-full flex flex-col items-center justify-center text-center px-3 py-3">
-                    <span className="text-[9.5px] font-mono font-bold text-slate-500 uppercase tracking-wider">
-                      BELUM ADA PRODUKSI HARI INI
+      {/* TOP-LEFT DASHBOARD: PRODUKSI HARI INI (NATIVE HTML OVERLAY - CRISP & HIGH CONTRAST) */}
+      <div
+        style={
+          prodPanelBox
+            ? {
+                left: `${prodPanelBox.left}px`,
+                top: `${prodPanelBox.top}px`,
+                width: `${prodPanelBox.width}px`,
+                height: `${prodPanelBox.height}px`,
+              }
+            : {
+                left: '2.1%',
+                top: '1.9%',
+                width: '42.5%',
+                height: '27.5%',
+              }
+        }
+        className="absolute z-10 pointer-events-auto bg-[#070d1a] border border-cyan-400/50 rounded-[8px] shadow-[0_8px_24px_rgba(0,0,0,0.75)] flex flex-col overflow-hidden text-white select-none antialiased"
+      >
+        {/* Header */}
+        <div className="bg-[#0d1730] border-b border-cyan-500/30 px-3 py-1.5 flex items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="w-2 h-2 rounded-full bg-[#00ffd0] shrink-0" />
+            <span className="text-[11px] xl:text-[12px] font-sans font-black tracking-wider text-[#00ffd0] uppercase whitespace-nowrap">
+              PRODUKSI HARI INI
+            </span>
+            {todayDateLabel && (
+              <span className="text-[10px] font-mono font-bold text-slate-200 border-l border-slate-600 pl-2 whitespace-nowrap">
+                {todayDateLabel}
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <span className="px-2 py-0.5 rounded bg-cyan-950/90 border border-cyan-400/50 text-[10px] font-mono font-extrabold text-cyan-200 whitespace-nowrap">
+              {todayProductionSummary.totalBatches} MIX
+            </span>
+            <span className="px-2 py-0.5 rounded bg-emerald-950/90 border border-emerald-400/55 text-[10.5px] font-mono font-black text-[#00ff9c] whitespace-nowrap">
+              TOTAL: {formatProdVol(todayProductionSummary.grandTotalVolume)} M³
+            </span>
+          </div>
+        </div>
+
+        {/* Body per Operator */}
+        <div className="flex-1 overflow-y-auto px-2.5 py-2 scrollbar-thin bg-[#060b16]">
+          {todayProductionSummary.operators.length === 0 ? (
+            <div className="h-full flex flex-col items-center justify-center text-center px-3 py-2">
+              <span className="text-[11px] font-mono font-bold text-slate-200 uppercase tracking-wider">
+                BELUM ADA PRODUKSI HARI INI
+              </span>
+              <span className="text-[10px] font-sans text-slate-400 mt-1">
+                Rekap otomatis muncul saat operator menyelesaikan mixing
+              </span>
+            </div>
+          ) : (
+            <div className={`grid gap-2 ${todayProductionSummary.operators.length > 1 ? 'grid-cols-2' : 'grid-cols-1'}`}>
+              {todayProductionSummary.operators.map((opGroup, opIdx) => (
+                <div
+                  key={`${opGroup.operatorName}-${opIdx}`}
+                  className="bg-[#0c152c] border border-slate-700/90 rounded-[6px] overflow-hidden"
+                >
+                  <div className="bg-[#111e3d] px-2.5 py-1 flex items-center justify-between border-b border-slate-700/80 gap-2">
+                    <span className="text-[10.5px] font-sans font-black text-cyan-200 uppercase truncate">
+                      OP : {opGroup.operatorName}
                     </span>
-                    <span className="text-[8px] font-sans text-slate-600 mt-0.5">
-                      Rekap otomatis muncul saat operator menyelesaikan mixing
+                    <span className="text-[10.5px] font-mono font-black text-[#00ff9c] shrink-0">
+                      {formatProdVol(opGroup.totalVolume)} M³
                     </span>
                   </div>
-                ) : (
-                  <div className={`grid gap-2 ${todayProductionSummary.operators.length > 1 ? 'grid-cols-2' : 'grid-cols-1'}`}>
-                    {todayProductionSummary.operators.map((opGroup, opIdx) => (
+                  <div className="px-2.5 py-0.5 bg-[#080e1d] border-b border-slate-700/70 flex justify-between text-[9px] font-mono font-bold text-slate-300 uppercase tracking-wider">
+                    <span>MUTU BETON</span>
+                    <span>VOLUME</span>
+                  </div>
+                  <div className="divide-y divide-slate-800/70">
+                    {opGroup.recipes.map((rec) => (
                       <div
-                        key={`${opGroup.operatorName}-${opIdx}`}
-                        className="bg-[#0b1329]/80 border border-slate-800/90 rounded-[5px] overflow-hidden"
+                        key={`${opGroup.operatorName}-${rec.recipeName}`}
+                        className="px-2.5 py-1 flex items-center justify-between text-[11px] font-mono gap-2"
                       >
-                        <div className="bg-slate-900/90 px-2.5 py-1 flex items-center justify-between border-b border-slate-800/80 gap-2">
-                          <span className="text-[8.5px] font-sans font-black text-cyan-300 uppercase truncate">
-                            OP : {opGroup.operatorName}
-                          </span>
-                          <span className="text-[8.5px] font-mono font-black text-[#00ff9c] shrink-0">
-                            {formatProdVol(opGroup.totalVolume)} M³
-                          </span>
-                        </div>
-                        <div className="px-2.5 py-0.5 bg-[#060a14] border-b border-slate-800/50 flex justify-between text-[7px] font-mono font-bold text-slate-500 uppercase">
-                          <span>MUTU BETON</span>
-                          <span>VOLUME</span>
-                        </div>
-                        <div className="divide-y divide-slate-800/45">
-                          {opGroup.recipes.map((rec) => (
-                            <div
-                              key={`${opGroup.operatorName}-${rec.recipeName}`}
-                              className="px-2.5 py-0.5 flex items-center justify-between text-[8.5px] font-mono gap-2"
-                            >
-                              <span className="text-slate-200 font-bold truncate">
-                                {rec.recipeName}
-                              </span>
-                              <span className="text-amber-400 font-extrabold shrink-0">
-                                {formatProdVol(rec.volume)} M³
-                              </span>
-                            </div>
-                          ))}
-                        </div>
+                        <span className="text-white font-bold truncate">
+                          {rec.recipeName}
+                        </span>
+                        <span className="text-amber-300 font-black shrink-0">
+                          {formatProdVol(rec.volume)} M³
+                        </span>
                       </div>
                     ))}
                   </div>
-                )}
-              </div>
+                </div>
+              ))}
             </div>
-          </foreignObject>
-
-        {/* PLC Control panel removed from SVG view and rendered as clean native components underneath */}      </svg>
+          )}
+        </div>
+      </div>
 
       {/* Manual Auxiliary Panel for Compressor, Vibrator, Klakson */}
       {!isAuto && (
@@ -4560,12 +4619,12 @@ const PrintTicketModal = ({
   const labelBatu1 = qBatu1 ? `Batu 1 / ${qBatu1}` : "Batu 1";
   const labelBatu2 = qBatu2 ? `Batu 2 / ${qBatu2}` : "Batu 2";
 
-  const formatVal = (val: any) => {
-    if (val === undefined || val === null || isNaN(Number(val))) return "0";
-    const num = Number(val);
-    const rounded = Math.round(num * 10) / 10;
-    return Number.isInteger(rounded) ? rounded.toString() : rounded.toFixed(1);
+  const roundKg = (val: any): number => {
+    if (val === undefined || val === null || isNaN(Number(val))) return 0;
+    return Math.round(Number(val));
   };
+
+  const formatVal = (val: any) => roundKg(val).toString();
 
   const isAllActualsZero =
     (Number(actuals.pasir1) || 0) +
@@ -4587,8 +4646,8 @@ const PrintTicketModal = ({
   const actAir = isManualOrHasActuals ? (Number(actuals.air) || 0) : targets.air;
 
   const computeDev = (act: any, tgt: any) => {
-    const a = Number(act) || 0;
-    const t = Number(tgt) || 0;
+    const a = roundKg(act);
+    const t = roundKg(tgt);
     if (t === 0 && a === 0) return 0;
     return a - t;
   };
@@ -4601,10 +4660,9 @@ const PrintTicketModal = ({
   const devAir = computeDev(actAir, targets.air);
 
   const formatDev = (val: number) => {
-    const rounded = Math.round(val * 10) / 10;
+    const rounded = Math.round(val);
     if (rounded === 0) return "0";
-    const text = Number.isInteger(rounded) ? Math.abs(rounded).toString() : Math.abs(rounded).toFixed(1);
-    return rounded > 0 ? `+${text}` : `-${text}`;
+    return rounded > 0 ? `+${rounded}` : `-${Math.abs(rounded)}`;
   };
 
   const printTime = new Date().toLocaleString('id-ID', {
@@ -4754,7 +4812,7 @@ const PrintTicketModal = ({
               <div className="flex">
                 <span className="w-24 text-slate-500 font-medium">Slump</span>
                 <span className="mr-2">:</span>
-                <span className="font-bold text-slate-800">{log.slump || '12 cm'}</span>
+                <span className="font-bold text-slate-800">{formatPrintoutSlump(log.slump)}</span>
               </div>
               <div className="flex">
                 <span className="w-24 text-slate-500 font-medium">Volume</span>
@@ -4887,6 +4945,20 @@ function escapePrintHtml(str: any): string {
     .replace(/'/g, '&#39;');
 }
 
+function formatPrintoutSlump(raw?: string | number | null): string {
+  const s = String(raw ?? '').trim();
+  if (!s) return '12 ± 2 cm';
+  if (/[±]|(\+\s*\/?\s*[-_])/i.test(s)) {
+    return s.replace(/\s*\+\s*\/?\s*[-_]\s*/g, ' ± ');
+  }
+  const numMatch = s.match(/(\d+(?:[.,]\d+)?)/);
+  if (numMatch) {
+    const num = numMatch[1].replace(',', '.');
+    return `${num} ± 2 cm`;
+  }
+  return `${s} ± 2`;
+}
+
 function buildPrintTicketHtml(
   log: any,
   opts: {
@@ -4911,11 +4983,12 @@ function buildPrintTicketHtml(
   const labelBatu1 = qBatu1 ? `Batu 1 / ${qBatu1}` : 'Batu 1';
   const labelBatu2 = qBatu2 ? `Batu 2 / ${qBatu2}` : 'Batu 2';
 
-  const formatVal = (val: any) => {
-    if (val === undefined || val === null || isNaN(Number(val))) return '0';
-    const rounded = Math.round(Number(val) * 10) / 10;
-    return Number.isInteger(rounded) ? rounded.toString() : rounded.toFixed(1);
+  const roundKg = (val: any): number => {
+    if (val === undefined || val === null || isNaN(Number(val))) return 0;
+    return Math.round(Number(val));
   };
+
+  const formatVal = (val: any) => roundKg(val).toString();
 
   const isAllActualsZero =
     (Number(actuals.pasir1) || 0) +
@@ -4938,16 +5011,15 @@ function buildPrintTicketHtml(
   const actAir = isManualOrHasActuals ? Number(actuals.air) || 0 : targets.air;
 
   const computeDev = (act: any, tgt: any) => {
-    const a = Number(act) || 0;
-    const t = Number(tgt) || 0;
+    const a = roundKg(act);
+    const t = roundKg(tgt);
     if (t === 0 && a === 0) return 0;
     return a - t;
   };
   const formatDev = (val: number) => {
-    const rounded = Math.round(val * 10) / 10;
+    const rounded = Math.round(val);
     if (rounded === 0) return '0';
-    const text = Number.isInteger(rounded) ? Math.abs(rounded).toString() : Math.abs(rounded).toFixed(1);
-    return rounded > 0 ? `+${text}` : `-${text}`;
+    return rounded > 0 ? `+${rounded}` : `-${Math.abs(rounded)}`;
   };
 
   const printTime = new Date()
@@ -5050,7 +5122,7 @@ function buildPrintTicketHtml(
       <div class="meta-row"><span class="meta-lbl">Nama Pelanggan</span><span class="meta-sep">:</span><span class="meta-val">${escapePrintHtml(log.pelanggan || '')}</span></div>
       <div class="meta-row"><span class="meta-lbl">Lokasi Proyek</span><span class="meta-sep">:</span><span class="meta-val">${escapePrintHtml(log.lokasi || '')}</span></div>
       <div class="meta-row"><span class="meta-lbl">Mutu Beton</span><span class="meta-sep">:</span><span class="meta-val" style="color:#1e3a8a;">${escapePrintHtml(normalizeMutuName(log.recipeName) || '-')}</span></div>
-      <div class="meta-row"><span class="meta-lbl">Slump</span><span class="meta-sep">:</span><span class="meta-val">${escapePrintHtml(log.slump || '12 cm')}</span></div>
+      <div class="meta-row"><span class="meta-lbl">Slump</span><span class="meta-sep">:</span><span class="meta-val">${escapePrintHtml(formatPrintoutSlump(log.slump))}</span></div>
       <div class="meta-row"><span class="meta-lbl">Volume</span><span class="meta-sep">:</span><span class="meta-val">${escapePrintHtml(log.volume || '1')} M³</span></div>
     </div>
     <div class="meta-col-right">
@@ -5104,6 +5176,7 @@ interface TopCompanyHeaderProps {
   batchingPlantName: string;
   batchingPlantCode: string;
   operationMode: 'SIMULASI' | 'PRODUKSI';
+  onToggleOperationMode?: () => void;
   serialStatus: SerialStatus;
   activeOperator: any;
   time: Date;
@@ -5122,6 +5195,7 @@ const TopCompanyHeader = ({
   batchingPlantName,
   batchingPlantCode,
   operationMode,
+  onToggleOperationMode,
   serialStatus,
   activeOperator,
   time,
@@ -5157,15 +5231,24 @@ const TopCompanyHeader = ({
           <span>{batchingPlantName}</span>
         </div>
 
-        {/* Operation Mode Tag Status (Status Mode) */}
-        <div className={`flex items-center gap-1.5 font-mono text-[9px] font-bold px-3 py-1 rounded-full border uppercase select-none leading-none h-7 flex-nowrap ${
-          operationMode === 'PRODUKSI'
-            ? 'bg-emerald-950/85 text-emerald-400 border-emerald-500/20 shadow-[0_0_8px_rgba(16,185,129,0.1)]'
-            : 'bg-amber-950/85 text-amber-400 border-amber-500/20 font-black'
-        }`}>
-          <span className={`w-1.5 h-1.5 rounded-full ${operationMode === 'PRODUKSI' ? 'bg-emerald-400' : 'bg-amber-500'}`} />
-          <span>MODE: {operationMode === 'PRODUKSI' ? 'PRODUKSI NYATA' : 'SIMULASI'}</span>
-        </div>
+        {/* Operation Mode Clickable Indicator: S = Simulasi, R = Real / Produksi Nyata */}
+        <button
+          type="button"
+          onClick={onToggleOperationMode}
+          title={
+            operationMode === 'PRODUKSI'
+              ? 'Mode Real / Produksi Nyata (R) — Klik untuk ganti ke Mode Simulasi (S)'
+              : 'Mode Simulasi (S) — Klik untuk ganti ke Mode Real / Produksi Nyata (R)'
+          }
+          className={`flex items-center justify-center gap-1.5 font-mono text-[11px] font-black min-w-[38px] px-2.5 h-7 rounded-full border uppercase select-none leading-none cursor-pointer transition-all active:scale-95 flex-nowrap ${
+            operationMode === 'PRODUKSI'
+              ? 'bg-emerald-950/90 hover:bg-emerald-900 text-emerald-300 border-emerald-500/50 shadow-[0_0_10px_rgba(16,185,129,0.25)]'
+              : 'bg-amber-950/90 hover:bg-amber-900 text-amber-300 border-amber-500/50 shadow-[0_0_10px_rgba(245,158,11,0.2)]'
+          }`}
+        >
+          <span className={`w-1.5 h-1.5 rounded-full ${operationMode === 'PRODUKSI' ? 'bg-emerald-400' : 'bg-amber-400'}`} />
+          <span>{operationMode === 'PRODUKSI' ? 'R' : 'S'}</span>
+        </button>
 
         {/* Koneksi Kabel USB Kontroler */}
         <button
@@ -5574,16 +5657,44 @@ export default function App() {
     const val = localStorage.getItem('active_no_kendaraan') || "";
     return val === "BM-1111-FP" ? "" : val;
   });
+  const activeNoKendaraanRef = useRef<string>(activeNoKendaraan);
+  activeNoKendaraanRef.current = activeNoKendaraan;
+
   const [activeSopir, setActiveSopir] = useState<string>(() => {
     const val = localStorage.getItem('active_sopir') || "";
     return val === "Operator" ? "" : val;
   });
+  const activeSopirRef = useRef<string>(activeSopir);
+  activeSopirRef.current = activeSopir;
+
+  // RFID Reader (ZKTeco KR500E -> Arduino Mega Wiegand 26-bit) Standby & Notification State
+  const [standbyRfidArmada, setStandbyRfidArmada] = useState<StandbyRfidArmada | null>(null);
+  const standbyRfidArmadaRef = useRef<StandbyRfidArmada | null>(null);
+  standbyRfidArmadaRef.current = standbyRfidArmada;
+
+  const [rfidToast, setRfidToast] = useState<{
+    type: 'active' | 'standby' | 'error';
+    rfid: string;
+    title: string;
+    subtitle: string;
+  } | null>(null);
+  const rfidToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const showRfidToast = (toast: {
+    type: 'active' | 'standby' | 'error';
+    rfid: string;
+    title: string;
+    subtitle: string;
+  }) => {
+    setRfidToast(toast);
+    if (rfidToastTimerRef.current) clearTimeout(rfidToastTimerRef.current);
+    rfidToastTimerRef.current = setTimeout(() => setRfidToast(null), 5500);
+  };
 
   // Sync queuing refs to avoid duplicate queueing in memory
   const queuedLogIdsRef = useRef<Set<string>>(new Set());
   const queuedRelayIdsRef = useRef<Set<string>>(new Set());
 
-  // Auto-save configs to LocalStorage for complete offline desktop integration
+  // Auto-save active working logs to LocalStorage + append all completed batches permanently to Archive Folder
   useEffect(() => {
     const currentPlantId = localStorage.getItem('plant_id') || 'PKU01';
     const currentPlantName = localStorage.getItem('plant_name') || 'Pekanbaru';
@@ -5596,7 +5707,14 @@ export default function App() {
       plantCompany: currentPlantCompany
     }));
 
-    localStorage.setItem('hmi_batch_logs', JSON.stringify(logsWithPlant));
+    try {
+      localStorage.setItem('hmi_batch_logs', JSON.stringify(logsWithPlant.slice(0, 200)));
+    } catch (e) {
+      console.warn("Gagal menyimpan log aktif ke localStorage (tetap aman di Arsip Permanen):", e);
+    }
+
+    // Append-only permanent archive (tidak pernah menimpa atau menghapus riwayat lama)
+    void archiveCompletedBatches(logsWithPlant);
 
     // Automated Cloud Queueing Layer
     logsWithPlant.forEach(item => {
@@ -5606,6 +5724,31 @@ export default function App() {
       }
     });
   }, [logs]);
+
+  // Sinkronkan salinan Master Data ke folder arsip pilihan user setiap ada perubahan data master
+  useEffect(() => {
+    let timerId: number | null = null;
+    const scheduleMasterSync = () => {
+      if (timerId !== null) window.clearTimeout(timerId);
+      timerId = window.setTimeout(() => {
+        void syncMasterSnapshotToArchive();
+      }, 600);
+    };
+    const events = [
+      "jmf_database_updated",
+      "driver_armada_updated",
+      "customer_list_updated",
+      "user_database_updated",
+      "company_settings_updated",
+      "plant_identity_updated"
+    ];
+    events.forEach(ev => window.addEventListener(ev, scheduleMasterSync));
+    scheduleMasterSync();
+    return () => {
+      if (timerId !== null) window.clearTimeout(timerId);
+      events.forEach(ev => window.removeEventListener(ev, scheduleMasterSync));
+    };
+  }, []);
 
   useEffect(() => {
     localStorage.setItem('active_volume', activeVolume.toString());
@@ -5786,8 +5929,12 @@ export default function App() {
   const pendingWhSys2ReweighRef = useRef(false);
   const manualDoorHoldDirRef = useRef<'idle' | 'open' | 'close'>('idle');
 
-  // System 1 Smart 2-Door Alternating + Timer 1/2 Pulse (Detik) + Stagnant Detection + 20% Vibrator Controller
+  // System 1 Smart 2-Door Loadcell Flow-Rate + Fast Stagnant + Vibrator Assist Controller
   type System1DoorPhase = 'idle' | 'pintu1' | 'pintu2' | 'both_vib' | 'done';
+  interface System1FlowSample {
+    openMs: number;
+    weight: number;
+  }
   interface System1DoorTracker {
     phase: System1DoorPhase;
     startWeight: number;
@@ -5795,15 +5942,47 @@ export default function App() {
     lastSampleWeight: number;
     stagnantTimerMs: number;
     elapsedInPhaseMs: number;
+    openMs: number;
+    samples: System1FlowSample[];
+    vibAssistActive: boolean;
+    vibAssistMs: number;
+    vibAssistOpenMs: number;
+    vibAssistStartWeight: number;
+    vibAssistReason: 'stagnant' | 'slow_flow' | null;
     pulseTimerMs: number;
     vibCycleMs: number;
   }
-  const system1DoorTrackersRef = useRef<Record<'pasir' | 'batu', System1DoorTracker>>({
-    pasir: { phase: 'idle', startWeight: 0, targetWeight: 0, lastSampleWeight: 0, stagnantTimerMs: 0, elapsedInPhaseMs: 0, pulseTimerMs: 0, vibCycleMs: 0 },
-    batu: { phase: 'idle', startWeight: 0, targetWeight: 0, lastSampleWeight: 0, stagnantTimerMs: 0, elapsedInPhaseMs: 0, pulseTimerMs: 0, vibCycleMs: 0 }
+  const createInitialSystem1Tracker = (): System1DoorTracker => ({
+    phase: 'idle',
+    startWeight: 0,
+    targetWeight: 0,
+    lastSampleWeight: 0,
+    stagnantTimerMs: 0,
+    elapsedInPhaseMs: 0,
+    openMs: 0,
+    samples: [],
+    vibAssistActive: false,
+    vibAssistMs: 0,
+    vibAssistOpenMs: 0,
+    vibAssistStartWeight: 0,
+    vibAssistReason: null,
+    pulseTimerMs: 0,
+    vibCycleMs: 0,
   });
-  // Konfigurasi Vibrator Hopper Aggregate (System 1 & System 2): target sisa kg, durasi ON (detik), durasi OFF (detik)
-  const [aggVibratorConfig, setAggVibratorConfig] = useState<{ triggerKg: number; onSec: number; offSec: number }>(() => {
+  const system1DoorTrackersRef = useRef<Record<'pasir' | 'batu', System1DoorTracker>>({
+    pasir: createInitialSystem1Tracker(),
+    batu: createInitialSystem1Tracker(),
+  });
+  // Konfigurasi Vibrator Hopper Aggregate (System 1 & System 2) + Deteksi Aliran Pintu System 1
+  const [aggVibratorConfig, setAggVibratorConfig] = useState<{
+    triggerKg: number;
+    onSec: number;
+    offSec: number;
+    flowWindowSec: number;
+    flowMinKg: number;
+    stagnantSec: number;
+    vibAssistSec: number;
+  }>(() => {
     try {
       const saved = localStorage.getItem('agg_vibrator_config');
       if (saved) {
@@ -5812,10 +5991,22 @@ export default function App() {
           triggerKg: Math.max(0, Number(parsed.triggerKg ?? 300) || 0),
           onSec: Math.max(0, Number(parsed.onSec ?? 3) || 0),
           offSec: Math.max(0, Number(parsed.offSec ?? 1) || 0),
+          flowWindowSec: Math.max(2, Number(parsed.flowWindowSec ?? 10) || 10),
+          flowMinKg: Math.max(10, Number(parsed.flowMinKg ?? 100) || 100),
+          stagnantSec: Math.max(1, Number(parsed.stagnantSec ?? 3) || 3),
+          vibAssistSec: Math.max(1, Number(parsed.vibAssistSec ?? 5) || 5),
         };
       }
     } catch {}
-    return { triggerKg: 300, onSec: 3, offSec: 1 };
+    return {
+      triggerKg: 300,
+      onSec: 3,
+      offSec: 1,
+      flowWindowSec: 10,
+      flowMinKg: 100,
+      stagnantSec: 3,
+      vibAssistSec: 5,
+    };
   });
   const aggVibratorConfigRef = useRef(aggVibratorConfig);
   aggVibratorConfigRef.current = aggVibratorConfig;
@@ -5824,11 +6015,19 @@ export default function App() {
   const [draftVibTriggerKg, setDraftVibTriggerKg] = useState<string>('300');
   const [draftVibOnSec, setDraftVibOnSec] = useState<string>('3');
   const [draftVibOffSec, setDraftVibOffSec] = useState<string>('1');
+  const [draftVibFlowWindowSec, setDraftVibFlowWindowSec] = useState<string>('10');
+  const [draftVibFlowMinKg, setDraftVibFlowMinKg] = useState<string>('100');
+  const [draftVibStagnantSec, setDraftVibStagnantSec] = useState<string>('3');
+  const [draftVibAssistSec, setDraftVibAssistSec] = useState<string>('5');
 
   const openVibratorConfigModal = () => {
     setDraftVibTriggerKg(String(aggVibratorConfigRef.current.triggerKg));
     setDraftVibOnSec(String(aggVibratorConfigRef.current.onSec));
     setDraftVibOffSec(String(aggVibratorConfigRef.current.offSec));
+    setDraftVibFlowWindowSec(String(aggVibratorConfigRef.current.flowWindowSec));
+    setDraftVibFlowMinKg(String(aggVibratorConfigRef.current.flowMinKg));
+    setDraftVibStagnantSec(String(aggVibratorConfigRef.current.stagnantSec));
+    setDraftVibAssistSec(String(aggVibratorConfigRef.current.vibAssistSec));
     setIsVibratorConfigOpen(true);
   };
 
@@ -5836,10 +6035,18 @@ export default function App() {
     const nextTriggerKg = Math.max(0, parseFloat(draftVibTriggerKg.replace(',', '.')) || 0);
     const nextOnSec = Math.max(0, parseFloat(draftVibOnSec.replace(',', '.')) || 0);
     const nextOffSec = Math.max(0, parseFloat(draftVibOffSec.replace(',', '.')) || 0);
+    const nextFlowWindowSec = Math.max(2, parseFloat(draftVibFlowWindowSec.replace(',', '.')) || 10);
+    const nextFlowMinKg = Math.max(10, parseFloat(draftVibFlowMinKg.replace(',', '.')) || 100);
+    const nextStagnantSec = Math.max(1, parseFloat(draftVibStagnantSec.replace(',', '.')) || 3);
+    const nextVibAssistSec = Math.max(1, parseFloat(draftVibAssistSec.replace(',', '.')) || 5);
     const nextCfg = {
       triggerKg: Math.round(nextTriggerKg),
       onSec: Number(nextOnSec.toFixed(1)),
       offSec: Number(nextOffSec.toFixed(1)),
+      flowWindowSec: Number(nextFlowWindowSec.toFixed(1)),
+      flowMinKg: Math.round(nextFlowMinKg),
+      stagnantSec: Number(nextStagnantSec.toFixed(1)),
+      vibAssistSec: Number(nextVibAssistSec.toFixed(1)),
     };
     aggVibratorConfigRef.current = nextCfg;
     setAggVibratorConfig(nextCfg);
@@ -5847,7 +6054,9 @@ export default function App() {
       localStorage.setItem('agg_vibrator_config', JSON.stringify(nextCfg));
     } catch {}
     setIsVibratorConfigOpen(false);
-    triggerHmiToast(`Vibrator Hopper disimpan: <= ${nextCfg.triggerKg} kg (ON ${nextCfg.onSec}s / OFF ${nextCfg.offSec}s)`);
+    triggerHmiToast(
+      `Vibrator disimpan: <= ${nextCfg.triggerKg} kg | Cek Aliran < ${nextCfg.flowMinKg} kg/${nextCfg.flowWindowSec}s`
+    );
   };
 
   // SYSTEM 2 Vibrator Controller: membaca setting operator (triggerKg, onSec, offSec) berulang sampai 0 kg
@@ -5906,8 +6115,8 @@ export default function App() {
 
   const resetSystem1DoorTrackers = () => {
     system1DoorTrackersRef.current = {
-      pasir: { phase: 'idle', startWeight: 0, targetWeight: 0, lastSampleWeight: 0, stagnantTimerMs: 0, elapsedInPhaseMs: 0, pulseTimerMs: 0, vibCycleMs: 0 },
-      batu: { phase: 'idle', startWeight: 0, targetWeight: 0, lastSampleWeight: 0, stagnantTimerMs: 0, elapsedInPhaseMs: 0, pulseTimerMs: 0, vibCycleMs: 0 }
+      pasir: createInitialSystem1Tracker(),
+      batu: createInitialSystem1Tracker(),
     };
     resetSystem2Vibrator();
   };
@@ -5945,10 +6154,48 @@ export default function App() {
     const vibTriggerKg = Math.max(0, Number(vibCfg.triggerKg) || 0);
     const vibOnMs = Math.max(0, Math.round((Number(vibCfg.onSec) || 0) * 1000));
     const vibOffMs = Math.max(0, Math.round((Number(vibCfg.offSec) || 0) * 1000));
+    const flowWindowMs = Math.max(2000, Math.round((Number(vibCfg.flowWindowSec) || 10) * 1000));
+    const flowWindowSec = flowWindowMs / 1000;
+    const flowMinKg = Math.max(10, Number(vibCfg.flowMinKg) || 100);
+    const stagnantMsLimit = Math.max(1000, Math.round((Number(vibCfg.stagnantSec) || 3) * 1000));
+    const vibAssistMsLimit = Math.max(1000, Math.round((Number(vibCfg.vibAssistSec) || 5) * 1000));
+
     const computeConfiguredSys1Vib = (cycleMs: number) => {
       if (vibTriggerKg <= 0 || vibOnMs <= 0) return false;
       if (vibOffMs <= 0) return true;
       return (cycleMs % (vibOnMs + vibOffMs)) < vibOnMs;
+    };
+
+    const enterBothVib = (reasonLog: string) => {
+      t.phase = 'both_vib';
+      const vibNow = computeConfiguredSys1Vib(0);
+      t.vibCycleMs = 100;
+      t.elapsedInPhaseMs = 0;
+      t.openMs = 0;
+      t.samples = [];
+      t.vibAssistActive = false;
+      t.vibAssistMs = 0;
+      t.vibAssistOpenMs = 0;
+      t.vibAssistReason = null;
+      t.pulseTimerMs = 0;
+      pushLog(reasonLog, 'on');
+      return { door1: true, door2: true, vib: vibNow, isDone: false };
+    };
+
+    const enterDoor2 = (reasonLog: string) => {
+      t.phase = 'pintu2';
+      t.stagnantTimerMs = 0;
+      t.lastSampleWeight = currentActual;
+      t.elapsedInPhaseMs = 0;
+      t.openMs = 0;
+      t.samples = [{ openMs: 0, weight: currentActual }];
+      t.vibAssistActive = false;
+      t.vibAssistMs = 0;
+      t.vibAssistOpenMs = 0;
+      t.vibAssistReason = null;
+      t.pulseTimerMs = 100;
+      pushLog(reasonLog, 'info');
+      return { door1: false, door2: true, vib: false, isDone: false };
     };
 
     if (t.phase === 'idle') {
@@ -5957,6 +6204,13 @@ export default function App() {
       t.lastSampleWeight = currentActual;
       t.stagnantTimerMs = 0;
       t.elapsedInPhaseMs = 0;
+      t.openMs = 0;
+      t.samples = [{ openMs: 0, weight: currentActual }];
+      t.vibAssistActive = false;
+      t.vibAssistMs = 0;
+      t.vibAssistOpenMs = 0;
+      t.vibAssistStartWeight = currentActual;
+      t.vibAssistReason = null;
       t.pulseTimerMs = 0;
       t.vibCycleMs = 0;
 
@@ -5967,25 +6221,24 @@ export default function App() {
       }
 
       if (currentActual <= emptyLimit) {
-        t.phase = 'both_vib';
-        const vibNow = computeConfiguredSys1Vib(0);
-        t.vibCycleMs = 100;
-        pushLog(`[SYSTEM 1 ${matLabel}] Sisa kecil (${Math.round(currentActual)} kg <= ${emptyLimit} kg) -> Pintu 1 & 2 BUKA PENUH + Vibrator (${vibCfg.onSec}s ON / ${vibCfg.offSec}s OFF).`, 'on');
-        return { door1: true, door2: true, vib: vibNow, isDone: false };
+        return enterBothVib(
+          `[SYSTEM 1 ${matLabel}] Sisa kecil (${Math.round(currentActual)} kg <= ${emptyLimit} kg) -> Pintu 1 & 2 BUKA PENUH + Vibrator (${vibCfg.onSec}s ON / ${vibCfg.offSec}s OFF).`
+        );
       }
 
       if (vibTriggerKg > 0 && currentActual <= vibTriggerKg) {
-        t.phase = 'both_vib';
-        const vibNow = computeConfiguredSys1Vib(0);
-        t.vibCycleMs = 100;
-        pushLog(`[SYSTEM 1 ${matLabel}] Sisa <= ${vibTriggerKg} kg (${Math.round(currentActual)} kg) -> Pintu 1 & 2 BUKA PENUH + Vibrator (${vibCfg.onSec}s ON / ${vibCfg.offSec}s OFF).`, 'on');
-        return { door1: true, door2: true, vib: vibNow, isDone: false };
+        return enterBothVib(
+          `[SYSTEM 1 ${matLabel}] Sisa <= ${vibTriggerKg} kg (${Math.round(currentActual)} kg) -> Pintu 1 & 2 BUKA PENUH + Vibrator (${vibCfg.onSec}s ON / ${vibCfg.offSec}s OFF).`
+        );
       }
 
       t.phase = 'pintu1';
       t.pulseTimerMs = 100;
       const pulseInfo1 = d1OnMs > 0 && d1OffMs > 0 ? ` (${(d1OnMs / 1000).toFixed(1)}s ON / ${(d1OffMs / 1000).toFixed(1)}s OFF)` : '';
-      pushLog(`[SYSTEM 1 ${matLabel}] Dump ${matLabel} 1 BUKA${pulseInfo1} (Awal: ${Math.round(currentActual)} kg, Target: ${Math.round(t.targetWeight)} kg).`, 'on');
+      pushLog(
+        `[SYSTEM 1 ${matLabel}] Dump ${matLabel} 1 BUKA${pulseInfo1} (Awal: ${Math.round(currentActual)} kg | Cek Aliran < ${flowMinKg} kg/${flowWindowSec.toFixed(0)}s).`,
+        'on'
+      );
       return { door1: true, door2: false, vib: false, isDone: false };
     }
 
@@ -6000,97 +6253,142 @@ export default function App() {
       return { door1: false, door2: false, vib: false, isDone: true };
     }
 
-    if (t.phase === 'pintu1') {
+    if (t.phase === 'pintu1' || t.phase === 'pintu2') {
+      const isDoor1Phase = t.phase === 'pintu1';
+      const doorNum = isDoor1Phase ? 1 : 2;
+      const dOnMs = isDoor1Phase ? d1OnMs : d2OnMs;
+      const dOffMs = isDoor1Phase ? d1OffMs : d2OffMs;
+
       if (vibTriggerKg > 0 && currentActual <= vibTriggerKg) {
-        t.phase = 'both_vib';
-        const vibNow = computeConfiguredSys1Vib(0);
-        t.vibCycleMs = 100;
-        t.elapsedInPhaseMs = 0;
-        t.pulseTimerMs = 0;
-        pushLog(`[SYSTEM 1 ${matLabel}] Sisa <= ${vibTriggerKg} kg (${Math.round(currentActual)} kg) -> Pintu 1 & 2 BUKA PENUH + Vibrator (${vibCfg.onSec}s ON / ${vibCfg.offSec}s OFF).`, 'on');
-        return { door1: true, door2: true, vib: vibNow, isDone: false };
+        return enterBothVib(
+          `[SYSTEM 1 ${matLabel}] Sisa <= ${vibTriggerKg} kg (${Math.round(currentActual)} kg) -> Pintu 1 & 2 BUKA PENUH + Vibrator (${vibCfg.onSec}s ON / ${vibCfg.offSec}s OFF).`
+        );
       }
 
-      const isPulse1 = d1OnMs > 0 && d1OffMs > 0;
-      const door1On = isPulse1 ? ((t.pulseTimerMs % (d1OnMs + d1OffMs)) < d1OnMs) : true;
-
-      // Track weight stagnation ONLY while door 1 is actually ON/open (ignore OFF pause intervals)
-      const dropSinceSample = t.lastSampleWeight - currentActual;
-      if (dropSinceSample >= 3.0) {
-        t.lastSampleWeight = currentActual;
-        t.stagnantTimerMs = 0;
-      } else if (door1On) {
-        t.stagnantTimerMs += 100;
-      }
+      const isPulse = dOnMs > 0 && dOffMs > 0;
+      const doorOn = isPulse ? (t.pulseTimerMs % (dOnMs + dOffMs)) < dOnMs : true;
       t.elapsedInPhaseMs += 100;
-
-      const droppedRatio = t.startWeight > 0 ? (t.startWeight - currentActual) / t.startWeight : 1;
-      if (droppedRatio >= 0.50) {
-        t.phase = 'pintu2';
-        t.stagnantTimerMs = 0;
-        t.lastSampleWeight = currentActual;
-        t.elapsedInPhaseMs = 0;
-        t.pulseTimerMs = 100;
-        const pulseInfo2 = d2OnMs > 0 && d2OffMs > 0 ? ` (${(d2OnMs / 1000).toFixed(1)}s ON / ${(d2OffMs / 1000).toFixed(1)}s OFF)` : '';
-        pushLog(`[SYSTEM 1 ${matLabel}] Material turun 50% -> Dump 1 TUTUP, lanjut Dump ${matLabel} 2 BUKA${pulseInfo2}.`, 'info');
-        return { door1: false, door2: true, vib: false, isDone: false };
-      }
-
-      if (t.stagnantTimerMs >= 2000) {
-        const droppedPct = Math.max(0, Math.round(droppedRatio * 100));
-        t.phase = 'pintu2';
-        t.stagnantTimerMs = 0;
-        t.lastSampleWeight = currentActual;
-        t.elapsedInPhaseMs = 0;
-        t.pulseTimerMs = 100;
-        const pulseInfo2 = d2OnMs > 0 && d2OffMs > 0 ? ` (${(d2OnMs / 1000).toFixed(1)}s ON / ${(d2OffMs / 1000).toFixed(1)}s OFF)` : '';
-        pushLog(`[SYSTEM 1 ${matLabel}] Material turun ${droppedPct}% & stagnan -> Dump 1 TUTUP, lanjut Dump ${matLabel} 2 BUKA${pulseInfo2}.`, 'info');
-        return { door1: false, door2: true, vib: false, isDone: false };
-      }
-
       t.pulseTimerMs += 100;
-      return { door1: door1On, door2: false, vib: false, isDone: false };
+
+      // Hitung aliran & stagnan HANYA saat pintu benar-benar posisi buka (ON) agar jeda pulse OFF tidak salah baca
+      let windowDropKg: number | null = null;
+      if (doorOn) {
+        t.openMs += 100;
+        t.samples.push({ openMs: t.openMs, weight: currentActual });
+
+        const dropSinceSample = t.lastSampleWeight - currentActual;
+        if (dropSinceSample >= 5.0) {
+          t.lastSampleWeight = currentActual;
+          t.stagnantTimerMs = 0;
+        } else {
+          t.stagnantTimerMs += 100;
+        }
+
+        const cutoffOpenMs = t.openMs - flowWindowMs;
+        while (t.samples.length > 2 && t.samples[1].openMs <= cutoffOpenMs) {
+          t.samples.shift();
+        }
+        if (t.openMs >= flowWindowMs && t.samples.length > 0) {
+          windowDropKg = t.samples[0].weight - currentActual;
+        }
+      }
+
+      if (!t.vibAssistActive) {
+        // 1) Deteksi cepat macet/habis (< 5 kg selama stagnantSec saat pintu buka) -> langsung ON Vibrator tanpa tunggu 10s
+        if (t.stagnantTimerMs >= stagnantMsLimit) {
+          t.vibAssistActive = true;
+          t.vibAssistMs = 0;
+          t.vibAssistOpenMs = 0;
+          t.vibAssistStartWeight = currentActual;
+          t.vibAssistReason = 'stagnant';
+          t.stagnantTimerMs = 0;
+          pushLog(
+            `[SYSTEM 1 ${matLabel}] Aliran Dump ${doorNum} terhenti ${(stagnantMsLimit / 1000).toFixed(1)}s (${Math.round(currentActual)} kg) -> Vibrator ON cek ${(vibAssistMsLimit / 1000).toFixed(1)}s.`,
+            'on'
+          );
+          return { door1: isDoor1Phase ? doorOn : false, door2: isDoor1Phase ? false : doorOn, vib: true, isDone: false };
+        }
+
+        // 2) Deteksi aliran pelan/seret (< flowMinKg per flowWindowSec saat pintu buka) -> Vibrator ON bantu rontokkan
+        if (windowDropKg !== null && windowDropKg < flowMinKg) {
+          t.vibAssistActive = true;
+          t.vibAssistMs = 0;
+          t.vibAssistOpenMs = 0;
+          t.vibAssistStartWeight = currentActual;
+          t.vibAssistReason = 'slow_flow';
+          t.stagnantTimerMs = 0;
+          pushLog(
+            `[SYSTEM 1 ${matLabel}] Aliran Dump ${doorNum} pelan (${Math.max(0, Math.round(windowDropKg))} kg < ${flowMinKg} kg / ${flowWindowSec.toFixed(0)}s) -> Vibrator ON cek ${(vibAssistMsLimit / 1000).toFixed(1)}s.`,
+            'on'
+          );
+          return { door1: isDoor1Phase ? doorOn : false, door2: isDoor1Phase ? false : doorOn, vib: true, isDone: false };
+        }
+
+        return { door1: isDoor1Phase ? doorOn : false, door2: isDoor1Phase ? false : doorOn, vib: false, isDone: false };
+      }
+
+      // Sedang dalam tahap bantuan Vibrator (vibAssistActive === true)
+      t.vibAssistMs += 100;
+      if (doorOn) {
+        t.vibAssistOpenMs += 100;
+      }
+
+      const assistDropped = Math.max(0, t.vibAssistStartWeight - currentActual);
+      const effectiveOpenSec = Math.max(0.5, t.vibAssistOpenMs / 1000);
+      const projectedDropPerWindow = (assistDropped / effectiveOpenSec) * flowWindowSec;
+
+      // Jika material tiba-tiba rontok deras setelah dibantu vibrator, langsung lanjut normal pada pintu yang sama
+      if (assistDropped >= Math.max(25, flowMinKg * 0.5) && t.stagnantTimerMs < 1000) {
+        t.vibAssistActive = false;
+        t.vibAssistMs = 0;
+        t.vibAssistOpenMs = 0;
+        t.vibAssistReason = null;
+        t.openMs = 0;
+        t.samples = [{ openMs: 0, weight: currentActual }];
+        t.stagnantTimerMs = 0;
+        t.lastSampleWeight = currentActual;
+        pushLog(
+          `[SYSTEM 1 ${matLabel}] Dump ${doorNum} kembali lancar (+${Math.round(assistDropped)} kg rontok) -> Lanjut Dump ${doorNum}.`,
+          'info'
+        );
+        return { door1: isDoor1Phase ? doorOn : false, door2: isDoor1Phase ? false : doorOn, vib: false, isDone: false };
+      }
+
+      if (t.vibAssistMs >= vibAssistMsLimit) {
+        const recovered = projectedDropPerWindow >= flowMinKg && assistDropped >= 15;
+        if (recovered) {
+          t.vibAssistActive = false;
+          t.vibAssistMs = 0;
+          t.vibAssistOpenMs = 0;
+          t.vibAssistReason = null;
+          t.openMs = 0;
+          t.samples = [{ openMs: 0, weight: currentActual }];
+          t.stagnantTimerMs = 0;
+          t.lastSampleWeight = currentActual;
+          pushLog(
+            `[SYSTEM 1 ${matLabel}] Aliran Dump ${doorNum} pulih setelah Vibrator -> Lanjut Dump ${doorNum}.`,
+            'info'
+          );
+          return { door1: isDoor1Phase ? doorOn : false, door2: isDoor1Phase ? false : doorOn, vib: false, isDone: false };
+        }
+
+        // Tetap pelan / kosong setelah dibantu Vibrator -> pindah pintu atau buka 2 pintu bersamaan
+        if (isDoor1Phase) {
+          const pulseInfo2 = d2OnMs > 0 && d2OffMs > 0 ? ` (${(d2OnMs / 1000).toFixed(1)}s ON / ${(d2OffMs / 1000).toFixed(1)}s OFF)` : '';
+          return enterDoor2(
+            `[SYSTEM 1 ${matLabel}] Dump 1 tetap seret/kosong (${Math.round(assistDropped)} kg selama Vibrator) -> Dump 1 TUTUP, lanjut Dump ${matLabel} 2 BUKA${pulseInfo2}.`
+          );
+        }
+
+        return enterBothVib(
+          `[SYSTEM 1 ${matLabel}] Dump 2 tetap seret/kosong (${Math.round(assistDropped)} kg selama Vibrator, sisa ${Math.round(currentActual)} kg) -> Pintu 1 & 2 BUKA BERSAMAAN + Vibrator (${vibCfg.onSec}s ON / ${vibCfg.offSec}s OFF).`
+        );
+      }
+
+      return { door1: isDoor1Phase ? doorOn : false, door2: isDoor1Phase ? false : doorOn, vib: true, isDone: false };
     }
 
-    if (t.phase === 'pintu2') {
-      if (vibTriggerKg > 0 && currentActual <= vibTriggerKg) {
-        t.phase = 'both_vib';
-        const vibNow = computeConfiguredSys1Vib(0);
-        t.vibCycleMs = 100;
-        t.elapsedInPhaseMs = 0;
-        t.pulseTimerMs = 0;
-        pushLog(`[SYSTEM 1 ${matLabel}] Sisa <= ${vibTriggerKg} kg (${Math.round(currentActual)} kg) -> Pintu 1 & 2 BUKA PENUH + Vibrator (${vibCfg.onSec}s ON / ${vibCfg.offSec}s OFF).`, 'on');
-        return { door1: true, door2: true, vib: vibNow, isDone: false };
-      }
-
-      const isPulse2 = d2OnMs > 0 && d2OffMs > 0;
-      const door2On = isPulse2 ? ((t.pulseTimerMs % (d2OnMs + d2OffMs)) < d2OnMs) : true;
-
-      // Track weight stagnation ONLY while door 2 is actually ON/open (ignore OFF pause intervals)
-      const dropSinceSample = t.lastSampleWeight - currentActual;
-      if (dropSinceSample >= 3.0) {
-        t.lastSampleWeight = currentActual;
-        t.stagnantTimerMs = 0;
-      } else if (door2On) {
-        t.stagnantTimerMs += 100;
-      }
-      t.elapsedInPhaseMs += 100;
-
-      if (t.stagnantTimerMs >= 2500) {
-        t.phase = 'both_vib';
-        const vibNow = computeConfiguredSys1Vib(0);
-        t.vibCycleMs = 100;
-        t.elapsedInPhaseMs = 0;
-        t.pulseTimerMs = 0;
-        pushLog(`[SYSTEM 1 ${matLabel}] Aliran Dump 2 tertahan (${Math.round(currentActual)} kg) -> Pintu 1 & 2 BUKA PENUH + Vibrator (${vibCfg.onSec}s ON / ${vibCfg.offSec}s OFF).`, 'on');
-        return { door1: true, door2: true, vib: vibNow, isDone: false };
-      }
-
-      t.pulseTimerMs += 100;
-      return { door1: false, door2: door2On, vib: false, isDone: false };
-    }
-
-    // phase === 'both_vib': Vibrator ON/OFF sesuai setting operator (kg, ON s, OFF s) hingga timbangan 0 kg
+    // phase === 'both_vib': Pintu 1 & 2 buka bersamaan + Vibrator ON/OFF hingga timbangan 0 kg
     const vibOn = computeConfiguredSys1Vib(t.vibCycleMs);
     t.vibCycleMs += 100;
     t.elapsedInPhaseMs += 100;
@@ -7070,22 +7368,7 @@ export default function App() {
   }, []);
 
   // --- STATE FOR MIXING SEQUENCE CONFIGS (URUTAN MIXING) ---
-  const [mixingSequence, setMixingSequence] = useState<MixingSequence>(() => {
-    const saved = localStorage.getItem('hmi_mixing_sequence');
-    if (saved) {
-      try {
-        return JSON.parse(saved);
-      } catch (e) {
-        console.error("Gagal load mixing sequence dari localStorage, using defaults: ", e);
-      }
-    }
-    return {
-      pasir: { nomor: 1, timer: 0 },
-      air: { nomor: 1, timer: 2 },
-      semen: { nomor: 1, timer: 5 },
-      batu: { nomor: 2, timer: 0 }
-    };
-  });
+  const [mixingSequence, setMixingSequence] = useState<MixingSequence>(() => loadInitialMixingSequence());
 
   const transformedLogs = useMemo(() => {
     return logs
@@ -7149,6 +7432,138 @@ export default function App() {
     }
     setEditingScaleCapKey(null);
     triggerHmiToast("Kapasitas timbangan disimpan & disinkronkan dengan Admin");
+  };
+
+  // --- INLINE TRIGGER (%) STATE & HANDLERS (Synced two-way with Admin JogingMaterial) ---
+  const DEFAULT_TRIGGER_ROWS = [
+    { material: "Pasir 1", targetPercent: 90, jeda: 1.5, onTime: 0.5, offTime: 1.2, tolerance: 10 },
+    { material: "Pasir 2", targetPercent: 90, jeda: 1.5, onTime: 0.5, offTime: 1.2, tolerance: 10 },
+    { material: "Batu 1", targetPercent: 92, jeda: 1.5, onTime: 0.4, offTime: 1.3, tolerance: 12 },
+    { material: "Batu 2", targetPercent: 92, jeda: 1.5, onTime: 0.4, offTime: 1.3, tolerance: 12 },
+    { material: "Semen", targetPercent: 95, jeda: 2.0, onTime: 0.3, offTime: 1.5, tolerance: 5 },
+    { material: "Air", targetPercent: 96, jeda: 1.0, onTime: 0.2, offTime: 1.0, tolerance: 2 }
+  ];
+
+  const loadJoggingRowsSafe = () => {
+    try {
+      const saved = localStorage.getItem("batching_plant_joging_settings");
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      }
+    } catch {}
+    return DEFAULT_TRIGGER_ROWS;
+  };
+
+  const [joggingSettingsList, setJoggingSettingsList] = useState<any[]>(() => loadJoggingRowsSafe());
+  const [editingTriggerKey, setEditingTriggerKey] = useState<'pasir' | 'batu' | 'semen' | 'air' | 'aggregate_combined' | null>(null);
+  const [draftTriggerPrimary, setDraftTriggerPrimary] = useState<string>("");
+  const [draftTriggerSecondary, setDraftTriggerSecondary] = useState<string>("");
+
+  useEffect(() => {
+    const syncJoggingFromStorage = () => {
+      setJoggingSettingsList(loadJoggingRowsSafe());
+    };
+    const handleStorageEvt = (e: StorageEvent) => {
+      if (e.key === "batching_plant_joging_settings") syncJoggingFromStorage();
+    };
+    window.addEventListener("jogging_settings_updated", syncJoggingFromStorage);
+    window.addEventListener("storage", handleStorageEvt);
+    return () => {
+      window.removeEventListener("jogging_settings_updated", syncJoggingFromStorage);
+      window.removeEventListener("storage", handleStorageEvt);
+    };
+  }, []);
+
+  const getMaterialTriggerPercent = (materialName: string): number => {
+    const row = joggingSettingsList.find((r: any) => r.material === materialName);
+    if (!row) {
+      const fallback = DEFAULT_TRIGGER_ROWS.find(r => r.material === materialName);
+      return fallback ? fallback.targetPercent : 90;
+    }
+    const parsed = parseFloat(row.targetPercent);
+    return Number.isNaN(parsed) ? 0 : Math.max(0, Math.min(100, parsed));
+  };
+
+  const formatTriggerValueShort = (val: number): string => {
+    if (val <= 0) return "0%";
+    return `${Number.isInteger(val) ? val : parseFloat(val.toFixed(1))}%`;
+  };
+
+  const openTriggerModal = (key: 'pasir' | 'batu' | 'semen' | 'air' | 'aggregate_combined') => {
+    setEditingTriggerKey(key);
+    if (key === 'aggregate_combined') {
+      setDraftTriggerPrimary(String(getMaterialTriggerPercent("Pasir 1")));
+      setDraftTriggerSecondary(String(getMaterialTriggerPercent("Batu 1")));
+    } else if (key === 'pasir') {
+      setDraftTriggerPrimary(String(getMaterialTriggerPercent("Pasir 1")));
+      setDraftTriggerSecondary("");
+    } else if (key === 'batu') {
+      setDraftTriggerPrimary(String(getMaterialTriggerPercent("Batu 1")));
+      setDraftTriggerSecondary("");
+    } else if (key === 'semen') {
+      setDraftTriggerPrimary(String(getMaterialTriggerPercent("Semen")));
+      setDraftTriggerSecondary("");
+    } else {
+      setDraftTriggerPrimary(String(getMaterialTriggerPercent("Air")));
+      setDraftTriggerSecondary("");
+    }
+  };
+
+  const parseDraftTriggerPercent = (raw: string): number => {
+    const cleaned = raw.replace(",", ".").trim();
+    if (cleaned === "") return 0;
+    const num = parseFloat(cleaned);
+    if (Number.isNaN(num) || num <= 0) return 0;
+    return Math.min(99.9, Math.round(num * 10) / 10);
+  };
+
+  const handleSaveInlineTrigger = () => {
+    if (!editingTriggerKey) return;
+    const currentRows = loadJoggingRowsSafe();
+    // Pastikan semua 6 baris standar ada
+    const mergedRows = DEFAULT_TRIGGER_ROWS.map((defRow) => {
+      const existing = currentRows.find((r: any) => r.material === defRow.material);
+      return existing ? { ...defRow, ...existing } : { ...defRow };
+    });
+
+    const primaryVal = parseDraftTriggerPercent(draftTriggerPrimary);
+    const secondaryVal = parseDraftTriggerPercent(draftTriggerSecondary);
+
+    const updatedRows = mergedRows.map((row) => {
+      if (editingTriggerKey === 'aggregate_combined') {
+        if (row.material === "Pasir 1" || row.material === "Pasir 2") {
+          return { ...row, targetPercent: primaryVal };
+        }
+        if (row.material === "Batu 1" || row.material === "Batu 2") {
+          return { ...row, targetPercent: secondaryVal };
+        }
+      } else if (editingTriggerKey === 'pasir' && (row.material === "Pasir 1" || row.material === "Pasir 2")) {
+        return { ...row, targetPercent: primaryVal };
+      } else if (editingTriggerKey === 'batu' && (row.material === "Batu 1" || row.material === "Batu 2")) {
+        return { ...row, targetPercent: primaryVal };
+      } else if (editingTriggerKey === 'semen' && row.material === "Semen") {
+        return { ...row, targetPercent: primaryVal };
+      } else if (editingTriggerKey === 'air' && row.material === "Air") {
+        return { ...row, targetPercent: primaryVal };
+      }
+      return row;
+    });
+
+    localStorage.setItem("batching_plant_joging_settings", JSON.stringify(updatedRows));
+    setJoggingSettingsList(updatedRows);
+    window.dispatchEvent(new Event("jogging_settings_updated"));
+
+    if (editingTriggerKey === 'aggregate_combined') {
+      const pText = primaryVal <= 0 ? "0% (Auto-Stop 99.9%)" : `${primaryVal}% + Jogging`;
+      const bText = secondaryVal <= 0 ? "0% (Auto-Stop 99.9%)" : `${secondaryVal}% + Jogging`;
+      triggerHmiToast(`Trigger Aggregate disimpan — Pasir: ${pText}, Batu: ${bText}`);
+    } else {
+      const labelMap: Record<string, string> = { pasir: "Pasir", batu: "Batu", semen: "Semen", air: "Air" };
+      const valText = primaryVal <= 0 ? "0% (Auto-Stop 99.9%)" : `${primaryVal}% + Jogging`;
+      triggerHmiToast(`Trigger ${labelMap[editingTriggerKey]} disimpan: ${valText}`);
+    }
+    setEditingTriggerKey(null);
   };
   const [recipesList, setRecipesList] = useState<Recipe[]>(() => loadLatestRecipesFromStorage());
   const [selectedRecipe, setSelectedRecipe] = useState<Recipe>(() => recipesList[0] || RECIPES[0]);
@@ -7988,6 +8403,8 @@ export default function App() {
   const sandDischargeStartedRef = useRef(false);
   const sandCompletedElapsedSecRef = useRef<number | null>(null);
   const sandAllCompletedElapsedSecRef = useRef<number | null>(null);
+  const airDumpInitialWeightRef = useRef<number>(0);
+  const semenWaterTriggerLoggedRef = useRef<boolean>(false);
 
   const currentBatchNoRef = useRef(1);
   const weighedBatchNosRef = useRef<Record<MaterialType, number>>({
@@ -8166,12 +8583,14 @@ export default function App() {
       : (learned.samples > 0 ? learned.emaInFlightKg * 0.5 : 0);
 
     const preCutLead = Math.max(0, Math.min(rawLead, Math.min(channelSpan * 0.12, 35)));
-    const tol = Math.max(0, tolerance || 0);
-    const minSafeThreshold = channelStart + channelSpan * 0.6;
+    const minSafeThreshold = channelStart + Math.min(0.5, channelSpan * 0.05);
     const effectiveFastLimit = isJogActive
-      ? Math.max(minSafeThreshold, Math.min(fastLimit, goalWeight - tol - preCutLead))
-      : fastLimit;
-    const effectiveNoJogCutoff = Math.max(minSafeThreshold, goalWeight - tol - preCutLead);
+      ? (isProdMode
+          ? Math.max(minSafeThreshold, Math.min(fastLimit, goalWeight - preCutLead))
+          : Math.max(minSafeThreshold, Math.min(fastLimit, goalWeight)))
+      : channelStart + channelSpan * 0.999;
+    // Ketika trigger = 0 (jogging nonaktif), aplikasi membaca trigger sebagai 99.9% dan otomatis berhenti tepat di 99.9% target
+    const effectiveNoJogCutoff = channelStart + channelSpan * 0.999;
 
     return {
       tracker,
@@ -8876,13 +9295,30 @@ export default function App() {
     return DEFAULT_JOGING_DATA;
   };
 
+  const resolveTriggerConfig = (config: any) => {
+    const rawTrigger = Math.max(0, Math.min(100, parseFloat(config?.targetPercent) || 0));
+    const isAutoStop999 = rawTrigger <= 0 || rawTrigger >= 99.9;
+    const effectivePercent = isAutoStop999 ? 99.9 : rawTrigger;
+    const jogActive = !isAutoStop999;
+    const jedaSec = (parseFloat(config?.jeda) || 0) > 0 ? parseFloat(config.jeda) : 1.5;
+    const onTimeSec = (parseFloat(config?.onTime || config?.onPulse) || 0) > 0 ? parseFloat(config.onTime || config.onPulse) : 0.4;
+    const offTimeSec = (parseFloat(config?.offTime || config?.offDelay) || 0) > 0 ? parseFloat(config.offTime || config.offDelay) : 1.0;
+    const toleranceKg = Math.max(0, parseFloat(config?.tolerance) || 0);
+    return {
+      rawTrigger,
+      isAutoStop999,
+      effectivePercent,
+      jogActive,
+      jedaSec,
+      onTimeSec,
+      offTimeSec,
+      toleranceKg,
+    };
+  };
+
   const isJoggingActive = (config: any) => {
     if (!config) return false;
-    const target = parseFloat(config.targetPercent) || 0;
-    const jeda = parseFloat(config.jeda) || 0;
-    const onTime = parseFloat(config.onTime || config.onPulse) || 0;
-    const offTime = parseFloat(config.offTime || config.offDelay) || 0;
-    return target > 0 || jeda > 0 || onTime > 0 || offTime > 0;
+    return resolveTriggerConfig(config).jogActive;
   };
 
   useEffect(() => {
@@ -9749,8 +10185,25 @@ export default function App() {
     activePelangganRef.current = config.pelanggan || "";
     setActiveLokasi(config.lokasi || "");
     activeLokasiRef.current = config.lokasi || "";
-    setActiveNoKendaraan(config.noKendaraan || "");
-    setActiveSopir(config.sopir || "");
+    const currentStandbyRfid = standbyRfidArmadaRef.current;
+    const resolvedNoKendaraan =
+      (config.noKendaraan || "").trim() || currentStandbyRfid?.noKendaraan || "";
+    const resolvedSopir =
+      (config.sopir || "").trim() || currentStandbyRfid?.namaDriver || "";
+
+    setActiveNoKendaraan(resolvedNoKendaraan);
+    activeNoKendaraanRef.current = resolvedNoKendaraan;
+    setActiveSopir(resolvedSopir);
+    activeSopirRef.current = resolvedSopir;
+
+    if (
+      currentStandbyRfid &&
+      (!(config.noKendaraan || "").trim() ||
+        resolvedNoKendaraan.toLowerCase() === currentStandbyRfid.noKendaraan.toLowerCase())
+    ) {
+      standbyRfidArmadaRef.current = null;
+      setStandbyRfidArmada(null);
+    }
 
     // Compute cycle mathematics
     const totalC = config.mixingCycles || 1;
@@ -10145,6 +10598,8 @@ export default function App() {
     sandDischargeStartedRef.current = false;
     sandCompletedElapsedSecRef.current = null;
     sandAllCompletedElapsedSecRef.current = null;
+    airDumpInitialWeightRef.current = 0;
+    semenWaterTriggerLoggedRef.current = false;
 
     // Reset Waiting Hopper state structure & early draining protection refs
     pasirWeighedRef.current = false;
@@ -11095,8 +11550,8 @@ export default function App() {
       mixingTime: activeMixingTime,
       pelanggan: activePelangganRef.current,
       lokasi: activeLokasiRef.current,
-      noKendaraan: activeNoKendaraan,
-      sopir: activeSopir,
+      noKendaraan: activeNoKendaraanRef.current,
+      sopir: activeSopirRef.current,
       operatorName: getLoggedInOperatorName(),
       quarryPasir1: quarryPasir1Ref.current,
       quarryPasir2: quarryPasir2Ref.current,
@@ -11427,8 +11882,8 @@ export default function App() {
         mixingTime: activeMixingTime,
         pelanggan: activePelangganRef.current,
         lokasi: activeLokasiRef.current,
-        noKendaraan: activeNoKendaraan,
-        sopir: activeSopir,
+        noKendaraan: activeNoKendaraanRef.current,
+        sopir: activeSopirRef.current,
         productionMode: 'SEMI_AUTO',
         startTime: startStr,
         endTime: endStr,
@@ -11957,7 +12412,7 @@ export default function App() {
 
       // In AUTO+PAUSE, allow Waiting Hopper manual discharge simulation when its gate is opened
       if (isRunning && isAuto && isPaused && waitingHopperGateOpenRef.current && waitingHopperWeightRef.current > 0) {
-        const drainWh = Math.min(waitingHopperWeightRef.current, (14 + Math.random() * 8) * 1.5);
+        const drainWh = Math.min(waitingHopperWeightRef.current, (14 + Math.random() * 8) * 6.3);
         const nextWh = Math.max(0, waitingHopperWeightRef.current - drainWh);
         setWaitingHopperWeightSync(nextWh);
         aggregateInMixerRef.current += drainWh;
@@ -11982,7 +12437,7 @@ export default function App() {
         // 1. Sand (Pasir)
         const isPasirDosing = !isPasirAuto && (gatePasir1SiloOpen || gatePasir2SiloOpen || joggingPasir1Ref.current || joggingPasir2Ref.current);
         if (isPasirDosing) {
-          const inc = (12 + Math.random() * 6) * 0.1; // 1.2 - 1.8 kg per tick (+50% simulasi)
+          const inc = (50.4 + Math.random() * 25.2) * 0.1; // +40% simulasi
           const limit = next.pasir.target > 0 ? next.pasir.target : (scaleCapacities.pasir || 5000);
           next.pasir.actual = parseFloat(Math.min(limit, next.pasir.actual + inc).toFixed(1));
           next.pasir.isActive = true;
@@ -11998,7 +12453,7 @@ export default function App() {
         // 2. Gravel (Batu)
         const isBatuDosing = !isBatuAuto && (gateBatu1SiloOpen || gateBatu2SiloOpen || joggingBatu1Ref.current || joggingBatu2Ref.current);
         if (isBatuDosing) {
-          const inc = (15 + Math.random() * 7.5) * 0.1; // 1.5 - 2.25 kg per tick (+50% simulasi)
+          const inc = (31.5 + Math.random() * 15.75) * 0.1; // +40% simulasi
           const limit = next.batu.target > 0 ? next.batu.target : (scaleCapacities.batu || 5000);
           next.batu.actual = parseFloat(Math.min(limit, next.batu.actual + inc).toFixed(1));
           next.batu.isActive = true;
@@ -12014,7 +12469,7 @@ export default function App() {
         // 3. Cement (Semen) - Interlock: tidak boleh dosing saat Discharge Semen ON
         const isSemenDosing = !isSemenAuto && !(gateSemenHopperOpenRef.current || gateSemen2HopperOpenRef.current) && (screwSemenActive || joggingSemenRef.current);
         if (isSemenDosing) {
-          const inc = (9 + Math.random() * 4.5) * 0.1; // 0.9 - 1.35 kg per tick (+50% simulasi)
+          const inc = (18.9 + Math.random() * 9.45) * 0.1; // +40% simulasi
           const limit = next.semen.target > 0 ? next.semen.target : (scaleCapacities.semen || 2000);
           next.semen.actual = parseFloat(Math.min(limit, next.semen.actual + inc).toFixed(1));
           next.semen.isActive = true;
@@ -12030,7 +12485,7 @@ export default function App() {
         // 4. Water (Air)
         const isAirDosing = !isAirAuto && (valveWaterActive || joggingAirRef.current);
         if (isAirDosing) {
-          const inc = (6 + Math.random() * 3) * 0.1; // 0.6 - 0.9 kg per tick (+50% simulasi)
+          const inc = (12.6 + Math.random() * 6.3) * 0.1; // +40% simulasi
           const limit = next.air.target > 0 ? next.air.target : (scaleCapacities.air || 1000);
           next.air.actual = parseFloat(Math.min(limit, next.air.actual + inc).toFixed(1));
           next.air.isActive = true;
@@ -12045,7 +12500,7 @@ export default function App() {
 
         // 5. Semen discharge (<= 5 kg dianggap kosong / zero; mendukung Dump Semen 1 & 2)
         if (!isSemenAuto && (gateSemenHopperOpen || gateSemen2HopperOpen)) {
-          const dec = (22.5 + Math.random() * 12) * 0.1;
+          const dec = (47.25 + Math.random() * 25.2) * 0.1;
           const nextSemenVal = parseFloat(Math.max(0, next.semen.actual - dec).toFixed(1));
           next.semen.actual = nextSemenVal <= EMPTY_THRESHOLD_SEMEN ? 0 : nextSemenVal;
           if (next.semen.actual === 0 && batchingModeRef.current === 'SEMI_AUTO' && multiStageRef.current && !multiStageRef.current.semen.isFinalStageForMat) {
@@ -12061,7 +12516,7 @@ export default function App() {
 
         // 6. Water discharge (<= 5 L dianggap kosong / zero)
         if (!isAirAuto && gateWaterHopperOpen) {
-          const dec = (15 + Math.random() * 7.5) * 0.1;
+          const dec = (31.5 + Math.random() * 15.75) * 0.1;
           const nextAirVal = parseFloat(Math.max(0, next.air.actual - dec).toFixed(1));
           next.air.actual = nextAirVal <= EMPTY_THRESHOLD_AIR ? 0 : nextAirVal;
           if (next.air.actual === 0 && batchingModeRef.current === 'SEMI_AUTO' && multiStageRef.current && !multiStageRef.current.air.isFinalStageForMat) {
@@ -12077,8 +12532,8 @@ export default function App() {
 
         // 7. Sand and Gravel discharge/dump (<= 20 kg dianggap kosong / zero; supports Pintu 1 & Pintu 2)
         if (gatePasirHopperOpen || gatePasir2HopperOpen || gateBatuHopperOpen || gateBatu2HopperOpen) {
-          const decPasir = (37.5 + Math.random() * 22.5) * 0.1;
-          const decBatu = (45 + Math.random() * 30) * 0.1;
+          const decPasir = (157.5 + Math.random() * 94.5) * 0.1;
+          const decBatu = (189 + Math.random() * 126) * 0.1;
           const isSys2Seq = batchingPlantModeRef.current === 'SYSTEM_2';
           if ((gatePasirHopperOpen || gatePasir2HopperOpen) && !isPasirAuto) {
             const nextPasirVal = parseFloat(Math.max(0, next.pasir.actual - decPasir).toFixed(1));
@@ -12358,7 +12813,7 @@ export default function App() {
         // Handle Admix Semi-Auto Dosing Simulated Weight Ticker
         if (batchingModeRef.current === 'SEMI_AUTO' && semiAutoDosingRef.current.admix) {
           const admixTarget = (selectedRecipe as any)?.jobMixDetails?.additive || 2.0;
-          const inc = operationModeRef.current === 'PRODUKSI' ? 0.1 : 0.15; // 0.15 liter per 100ms (+50% simulasi)
+          const inc = operationModeRef.current === 'PRODUKSI' ? 0.1 : 0.315; // +40% simulasi admix
           const nextVal = parseFloat((admixActualRef.current + inc).toFixed(1));
           
           if (nextVal >= admixTarget) {
@@ -12440,8 +12895,10 @@ export default function App() {
               ? multiStageRef.current.pasir.stageSub2Target
               : (jmfAggWeigh.pasir2 <= 0 ? 0 : Math.max(0, pasirTarget - pasir1Target));
 
-            const fastLimit_pasir1 = (pasir1Config.targetPercent / 100) * pasir1Target;
-            const fastLimit_pasir2 = pasir1Target + (pasir2Config.targetPercent / 100) * pasir2Target;
+            const pasir1Trig = resolveTriggerConfig(pasir1Config);
+            const pasir2Trig = resolveTriggerConfig(pasir2Config);
+            const fastLimit_pasir1 = (pasir1Trig.effectivePercent / 100) * pasir1Target;
+            const fastLimit_pasir2 = pasir1Target + (pasir2Trig.effectivePercent / 100) * pasir2Target;
 
             const jogState_pasir1 = weighingJogStatesRef.current.pasir1;
             const jogState_pasir2 = weighingJogStatesRef.current.pasir2;
@@ -12468,7 +12925,7 @@ export default function App() {
                   setGatePasir2SiloOpen(joggingPasir2Ref.current);
                   
                   // Increment Sand weight smoothly
-                  const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (6 + Math.random() * 4.5) * 0.1; // 0.6 - 1.05 kg / tick (+50% simulasi)
+                  const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (25.2 + Math.random() * 18.9) * 0.1; // +40% simulasi pasir
                   updated.pasir.actual = Math.min(pasirTarget, updated.pasir.actual + inc);
                   
                   if (updated.pasir.actual >= pasirTarget) {
@@ -12506,11 +12963,11 @@ export default function App() {
                       setGatePasir1SiloOpen(true);
                       setGatePasir2SiloOpen(false);
 
-                      const isPasirJogActive = isJoggingActive(pasir1Config);
-                      const pasir1Tol = Math.max(0, parseFloat(pasir1Config.tolerance) || 0);
+                      const isPasirJogActive = pasir1Trig.jogActive;
+                      const pasir1Tol = pasir1Trig.toleranceKg;
                       const predP1 = stepFastFeedPrediction('pasir1', updated.pasir.actual, 0, pasir1Target, fastLimit_pasir1, pasir1Tol, isPasirJogActive);
                       const pasir1Cutoff = !isPasirJogActive ? predP1.effectiveNoJogCutoff : pasir1Target;
-                      const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (18 + Math.random() * 9) * 0.1;
+                      const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (75.6 + Math.random() * 37.8) * 0.1;
                       updated.pasir.actual = Math.min(pasir1Cutoff, updated.pasir.actual + inc);
 
                       if (!isPasirJogActive) {
@@ -12535,7 +12992,7 @@ export default function App() {
                           }, {
                             id: Math.random().toString(36).substring(7).toUpperCase(),
                             timestamp: new Date(),
-                            message: "[BATCH CONCRETE] Pasir 1 selesai ditimbang. Berat: " + updated.pasir.actual.toFixed(1) + " Kg.",
+                            message: "[AUTO-STOP 99.9%] Pasir 1 selesai ditimbang (Trigger 0 -> 99.9%). Berat: " + updated.pasir.actual.toFixed(1) + " Kg.",
                             type: 'done'
                           }, ...l]);
                         }
@@ -12567,10 +13024,10 @@ export default function App() {
                       setGatePasir2SiloOpen(false);
 
                       jogState_pasir1.timer += 100;
-                      if (jogState_pasir1.timer >= pasir1Config.jeda * 1000) {
+                      if (jogState_pasir1.timer >= pasir1Trig.jedaSec * 1000) {
                         recordFastFeedSettledSample('pasir1', updated.pasir.actual);
                         const remainingDeficit = pasir1Target - updated.pasir.actual;
-                        if (remainingDeficit <= pasir1Config.tolerance) {
+                        if (remainingDeficit <= pasir1Trig.toleranceKg) {
                           jogState_pasir1.phase = 'done';
                           if (pasir2Target <= 0) {
                             updated.pasir.isComplete = true;
@@ -12607,11 +13064,11 @@ export default function App() {
                       setGatePasir1SiloOpen(true);
                       setGatePasir2SiloOpen(false);
 
-                      const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (6 + Math.random() * 4.5) * 0.1;
+                      const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (25.2 + Math.random() * 18.9) * 0.1;
                       updated.pasir.actual = Math.min(pasir1Target, updated.pasir.actual + inc);
 
                       jogState_pasir1.timer += 100;
-                      if (jogState_pasir1.timer >= pasir1Config.onTime * 1000) {
+                      if (jogState_pasir1.timer >= pasir1Trig.onTimeSec * 1000 || updated.pasir.actual >= pasir1Target) {
                         setGatePasirSiloOpen(false);
                         setGatePasir1SiloOpen(false);
                         setGatePasir2SiloOpen(false);
@@ -12625,9 +13082,9 @@ export default function App() {
                       setGatePasir2SiloOpen(false);
 
                       jogState_pasir1.timer += 100;
-                      if (jogState_pasir1.timer >= pasir1Config.offTime * 1000) {
+                      if (jogState_pasir1.timer >= pasir1Trig.offTimeSec * 1000) {
                         const remainingDeficit = pasir1Target - updated.pasir.actual;
-                        if (remainingDeficit <= pasir1Config.tolerance) {
+                        if (remainingDeficit <= pasir1Trig.toleranceKg) {
                           jogState_pasir1.phase = 'done';
                           if (pasir2Target <= 0) {
                             updated.pasir.isComplete = true;
@@ -12669,11 +13126,11 @@ export default function App() {
                       setGatePasir1SiloOpen(false);
                       setGatePasir2SiloOpen(true);
 
-                      const isPasirJogActive = isJoggingActive(pasir2Config);
-                      const pasir2Tol = Math.max(0, parseFloat(pasir2Config.tolerance) || 0);
+                      const isPasirJogActive = pasir2Trig.jogActive;
+                      const pasir2Tol = pasir2Trig.toleranceKg;
                       const predP2 = stepFastFeedPrediction('pasir2', updated.pasir.actual, pasir1Target, pasirTarget, fastLimit_pasir2, pasir2Tol, isPasirJogActive);
                       const pasir2Cutoff = !isPasirJogActive ? predP2.effectiveNoJogCutoff : pasirTarget;
-                      const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (18 + Math.random() * 9) * 0.1;
+                      const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (75.6 + Math.random() * 37.8) * 0.1;
                       updated.pasir.actual = Math.min(pasir2Cutoff, updated.pasir.actual + inc);
 
                       if (!isPasirJogActive) {
@@ -12696,7 +13153,7 @@ export default function App() {
                           }, {
                             id: Math.random().toString(36).substring(7).toUpperCase(),
                             timestamp: new Date(),
-                            message: "[BATCH CONCRETE] Pasir 2 selesai ditimbang. Berat: " + updated.pasir.actual.toFixed(1) + " Kg.",
+                            message: "[AUTO-STOP 99.9%] Pasir 2 selesai ditimbang (Trigger 0 -> 99.9%). Berat: " + updated.pasir.actual.toFixed(1) + " Kg.",
                             type: 'done'
                           }, ...l]);
                         }
@@ -12728,10 +13185,10 @@ export default function App() {
                       setGatePasir2SiloOpen(false);
 
                       jogState_pasir2.timer += 100;
-                      if (jogState_pasir2.timer >= pasir2Config.jeda * 1000) {
+                      if (jogState_pasir2.timer >= pasir2Trig.jedaSec * 1000) {
                         recordFastFeedSettledSample('pasir2', updated.pasir.actual);
                         const remainingDeficit = pasirTarget - updated.pasir.actual;
-                        if (remainingDeficit <= pasir2Config.tolerance) {
+                        if (remainingDeficit <= pasir2Trig.toleranceKg) {
                           jogState_pasir2.phase = 'done';
                           updated.pasir.isComplete = true;
                           updated.pasir.isActive = false;
@@ -12766,11 +13223,11 @@ export default function App() {
                       setGatePasir1SiloOpen(false);
                       setGatePasir2SiloOpen(true);
 
-                      const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (6 + Math.random() * 4.5) * 0.1;
+                      const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (25.2 + Math.random() * 18.9) * 0.1;
                       updated.pasir.actual = Math.min(pasirTarget, updated.pasir.actual + inc);
 
                       jogState_pasir2.timer += 100;
-                      if (jogState_pasir2.timer >= pasir2Config.onTime * 1000) {
+                      if (jogState_pasir2.timer >= pasir2Trig.onTimeSec * 1000 || updated.pasir.actual >= pasirTarget) {
                         setGatePasirSiloOpen(false);
                         setGatePasir1SiloOpen(false);
                         setGatePasir2SiloOpen(false);
@@ -12784,9 +13241,9 @@ export default function App() {
                       setGatePasir2SiloOpen(false);
 
                       jogState_pasir2.timer += 100;
-                      if (jogState_pasir2.timer >= pasir2Config.offTime * 1000) {
+                      if (jogState_pasir2.timer >= pasir2Trig.offTimeSec * 1000) {
                         const remainingDeficit = pasirTarget - updated.pasir.actual;
-                        if (remainingDeficit <= pasir2Config.tolerance) {
+                        if (remainingDeficit <= pasir2Trig.toleranceKg) {
                           jogState_pasir2.phase = 'done';
                           updated.pasir.isComplete = true;
                           updated.pasir.isActive = false;
@@ -12852,8 +13309,10 @@ export default function App() {
               ? multiStageRef.current.batu.stageSub2Target
               : (jmfAggWeigh.batu2 <= 0 ? 0 : Math.max(0, batuTarget - batu1Target));
 
-            const fastLimit_batu1 = (batu1Config.targetPercent / 100) * batu1Target;
-            const fastLimit_batu2 = batu1Target + (batu2Config.targetPercent / 100) * batu2Target;
+            const batu1Trig = resolveTriggerConfig(batu1Config);
+            const batu2Trig = resolveTriggerConfig(batu2Config);
+            const fastLimit_batu1 = (batu1Trig.effectivePercent / 100) * batu1Target;
+            const fastLimit_batu2 = batu1Target + (batu2Trig.effectivePercent / 100) * batu2Target;
 
             const jogState_batu1 = weighingJogStatesRef.current.batu1;
             const jogState_batu2 = weighingJogStatesRef.current.batu2;
@@ -12880,7 +13339,7 @@ export default function App() {
                   setGateBatu2SiloOpen(joggingBatu2Ref.current);
                   
                   // Increment Stone weight smoothly
-                  const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (7.5 + Math.random() * 4.5) * 0.1; // 0.75 - 1.2 kg / tick (+50% simulasi)
+                  const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (15.75 + Math.random() * 9.45) * 0.1; // +40% simulasi batu
                   updated.batu.actual = Math.min(batuTarget, updated.batu.actual + inc);
                   
                   if (updated.batu.actual >= batuTarget) {
@@ -12918,11 +13377,11 @@ export default function App() {
                         setGateBatu1SiloOpen(true);
                         setGateBatu2SiloOpen(false);
 
-                        const isBatuJogActive = isJoggingActive(batu1Config);
-                        const batu1Tol = Math.max(0, parseFloat(batu1Config.tolerance) || 0);
+                        const isBatuJogActive = batu1Trig.jogActive;
+                        const batu1Tol = batu1Trig.toleranceKg;
                         const predB1 = stepFastFeedPrediction('batu1', updated.batu.actual, 0, batu1Target, fastLimit_batu1, batu1Tol, isBatuJogActive);
                         const batu1Cutoff = !isBatuJogActive ? predB1.effectiveNoJogCutoff : batu1Target;
-                        const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (22.5 + Math.random() * 12) * 0.1;
+                        const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (47.25 + Math.random() * 25.2) * 0.1;
                         updated.batu.actual = Math.min(batu1Cutoff, updated.batu.actual + inc);
 
                         if (!isBatuJogActive) {
@@ -12947,7 +13406,7 @@ export default function App() {
                             }, {
                               id: Math.random().toString(36).substring(7).toUpperCase(),
                               timestamp: new Date(),
-                              message: "[BATCH CONCRETE] Batu 1 selesai ditimbang. Berat: " + updated.batu.actual.toFixed(1) + " Kg.",
+                              message: "[AUTO-STOP 99.9%] Batu 1 selesai ditimbang (Trigger 0 -> 99.9%). Berat: " + updated.batu.actual.toFixed(1) + " Kg.",
                               type: 'done'
                             }, ...l]);
                           }
@@ -12979,10 +13438,10 @@ export default function App() {
                         setGateBatu2SiloOpen(false);
 
                         jogState_batu1.timer += 100;
-                        if (jogState_batu1.timer >= batu1Config.jeda * 1000) {
+                        if (jogState_batu1.timer >= batu1Trig.jedaSec * 1000) {
                           recordFastFeedSettledSample('batu1', updated.batu.actual);
                           const remainingDeficit = batu1Target - updated.batu.actual;
-                          if (remainingDeficit <= batu1Config.tolerance) {
+                          if (remainingDeficit <= batu1Trig.toleranceKg) {
                             jogState_batu1.phase = 'done';
                             if (batu2Target <= 0) {
                               updated.batu.isComplete = true;
@@ -13019,11 +13478,11 @@ export default function App() {
                         setGateBatu1SiloOpen(true);
                         setGateBatu2SiloOpen(false);
 
-                        const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (7.5 + Math.random() * 4.5) * 0.1;
+                        const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (15.75 + Math.random() * 9.45) * 0.1;
                         updated.batu.actual = Math.min(batu1Target, updated.batu.actual + inc);
 
                         jogState_batu1.timer += 100;
-                        if (jogState_batu1.timer >= batu1Config.onTime * 1000) {
+                        if (jogState_batu1.timer >= batu1Trig.onTimeSec * 1000 || updated.batu.actual >= batu1Target) {
                           setGateBatuSiloOpen(false);
                           setGateBatu1SiloOpen(false);
                           setGateBatu2SiloOpen(false);
@@ -13037,9 +13496,9 @@ export default function App() {
                         setGateBatu2SiloOpen(false);
 
                         jogState_batu1.timer += 100;
-                        if (jogState_batu1.timer >= batu1Config.offTime * 1000) {
+                        if (jogState_batu1.timer >= batu1Trig.offTimeSec * 1000) {
                           const remainingDeficit = batu1Target - updated.batu.actual;
-                          if (remainingDeficit <= batu1Config.tolerance) {
+                          if (remainingDeficit <= batu1Trig.toleranceKg) {
                             jogState_batu1.phase = 'done';
                             if (batu2Target <= 0) {
                               updated.batu.isComplete = true;
@@ -13081,11 +13540,11 @@ export default function App() {
                         setGateBatu1SiloOpen(false);
                         setGateBatu2SiloOpen(true);
 
-                        const isBatuJogActive = isJoggingActive(batu2Config);
-                        const batu2Tol = Math.max(0, parseFloat(batu2Config.tolerance) || 0);
+                        const isBatuJogActive = batu2Trig.jogActive;
+                        const batu2Tol = batu2Trig.toleranceKg;
                         const predB2 = stepFastFeedPrediction('batu2', updated.batu.actual, batu1Target, batuTarget, fastLimit_batu2, batu2Tol, isBatuJogActive);
                         const batu2Cutoff = !isBatuJogActive ? predB2.effectiveNoJogCutoff : batuTarget;
-                        const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (22.5 + Math.random() * 12) * 0.1;
+                        const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (47.25 + Math.random() * 25.2) * 0.1;
                         updated.batu.actual = Math.min(batu2Cutoff, updated.batu.actual + inc);
 
                         if (!isBatuJogActive) {
@@ -13108,7 +13567,7 @@ export default function App() {
                             }, {
                               id: Math.random().toString(36).substring(7).toUpperCase(),
                               timestamp: new Date(),
-                              message: "[BATCH CONCRETE] Batu 2 selesai ditimbang. Berat: " + updated.batu.actual.toFixed(1) + " Kg.",
+                              message: "[AUTO-STOP 99.9%] Batu 2 selesai ditimbang (Trigger 0 -> 99.9%). Berat: " + updated.batu.actual.toFixed(1) + " Kg.",
                               type: 'done'
                             }, ...l]);
                           }
@@ -13140,10 +13599,10 @@ export default function App() {
                         setGateBatu2SiloOpen(false);
 
                         jogState_batu2.timer += 100;
-                        if (jogState_batu2.timer >= batu2Config.jeda * 1000) {
+                        if (jogState_batu2.timer >= batu2Trig.jedaSec * 1000) {
                           recordFastFeedSettledSample('batu2', updated.batu.actual);
                           const remainingDeficit = batuTarget - updated.batu.actual;
-                          if (remainingDeficit <= batu2Config.tolerance) {
+                          if (remainingDeficit <= batu2Trig.toleranceKg) {
                             jogState_batu2.phase = 'done';
                             updated.batu.isComplete = true;
                             updated.batu.isActive = false;
@@ -13178,11 +13637,11 @@ export default function App() {
                         setGateBatu1SiloOpen(false);
                         setGateBatu2SiloOpen(true);
 
-                        const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (7.5 + Math.random() * 4.5) * 0.1;
+                        const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (15.75 + Math.random() * 9.45) * 0.1;
                         updated.batu.actual = Math.min(batuTarget, updated.batu.actual + inc);
 
                         jogState_batu2.timer += 100;
-                        if (jogState_batu2.timer >= batu2Config.onTime * 1000) {
+                        if (jogState_batu2.timer >= batu2Trig.onTimeSec * 1000 || updated.batu.actual >= batuTarget) {
                           setGateBatuSiloOpen(false);
                           setGateBatu1SiloOpen(false);
                           setGateBatu2SiloOpen(false);
@@ -13196,9 +13655,9 @@ export default function App() {
                         setGateBatu2SiloOpen(false);
 
                         jogState_batu2.timer += 100;
-                        if (jogState_batu2.timer >= batu2Config.offTime * 1000) {
+                        if (jogState_batu2.timer >= batu2Trig.offTimeSec * 1000) {
                           const remainingDeficit = batuTarget - updated.batu.actual;
-                          if (remainingDeficit <= batu2Config.tolerance) {
+                          if (remainingDeficit <= batu2Trig.toleranceKg) {
                             jogState_batu2.phase = 'done';
                             updated.batu.isComplete = true;
                             updated.batu.isActive = false;
@@ -13263,7 +13722,8 @@ export default function App() {
             // 3. Cement (Semen)
             const semenConfig = joggingSettings.find((r: any) => r.material === "Semen") || { targetPercent: 95, jeda: 2.0, onTime: 0.3, offTime: 1.5, tolerance: 5 };
             const semenTarget = updated.semen.target;
-            const fastLimit_semen = (semenConfig.targetPercent / 100) * semenTarget;
+            const semenTrig = resolveTriggerConfig(semenConfig);
+            const fastLimit_semen = (semenTrig.effectivePercent / 100) * semenTarget;
             const jogState_semen = weighingJogStatesRef.current.semen;
 
             if (semenTarget > 0) {
@@ -13289,7 +13749,7 @@ export default function App() {
                   setScrewSemenActive(true);
                   
                   // Increment Cement weight smoothly
-                  const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (3.75 + Math.random() * 2.25) * 0.1; // 0.375 - 0.6 kg / tick (+50% simulasi)
+                  const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (7.875 + Math.random() * 4.725) * 0.1; // +40% simulasi semen
                   updated.semen.actual = Math.min(semenTarget, updated.semen.actual + inc);
                   
                   if (updated.semen.actual >= semenTarget) {
@@ -13313,11 +13773,11 @@ export default function App() {
                     if (jogState_semen.phase === 'fast') {
                       setScrewSemenActive(true);
 
-                      const isSemenJogActive = isJoggingActive(semenConfig);
-                      const semenTol = Math.max(0, parseFloat(semenConfig.tolerance) || 0);
+                      const isSemenJogActive = semenTrig.jogActive;
+                      const semenTol = semenTrig.toleranceKg;
                       const predSem = stepFastFeedPrediction('semen', updated.semen.actual, 0, semenTarget, fastLimit_semen, semenTol, isSemenJogActive);
                       const semenCutoff = !isSemenJogActive ? predSem.effectiveNoJogCutoff : semenTarget;
-                      const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (12 + Math.random() * 6) * 0.1;
+                      const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (25.2 + Math.random() * 12.6) * 0.1;
                       updated.semen.actual = Math.min(semenCutoff, updated.semen.actual + inc);
 
                       if (!isSemenJogActive) {
@@ -13333,7 +13793,7 @@ export default function App() {
                           setRelayLogs(l => [{
                             id: Math.random().toString(36).substring(7).toUpperCase(),
                             timestamp: new Date(),
-                            message: "[BATCH CONCRETE] Semen selesai ditimbang. Berat: " + updated.semen.actual.toFixed(1) + " Kg.",
+                            message: "[AUTO-STOP 99.9%] Semen selesai ditimbang (Trigger 0 -> 99.9%). Berat: " + updated.semen.actual.toFixed(1) + " Kg.",
                             type: 'done'
                           }, ...l]);
                         }
@@ -13361,10 +13821,10 @@ export default function App() {
                       setScrewSemenActive(false);
 
                       jogState_semen.timer += 100;
-                      if (jogState_semen.timer >= semenConfig.jeda * 1000) {
+                      if (jogState_semen.timer >= semenTrig.jedaSec * 1000) {
                         recordFastFeedSettledSample('semen', updated.semen.actual);
                         const remainingDeficit = semenTarget - updated.semen.actual;
-                        if (remainingDeficit <= semenConfig.tolerance) {
+                        if (remainingDeficit <= semenTrig.toleranceKg) {
                           jogState_semen.phase = 'done';
                           updated.semen.isComplete = true;
                           updated.semen.isActive = false;
@@ -13392,11 +13852,11 @@ export default function App() {
                       }
                     }
                     else if (jogState_semen.phase === 'jog_on') {
-                      const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (3.75 + Math.random() * 2.25) * 0.1;
+                      const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (7.875 + Math.random() * 4.725) * 0.1;
                       updated.semen.actual = Math.min(semenTarget, updated.semen.actual + inc);
 
                       jogState_semen.timer += 100;
-                      const onDurationMs = Math.max(200, (Number(semenConfig.onTime) || 0.3) * 1000);
+                      const onDurationMs = Math.max(200, semenTrig.onTimeSec * 1000);
                       if (jogState_semen.timer >= onDurationMs || updated.semen.actual >= semenTarget) {
                         setScrewSemenActive(false);
                         jogState_semen.phase = 'jog_off';
@@ -13410,9 +13870,9 @@ export default function App() {
                       setScrewSemenActive(false);
 
                       jogState_semen.timer += 100;
-                      if (jogState_semen.timer >= semenConfig.offTime * 1000) {
+                      if (jogState_semen.timer >= semenTrig.offTimeSec * 1000) {
                         const remainingDeficit = semenTarget - updated.semen.actual;
-                        if (remainingDeficit <= semenConfig.tolerance) {
+                        if (remainingDeficit <= semenTrig.toleranceKg) {
                           jogState_semen.phase = 'done';
                           updated.semen.isComplete = true;
                           updated.semen.isActive = false;
@@ -13463,7 +13923,8 @@ export default function App() {
             // 4. Water (Air & Aditif)
             const airConfig = joggingSettings.find((r: any) => r.material === "Air") || { targetPercent: 96, jeda: 1.0, onTime: 0.2, offTime: 1.0, tolerance: 2 };
             const airTarget = updated.air.target;
-            const fastLimit_air = (airConfig.targetPercent / 100) * airTarget;
+            const airTrig = resolveTriggerConfig(airConfig);
+            const fastLimit_air = (airTrig.effectivePercent / 100) * airTarget;
             const jogState_air = weighingJogStatesRef.current.air;
 
             if (airTarget > 0) {
@@ -13489,7 +13950,7 @@ export default function App() {
                   setValveWaterActive(true);
                   
                   // Increment Water weight smoothly
-                  const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (2.25 + Math.random() * 1.5) * 0.1; // 0.225 - 0.375 kg / tick (+50% simulasi)
+                  const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (4.725 + Math.random() * 3.15) * 0.1; // +40% simulasi air
                   updated.air.actual = Math.min(airTarget, updated.air.actual + inc);
                   
                   if (updated.air.actual >= airTarget) {
@@ -13513,11 +13974,11 @@ export default function App() {
                     if (jogState_air.phase === 'fast') {
                       setValveWaterActive(true);
 
-                      const isAirJogActive = isJoggingActive(airConfig);
-                      const airTol = Math.max(0, parseFloat(airConfig.tolerance) || 0);
+                      const isAirJogActive = airTrig.jogActive;
+                      const airTol = airTrig.toleranceKg;
                       const predAir = stepFastFeedPrediction('air', updated.air.actual, 0, airTarget, fastLimit_air, airTol, isAirJogActive);
                       const airCutoff = !isAirJogActive ? predAir.effectiveNoJogCutoff : airTarget;
-                      const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (7.5 + Math.random() * 3) * 0.1;
+                      const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (15.75 + Math.random() * 6.3) * 0.1;
                       updated.air.actual = Math.min(airCutoff, updated.air.actual + inc);
 
                       if (!isAirJogActive) {
@@ -13533,7 +13994,7 @@ export default function App() {
                           setRelayLogs(l => [{
                             id: Math.random().toString(36).substring(7).toUpperCase(),
                             timestamp: new Date(),
-                            message: "[BATCH CONCRETE] Air selesai ditimbang. Berat: " + updated.air.actual.toFixed(1) + " Kg.",
+                            message: "[AUTO-STOP 99.9%] Air selesai ditimbang (Trigger 0 -> 99.9%). Berat: " + updated.air.actual.toFixed(1) + " Kg.",
                             type: 'done'
                           }, ...l]);
                         }
@@ -13561,10 +14022,10 @@ export default function App() {
                       setValveWaterActive(false);
 
                       jogState_air.timer += 100;
-                      if (jogState_air.timer >= airConfig.jeda * 1000) {
+                      if (jogState_air.timer >= airTrig.jedaSec * 1000) {
                         recordFastFeedSettledSample('air', updated.air.actual);
                         const remainingDeficit = airTarget - updated.air.actual;
-                        if (remainingDeficit <= airConfig.tolerance) {
+                        if (remainingDeficit <= airTrig.toleranceKg) {
                           jogState_air.phase = 'done';
                           updated.air.isComplete = true;
                           updated.air.isActive = false;
@@ -13592,11 +14053,11 @@ export default function App() {
                     else if (jogState_air.phase === 'jog_on') {
                       setValveWaterActive(true);
 
-                      const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (2.25 + Math.random() * 1.5) * 0.1;
+                      const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (4.725 + Math.random() * 3.15) * 0.1;
                       updated.air.actual = Math.min(airTarget, updated.air.actual + inc);
 
                       jogState_air.timer += 100;
-                      if (jogState_air.timer >= airConfig.onTime * 1000) {
+                      if (jogState_air.timer >= airTrig.onTimeSec * 1000 || updated.air.actual >= airTarget) {
                         setValveWaterActive(false);
                         jogState_air.phase = 'jog_off';
                         jogState_air.timer = 0;
@@ -13606,9 +14067,9 @@ export default function App() {
                       setValveWaterActive(false);
 
                       jogState_air.timer += 100;
-                      if (jogState_air.timer >= airConfig.offTime * 1000) {
+                      if (jogState_air.timer >= airTrig.offTimeSec * 1000) {
                         const remainingDeficit = airTarget - updated.air.actual;
-                        if (remainingDeficit <= airConfig.tolerance) {
+                        if (remainingDeficit <= airTrig.toleranceKg) {
                           jogState_air.phase = 'done';
                           updated.air.isComplete = true;
                           updated.air.isActive = false;
@@ -14234,7 +14695,8 @@ export default function App() {
                     setScalesSync(prev => {
                       const next = { ...prev, pasir: { ...prev.pasir } };
                       if (!sandCtrl.isDone && (sandCtrl.door1 || sandCtrl.door2)) {
-                        const drainPasir = Math.min(prev.pasir.actual, (37.5 + Math.random() * 22.5) * 0.1);
+                        const simDrainMult = operationModeRef.current === 'PRODUKSI' ? 1 : 4.2;
+                        const drainPasir = Math.min(prev.pasir.actual, (37.5 + Math.random() * 22.5) * 0.1 * simDrainMult);
                         if (operationModeRef.current !== 'PRODUKSI') {
                           next.pasir.actual = Math.max(0, next.pasir.actual - drainPasir);
                         }
@@ -14332,7 +14794,8 @@ export default function App() {
                     setScalesSync(prev => {
                       const next = { ...prev, batu: { ...prev.batu } };
                       if (!stoneCtrl.isDone && (stoneCtrl.door1 || stoneCtrl.door2)) {
-                        const drainBatu = Math.min(prev.batu.actual, (45 + Math.random() * 30) * 0.1);
+                        const simDrainMult = operationModeRef.current === 'PRODUKSI' ? 1 : 4.2;
+                        const drainBatu = Math.min(prev.batu.actual, (45 + Math.random() * 30) * 0.1 * simDrainMult);
                         if (operationModeRef.current !== 'PRODUKSI') {
                           next.batu.actual = Math.max(0, next.batu.actual - drainBatu);
                         }
@@ -14427,7 +14890,8 @@ export default function App() {
                   setGatePasir2HopperOpenSync(false);
                   setScalesSync(prev => {
                     const next = { ...prev, pasir: { ...prev.pasir } };
-                    const drainPasir = Math.min(prev.pasir.actual, (37.5 + Math.random() * 22.5) * 0.1);
+                    const simDrainMult = operationModeRef.current === 'PRODUKSI' ? 1 : 4.2;
+                    const drainPasir = Math.min(prev.pasir.actual, (37.5 + Math.random() * 22.5) * 0.1 * simDrainMult);
                     if (operationModeRef.current !== 'PRODUKSI') {
                       next.pasir.actual = Math.max(0, next.pasir.actual - drainPasir);
                     }
@@ -14464,7 +14928,8 @@ export default function App() {
                   setGateBatu2HopperOpenSync(false);
                   setScalesSync(prev => {
                     const next = { ...prev, batu: { ...prev.batu } };
-                    const drainBatu = Math.min(prev.batu.actual, (45 + Math.random() * 30) * 0.1);
+                    const simDrainMult = operationModeRef.current === 'PRODUKSI' ? 1 : 4.2;
+                    const drainBatu = Math.min(prev.batu.actual, (45 + Math.random() * 30) * 0.1 * simDrainMult);
                     if (operationModeRef.current !== 'PRODUKSI') {
                       next.batu.actual = Math.max(0, next.batu.actual - drainBatu);
                     }
@@ -14762,7 +15227,7 @@ export default function App() {
               setWaitingHopperGateOpenSync(true);
 
               // Drain material into twin shaft mixer
-              const dischargeRate = operationModeRef.current === 'PRODUKSI' ? (14 + Math.random() * 8) : (21 + Math.random() * 12); // +50% simulasi
+              const dischargeRate = operationModeRef.current === 'PRODUKSI' ? (14 + Math.random() * 8) : (88.2 + Math.random() * 50.4); // +40% simulasi dumping agregat
               const currentHWeight = waitingHopperWeightRef.current;
               const nextHWeight = Math.max(0, currentHWeight - dischargeRate);
               setWaitingHopperWeightSync(nextHWeight);
@@ -14856,6 +15321,8 @@ export default function App() {
             sandDischargeStartedRef.current = false;
             sandCompletedElapsedSecRef.current = null;
             sandAllCompletedElapsedSecRef.current = null;
+            airDumpInitialWeightRef.current = 0;
+            semenWaterTriggerLoggedRef.current = false;
             passDumpedRef.current = { pasir: false, batu: false, semen: false, air: false };
             
             const planNow = multiStageRef.current;
@@ -15174,16 +15641,7 @@ export default function App() {
                       timer: 0,
                       pulseCount: 0,
                     };
-                    system1DoorTrackersRef.current.pasir = {
-                      phase: 'idle',
-                      startWeight: 0,
-                      targetWeight: 0,
-                      lastSampleWeight: 0,
-                      stagnantTimerMs: 0,
-                      elapsedInPhaseMs: 0,
-                      pulseTimerMs: 0,
-                      vibCycleMs: 0,
-                    };
+                    system1DoorTrackersRef.current.pasir = createInitialSystem1Tracker();
                   } else {
                     batuWeighedRef.current = false;
                     resetFastFeedTrackers(['batu1', 'batu2']);
@@ -15197,16 +15655,7 @@ export default function App() {
                       timer: 0,
                       pulseCount: 0,
                     };
-                    system1DoorTrackersRef.current.batu = {
-                      phase: 'idle',
-                      startWeight: 0,
-                      targetWeight: 0,
-                      lastSampleWeight: 0,
-                      stagnantTimerMs: 0,
-                      elapsedInPhaseMs: 0,
-                      pulseTimerMs: 0,
-                      vibCycleMs: 0,
-                    };
+                    system1DoorTrackersRef.current.batu = createInitialSystem1Tracker();
                   }
                   passDumpedRef.current[mat] = false;
                   hState.phase = 'waiting';
@@ -15293,16 +15742,7 @@ export default function App() {
                 passDumpedRef.current.pasir = true;
                 sandDischargeStartedRef.current = true;
                 if (batchingPlantMode === 'SYSTEM_1') {
-                  system1DoorTrackersRef.current.pasir = {
-                    phase: 'idle',
-                    startWeight: 0,
-                    targetWeight: 0,
-                    lastSampleWeight: 0,
-                    stagnantTimerMs: 0,
-                    elapsedInPhaseMs: 0,
-                    pulseTimerMs: 0,
-                    vibCycleMs: 0,
-                  };
+                  system1DoorTrackersRef.current.pasir = createInitialSystem1Tracker();
                   pState.phase = 'draining';
                   pState.timer = 0;
                 } else {
@@ -15325,7 +15765,7 @@ export default function App() {
               if (batchingPlantMode === 'SYSTEM_1') {
                 let ctrl = stepSystem1DoorController('pasir', nextScales.pasir.actual, nextScales.pasir.target);
                 if (!ctrl.isDone && (ctrl.door1 || ctrl.door2)) {
-                  const drain = (12 + Math.random() * 6) * 0.1; // 1.2 - 1.8 kg/tick (+50% simulasi)
+                  const drain = (50.4 + Math.random() * 25.2) * 0.1; // +40% simulasi dumping pasir
                   let pDrained = 0;
                   if (operationModeRef.current !== 'PRODUKSI') {
                     pDrained = Math.min(prev.pasir.actual, drain);
@@ -15356,7 +15796,7 @@ export default function App() {
                   pState.timer = 0;
                 }
               } else {
-                const drain = (12 + Math.random() * 6) * 0.1; // 1.2 - 1.8 kg/tick (+50% simulasi)
+                const drain = (50.4 + Math.random() * 25.2) * 0.1; // +40% simulasi dumping pasir
                 let pDrained = 0;
                 if (operationModeRef.current !== 'PRODUKSI') {
                   pDrained = Math.min(prev.pasir.actual, drain);
@@ -15407,6 +15847,21 @@ export default function App() {
             }
 
             // A helper to verify if a material should start discharging
+            const computeWaterDumpedPercent = (): number => {
+              if (nextScales.air.target <= 0 || !allowAirDischarge || aState.phase === 'done') {
+                return 100;
+              }
+              const initialAir = airDumpInitialWeightRef.current > 0
+                ? airDumpInitialWeightRef.current
+                : Math.max(nextScales.air.actual, nextScales.air.target);
+              const currentAir = Math.max(0, nextScales.air.actual);
+              if (currentAir <= EMPTY_THRESHOLD_AIR) {
+                return 100;
+              }
+              if (initialAir <= 0) return 0;
+              return Math.min(100, Math.max(0, ((initialAir - currentAir) / initialAir) * 100));
+            };
+
             const isTriggered = (mat: 'air' | 'semen' | 'batu') => {
               const item = seq[mat];
               // Pada System 1: batu wajib tunggu seluruh kebutuhan pasir selesai ditimbang, di-discharge, pintu tertutup & timbangan pasir nol (COMPLETED)
@@ -15420,6 +15875,20 @@ export default function App() {
                 const refElapsed = sandAllCompletedElapsedSecRef.current ?? sandCompletedElapsedSecRef.current;
                 if (refElapsed !== null) {
                   return elapsedSec >= (refElapsed + item.timer);
+                }
+                return false;
+              }
+              // Khusus Semen: mode 3 memicu pembukaan gate semen berdasarkan persentase air yang sudah ter-dump
+              if (mat === 'semen' && item.nomor === 3) {
+                const targetPct = Math.max(0, Math.min(100, item.timer));
+                if (nextScales.air.target <= 0 || !allowAirDischarge || aState.phase === 'done') {
+                  return true;
+                }
+                if (targetPct === 0) {
+                  return aState.phase === 'opening' || aState.phase === 'draining';
+                }
+                if (aState.phase === 'draining') {
+                  return computeWaterDumpedPercent() >= targetPct;
                 }
                 return false;
               }
@@ -15440,9 +15909,13 @@ export default function App() {
               if (isTriggered('air')) {
                 aState.phase = 'opening';
                 aState.timer = 0;
+                airDumpInitialWeightRef.current = Math.max(nextScales.air.actual, nextScales.air.target, 0);
               }
             }
             if (aState.phase === 'opening') {
+              if (nextScales.air.actual > airDumpInitialWeightRef.current) {
+                airDumpInitialWeightRef.current = nextScales.air.actual;
+              }
               setGateWaterHopperOpenSync(true);
               aState.timer += 100;
               if (aState.timer >= 1000) {
@@ -15450,9 +15923,12 @@ export default function App() {
                 aState.timer = 0;
               }
             } else if (aState.phase === 'draining') {
+              if (nextScales.air.actual > airDumpInitialWeightRef.current) {
+                airDumpInitialWeightRef.current = nextScales.air.actual;
+              }
               passDumpedRef.current.air = true;
               setGateWaterHopperOpenSync(true);
-              const drain = (6 + Math.random() * 3) * 0.1; // 0.6 - 0.9 kg/tick (+50% simulasi)
+              const drain = (12.6 + Math.random() * 6.3) * 0.1; // +40% simulasi dumping air
               const prevAirActual = nextScales.air.actual;
               if (operationModeRef.current !== 'PRODUKSI') {
                 nextScales.air.actual = Math.max(0, prevAirActual - drain);
@@ -15484,6 +15960,20 @@ export default function App() {
               if (isTriggered('semen')) {
                 cState.phase = 'opening';
                 cState.timer = 0;
+                if (seq.semen.nomor === 3 && !semenWaterTriggerLoggedRef.current) {
+                  semenWaterTriggerLoggedRef.current = true;
+                  const targetPct = Math.max(0, Math.min(100, seq.semen.timer));
+                  const actualWaterPct = Math.round(computeWaterDumpedPercent());
+                  const noWaterPass = nextScales.air.target <= 0 || !allowAirDischarge;
+                  setRelayLogs(l => [{
+                    id: 'SMN-AIR-' + Math.random().toString(36).substring(7).toUpperCase(),
+                    timestamp: new Date(),
+                    message: noWaterPass
+                      ? `[URUTAN MIXING] Tidak ada dumping Air pada tahap ini -> Gate Semen BUKA.`
+                      : `[URUTAN MIXING] Air ter-dump ${actualWaterPct}% (Target ${targetPct}%) -> Gate Semen BUKA.`,
+                    type: 'info'
+                  }, ...l]);
+                }
               }
             }
             if (cState.phase === 'opening') {
@@ -15496,7 +15986,7 @@ export default function App() {
             } else if (cState.phase === 'draining') {
               passDumpedRef.current.semen = true;
               setActiveDumpSemenGateOpenSync(true);
-              const drain = (7.5 + Math.random() * 4.5) * 0.1; // 0.75 - 1.2 kg/tick (+50% simulasi)
+              const drain = (15.75 + Math.random() * 9.45) * 0.1; // +40% simulasi dumping semen
               const prevSemenActual = nextScales.semen.actual;
               if (operationModeRef.current !== 'PRODUKSI') {
                 nextScales.semen.actual = Math.max(0, prevSemenActual - drain);
@@ -15542,16 +16032,7 @@ export default function App() {
                 } else if (startedBatu.status === 'DUMPING') {
                   passDumpedRef.current.batu = true;
                   if (batchingPlantMode === 'SYSTEM_1') {
-                    system1DoorTrackersRef.current.batu = {
-                      phase: 'idle',
-                      startWeight: 0,
-                      targetWeight: 0,
-                      lastSampleWeight: 0,
-                      stagnantTimerMs: 0,
-                      elapsedInPhaseMs: 0,
-                      pulseTimerMs: 0,
-                      vibCycleMs: 0,
-                    };
+                    system1DoorTrackersRef.current.batu = createInitialSystem1Tracker();
                     bState.phase = 'draining';
                     bState.timer = 0;
                   } else {
@@ -15574,7 +16055,7 @@ export default function App() {
               if (batchingPlantMode === 'SYSTEM_1') {
                 let ctrl = stepSystem1DoorController('batu', nextScales.batu.actual, nextScales.batu.target);
                 if (!ctrl.isDone && (ctrl.door1 || ctrl.door2)) {
-                  const drain = (15 + Math.random() * 6) * 0.1; // 1.5 - 2.1 kg/tick (+50% simulasi)
+                  const drain = (63 + Math.random() * 25.2) * 0.1; // +40% simulasi dumping batu
                   let bDrained = 0;
                   if (operationModeRef.current !== 'PRODUKSI') {
                     bDrained = Math.min(prev.batu.actual, drain);
@@ -15605,7 +16086,7 @@ export default function App() {
                   bState.timer = 0;
                 }
               } else {
-                const drain = (15 + Math.random() * 6) * 0.1; // 1.5 - 2.1 kg/tick (+50% simulasi)
+                const drain = (63 + Math.random() * 25.2) * 0.1; // +40% simulasi dumping batu
                 let bDrained = 0;
                 if (operationModeRef.current !== 'PRODUKSI') {
                   bDrained = Math.min(prev.batu.actual, drain);
@@ -15877,6 +16358,8 @@ export default function App() {
                   semen: { phase: 'waiting', timer: 0 },
                   air: { phase: 'waiting', timer: 0 }
                 };
+                airDumpInitialWeightRef.current = 0;
+                semenWaterTriggerLoggedRef.current = false;
 
                 weighingActiveRef.current = true;
                 setIsWeighingActive(true);
@@ -16045,6 +16528,8 @@ export default function App() {
                     semen: { phase: 'waiting', timer: 0 },
                     air: { phase: 'waiting', timer: 0 }
                   };
+                  airDumpInitialWeightRef.current = 0;
+                  semenWaterTriggerLoggedRef.current = false;
 
                   // Tare/Reset scales actual levels for cycle C+1 weighing (preserve live reading in PRODUKSI)
                   const isProd = operationModeRef.current === 'PRODUKSI';
@@ -16637,8 +17122,8 @@ export default function App() {
         mixingTime: activeMixingTime,
         pelanggan: activePelangganRef.current,
         lokasi: activeLokasiRef.current,
-        noKendaraan: activeNoKendaraan,
-        sopir: activeSopir,
+        noKendaraan: activeNoKendaraanRef.current,
+        sopir: activeSopirRef.current,
         productionMode: 'SEMI_AUTO',
         startTime: startStr,
         endTime: endStr,
@@ -16840,8 +17325,8 @@ export default function App() {
       mixingTime: activeMixingTime,
       pelanggan: activePelangganRef.current,
       lokasi: activeLokasiRef.current,
-      noKendaraan: activeNoKendaraan,
-      sopir: activeSopir,
+      noKendaraan: activeNoKendaraanRef.current,
+      sopir: activeSopirRef.current,
       productionMode: (batchingModeRef.current as any) || 'MANUAL',
       startTime: startStr,
       endTime: endStr,
@@ -16955,8 +17440,8 @@ export default function App() {
       mixingTime: activeMixingTime,
       pelanggan: activePelangganRef.current,
       lokasi: activeLokasiRef.current,
-      noKendaraan: activeNoKendaraan,
-      sopir: activeSopir,
+      noKendaraan: activeNoKendaraanRef.current,
+      sopir: activeSopirRef.current,
       productionMode: 'AUTO',
       startTime: autoStartTime || new Date(Date.now() - (activeMixingTime * 1000)).toLocaleTimeString('id-ID'),
       endTime: new Date().toLocaleTimeString('id-ID'),
@@ -17191,11 +17676,20 @@ export default function App() {
         }
 
         if (targetBatchId) {
-          setLogs(prev => prev.map(l =>
-            l.id === targetBatchId
-              ? { ...l, pelanggan: nextPelanggan, lokasi: nextLokasi }
-              : l
-          ));
+          setLogs(prev => {
+            const matched = prev.find(l => l.id === targetBatchId);
+            void archiveBatchCustomerAmendment(
+              targetBatchId,
+              matched?.timestamp || new Date(),
+              nextPelanggan,
+              nextLokasi
+            );
+            return prev.map(l =>
+              l.id === targetBatchId
+                ? { ...l, pelanggan: nextPelanggan, lokasi: nextLokasi }
+                : l
+            );
+          });
           setActivePrintLog(prev =>
             prev && prev.id === targetBatchId
               ? { ...prev, pelanggan: nextPelanggan, lokasi: nextLokasi }
@@ -17779,6 +18273,116 @@ export default function App() {
       return; // Stop any subsequent telemetry processing immediately
     }
 
+    // 1.25. RFID Reader Wiegand 26-bit (ZKTeco KR500E -> Arduino Mega) selalu diproses di mode SIMULASI maupun PRODUKSI
+    if (typeof data.rfid === 'string' && data.rfid.trim().length > 0) {
+      const scannedRfid = normalizeRfidTag(data.rfid);
+      const scannedAt = new Date().toLocaleTimeString('id-ID');
+      const matched = findDriverArmadaByRfid(scannedRfid);
+
+      try {
+        sessionStorage.setItem('last_scanned_rfid', scannedRfid);
+      } catch {
+        // ignore storage restrictions
+      }
+
+      window.dispatchEvent(
+        new CustomEvent<RfidScannedEventDetail>('rfid_card_scanned', {
+          detail: {
+            rfid: scannedRfid,
+            bits: typeof data.rfid_bits === 'number' ? data.rfid_bits : undefined,
+            fc: typeof data.rfid_fc === 'number' ? data.rfid_fc : undefined,
+            num: typeof data.rfid_num === 'number' ? data.rfid_num : undefined,
+            matched,
+            scannedAt,
+          },
+        })
+      );
+
+      if (!matched) {
+        if (webSerialService.getStatus() === 'CONNECTED') {
+          webSerialService.sendCommand('RFID_ACK:ERR');
+        }
+        setRelayLogs((l) => [
+          {
+            id: 'RFID-ERR-' + Math.random().toString(36).substring(7).toUpperCase(),
+            timestamp: new Date(),
+            message: `[RFID] Kartu ${scannedRfid} belum terdaftar di menu Admin -> Driver dan Armada.`,
+            type: 'warn',
+          },
+          ...l,
+        ]);
+        showRfidToast({
+          type: 'error',
+          rfid: scannedRfid,
+          title: 'KARTU RFID BELUM TERDAFTAR',
+          subtitle: `ID ${scannedRfid} — Daftarkan di Admin → Driver & Armada`,
+        });
+      } else {
+        if (webSerialService.getStatus() === 'CONNECTED') {
+          webSerialService.sendCommand('RFID_ACK:OK');
+        }
+        const vehStr = formatArmadaNoKendaraan(matched);
+        const driverStr = matched.namaDriver.trim();
+        const activeVehEmpty = !activeNoKendaraanRef.current.trim();
+        const activeDriverEmpty = !activeSopirRef.current.trim();
+
+        if (isRunningRef.current && activeVehEmpty && activeDriverEmpty) {
+          // Mixing sedang berjalan & data kendaraan/sopir masih kosong -> langsung isi batch aktif & printout
+          activeNoKendaraanRef.current = vehStr;
+          activeSopirRef.current = driverStr;
+          setActiveNoKendaraan(vehStr);
+          setActiveSopir(driverStr);
+          setRelayLogs((l) => [
+            {
+              id: 'RFID-LIVE-' + Math.random().toString(36).substring(7).toUpperCase(),
+              timestamp: new Date(),
+              message: `[RFID AKTIF] Mixing berjalan terisi otomatis: ${vehStr} | Sopir: ${driverStr} (ID: ${scannedRfid})`,
+              type: 'info',
+            },
+            ...l,
+          ]);
+          showRfidToast({
+            type: 'active',
+            rfid: scannedRfid,
+            title: 'RFID MENGISI BATCH BERJALAN',
+            subtitle: `${vehStr} • Sopir: ${driverStr}`,
+          });
+          setTimeout(() => sendRealtimeStateSyncRef.current(), 0);
+        } else {
+          // Belum mulai mixing (standby) ATAU batch berjalan sudah terisi -> simpan sebagai standby batch berikutnya
+          const nextStandby: StandbyRfidArmada = {
+            rfidTag: scannedRfid,
+            noTm: matched.noTm,
+            noPolisi: matched.noPolisi,
+            namaDriver: driverStr,
+            noKendaraan: vehStr,
+            scannedAt,
+          };
+          standbyRfidArmadaRef.current = nextStandby;
+          setStandbyRfidArmada(nextStandby);
+          setRelayLogs((l) => [
+            {
+              id: 'RFID-STBY-' + Math.random().toString(36).substring(7).toUpperCase(),
+              timestamp: new Date(),
+              message: isRunningRef.current
+                ? `[RFID ANTRIAN] Batch berjalan sudah terisi. Disimpan untuk batch berikutnya: ${vehStr} | Sopir: ${driverStr}`
+                : `[RFID STANDBY] Truk siap loading: ${vehStr} | Sopir: ${driverStr} — otomatis mengisi saat Mulai Mixing`,
+              type: 'info',
+            },
+            ...l,
+          ]);
+          showRfidToast({
+            type: 'standby',
+            rfid: scannedRfid,
+            title: isRunningRef.current
+              ? 'RFID DISIMPAN UNTUK BATCH BERIKUTNYA'
+              : 'TRUK RFID STANDBY SIAP LOADING',
+            subtitle: `${vehStr} • Sopir: ${driverStr}`,
+          });
+        }
+      }
+    }
+
     // 1.5. Loadcell & Analog Sensor Telemetry hanya menimpa simulasi saat mode PRODUKSI
     if (operationModeRef.current === 'PRODUKSI') {
       // Extract operatorless sensor states from physical serial
@@ -18046,6 +18650,19 @@ export default function App() {
         batchingPlantName={batchingPlantName}
         batchingPlantCode={batchingPlantCode}
         operationMode={operationMode}
+        onToggleOperationMode={() => {
+          const nextMode = operationModeRef.current === 'PRODUKSI' ? 'SIMULASI' : 'PRODUKSI';
+          setOperationMode(nextMode);
+          setRelayLogs(l => [{
+            id: 'MODE-' + Math.random().toString(36).substring(7).toUpperCase(),
+            timestamp: new Date(),
+            message: nextMode === 'PRODUKSI'
+              ? '[MODE OPERASI] Diubah ke MODE REAL / PRODUKSI NYATA (R)'
+              : '[MODE OPERASI] Diubah ke MODE SIMULASI (S)',
+            type: 'info'
+          }, ...l]);
+          setTimeout(() => sendRealtimeStateSyncRef.current(), 0);
+        }}
         serialStatus={serialStatus}
         activeOperator={activeOperator}
         time={time}
@@ -18138,6 +18755,87 @@ export default function App() {
           )}
         </AnimatePresence>
 
+        {/* RFID Tap Notification Toast */}
+        <AnimatePresence>
+          {rfidToast && (
+            <motion.div
+              initial={{ opacity: 0, y: -16, x: "-50%" }}
+              animate={{ opacity: 1, y: 0, x: "-50%" }}
+              exit={{ opacity: 0, y: -16, x: "-50%" }}
+              className={`absolute top-4 left-1/2 z-[290] rounded-[6px] py-2.5 px-4 shadow-[0_0_26px_rgba(0,0,0,0.75)] flex items-center gap-3 max-w-lg text-left select-none border-2 ${
+                rfidToast.type === 'error'
+                  ? 'bg-rose-950/95 border-rose-500'
+                  : rfidToast.type === 'active'
+                  ? 'bg-emerald-950/95 border-[#00ffd0]'
+                  : 'bg-cyan-950/95 border-cyan-400'
+              }`}
+            >
+              <div
+                className={`p-1.5 rounded-full shrink-0 ${
+                  rfidToast.type === 'error'
+                    ? 'bg-rose-900 text-rose-300'
+                    : rfidToast.type === 'active'
+                    ? 'bg-emerald-900 text-[#00ffd0]'
+                    : 'bg-cyan-900 text-cyan-300'
+                }`}
+              >
+                <Radio size={18} className="animate-pulse" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div
+                  className={`text-[10.5px] font-sans font-black uppercase tracking-wider leading-tight ${
+                    rfidToast.type === 'error'
+                      ? 'text-rose-300'
+                      : rfidToast.type === 'active'
+                      ? 'text-[#00ffd0]'
+                      : 'text-cyan-300'
+                  }`}
+                >
+                  {rfidToast.title}
+                </div>
+                <div className="text-[10px] font-mono text-white font-bold mt-0.5 truncate">
+                  {rfidToast.subtitle}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRfidToast(null)}
+                className="text-slate-400 hover:text-white p-1 cursor-pointer shrink-0"
+              >
+                <X size={14} />
+              </button>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {/* Standby RFID Truck Chip (muncul saat ada kartu RFID standby menunggu batch dimulai) */}
+        {standbyRfidArmada && (
+          <div className="absolute top-2.5 right-3 z-[210] bg-[#061822]/95 border border-[#00ffd0]/70 rounded-[5px] px-2.5 py-1.5 shadow-[0_0_18px_rgba(0,255,208,0.22)] flex items-center gap-2 select-none max-w-[330px]">
+            <Truck size={14} className="text-[#00ffd0] shrink-0" />
+            <div className="min-w-0 leading-tight">
+              <div className="text-[8.5px] font-mono font-black text-[#00ffd0] uppercase tracking-wider flex items-center gap-1.5">
+                <span>RFID STANDBY</span>
+                <span className="text-slate-500">•</span>
+                <span className="text-amber-300">{standbyRfidArmada.scannedAt}</span>
+              </div>
+              <div className="text-[10px] font-mono font-bold text-white truncate">
+                {standbyRfidArmada.noKendaraan} — {standbyRfidArmada.namaDriver}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                standbyRfidArmadaRef.current = null;
+                setStandbyRfidArmada(null);
+              }}
+              title="Batalkan truk RFID standby"
+              className="text-slate-400 hover:text-rose-400 p-0.5 cursor-pointer shrink-0"
+            >
+              <X size={13} />
+            </button>
+          </div>
+        )}
+
         {/* Batch Configuration Form Overlay (instan tanpa AnimatePresence/blur agar tidak ngelag/buram saat Mulai Batching) */}
         {isBatchConfigOpen && (
           <BatchConfigModal
@@ -18145,6 +18843,7 @@ export default function App() {
             siloWeights={siloWeights}
             jumlahSilo={jumlahSilo}
             maxMixingCapacity={scaleCapacities.mixerMaxMixing}
+            standbyRfidArmada={standbyRfidArmada}
             onClose={() => setIsBatchConfigOpen(false)}
             onConfirm={(config) => {
               setIsBatchConfigOpen(false);
@@ -18161,13 +18860,13 @@ export default function App() {
             onKeyDown={(e) => e.stopPropagation()}
           >
             <div
-              className="bg-[#0c111e] border border-amber-500/50 p-5 rounded-[10px] shadow-[0_20px_50px_rgba(0,0,0,0.85)] flex flex-col gap-4 w-full max-w-sm text-left"
+              className="bg-[#0c111e] border border-amber-500/50 p-5 rounded-[10px] shadow-[0_20px_50px_rgba(0,0,0,0.85)] flex flex-col gap-4 w-full max-w-md text-left"
               onClick={(e) => e.stopPropagation()}
             >
               <div className="flex items-center justify-between border-b border-slate-800 pb-2.5">
                 <div>
                   <h3 className="text-[13.5px] font-sans font-black uppercase text-amber-400 tracking-wide">
-                    PENGATURAN VIBRATOR HOPPER
+                    PENGATURAN VIBRATOR &amp; DUMPING
                   </h3>
                   <p className="text-[9.5px] font-mono text-slate-400 uppercase mt-0.5">
                     HOPPER TIMBANGAN AGGREGATE ({batchingPlantMode === 'SYSTEM_2' ? 'SYSTEM 2' : 'SYSTEM 1'})
@@ -18185,7 +18884,7 @@ export default function App() {
               <div className="space-y-3">
                 <div>
                   <label className="block text-[11px] font-bold text-slate-300 mb-1">
-                    Target Sisa Material (kg)
+                    Target Sisa Akhir Langsung Vibrator (kg)
                   </label>
                   <input
                     type="number"
@@ -18197,14 +18896,14 @@ export default function App() {
                     placeholder="300"
                   />
                   <p className="text-[9.5px] text-slate-400 mt-1">
-                    Vibrator mulai ON saat sisa aggregate di hopper &le; angka kg ini.
+                    Saat sisa aggregate &le; angka kg ini, kedua pintu langsung buka penuh + Vibrator ON/OFF.
                   </p>
                 </div>
 
                 <div className="grid grid-cols-2 gap-3">
                   <div>
                     <label className="block text-[11px] font-bold text-emerald-300 mb-1">
-                      Durasi ON (detik)
+                      Durasi ON Akhir (detik)
                     </label>
                     <input
                       type="number"
@@ -18218,7 +18917,7 @@ export default function App() {
                   </div>
                   <div>
                     <label className="block text-[11px] font-bold text-rose-300 mb-1">
-                      Durasi OFF (detik)
+                      Durasi OFF Akhir (detik)
                     </label>
                     <input
                       type="number"
@@ -18232,8 +18931,82 @@ export default function App() {
                   </div>
                 </div>
 
-                <div className="bg-[#070b13] border border-slate-800 rounded px-3 py-2 text-[10px] font-mono text-amber-300/90">
-                  Pola aktif: sisa &le; <strong>{Math.max(0, parseFloat(draftVibTriggerKg) || 0)} kg</strong> &rarr; ON <strong>{Math.max(0, parseFloat(draftVibOnSec) || 0)} dtk</strong> / OFF <strong>{Math.max(0, parseFloat(draftVibOffSec) || 0)} dtk</strong> berulang sampai 0 kg.
+                {batchingPlantMode !== 'SYSTEM_2' && (
+                  <div className="border-t border-slate-800 pt-3 space-y-2.5">
+                    <div className="text-[10.5px] font-sans font-black uppercase text-cyan-300 tracking-wider">
+                      DETEKSI ALIRAN PINTU 1 &amp; PINTU 2 (SYSTEM 1)
+                    </div>
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="block text-[10px] font-bold text-slate-300 mb-1">
+                          Aliran Min. (kg)
+                        </label>
+                        <input
+                          type="number"
+                          min="10"
+                          step="10"
+                          value={draftVibFlowMinKg}
+                          onChange={(e) => setDraftVibFlowMinKg(e.target.value)}
+                          className="w-full h-8 bg-[#070b13] border border-slate-700 focus:border-cyan-400 rounded px-2.5 text-xs font-mono font-bold text-white outline-none"
+                          placeholder="100"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold text-slate-300 mb-1">
+                          Rentang Cek Pelan (dtk)
+                        </label>
+                        <input
+                          type="number"
+                          min="2"
+                          step="1"
+                          value={draftVibFlowWindowSec}
+                          onChange={(e) => setDraftVibFlowWindowSec(e.target.value)}
+                          className="w-full h-8 bg-[#070b13] border border-slate-700 focus:border-cyan-400 rounded px-2.5 text-xs font-mono font-bold text-white outline-none"
+                          placeholder="10"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold text-slate-300 mb-1">
+                          Cek Cepat Macet (dtk)
+                        </label>
+                        <input
+                          type="number"
+                          min="1"
+                          step="0.5"
+                          value={draftVibStagnantSec}
+                          onChange={(e) => setDraftVibStagnantSec(e.target.value)}
+                          className="w-full h-8 bg-[#070b13] border border-slate-700 focus:border-cyan-400 rounded px-2.5 text-xs font-mono font-bold text-cyan-300 outline-none"
+                          placeholder="3"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold text-slate-300 mb-1">
+                          Cek Vibrator Bantu (dtk)
+                        </label>
+                        <input
+                          type="number"
+                          min="1"
+                          step="0.5"
+                          value={draftVibAssistSec}
+                          onChange={(e) => setDraftVibAssistSec(e.target.value)}
+                          className="w-full h-8 bg-[#070b13] border border-slate-700 focus:border-cyan-400 rounded px-2.5 text-xs font-mono font-bold text-amber-300 outline-none"
+                          placeholder="5"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                <div className="bg-[#070b13] border border-slate-800 rounded px-3 py-2 text-[9.5px] font-mono text-amber-300/90 leading-relaxed">
+                  {batchingPlantMode !== 'SYSTEM_2' ? (
+                    <>
+                      Jika aliran &lt; <strong>{Math.max(10, parseFloat(draftVibFlowMinKg) || 100)} kg / {Math.max(2, parseFloat(draftVibFlowWindowSec) || 10)} dtk</strong> atau terhenti <strong>{Math.max(1, parseFloat(draftVibStagnantSec) || 3)} dtk</strong>, Vibrator ON <strong>{Math.max(1, parseFloat(draftVibAssistSec) || 5)} dtk</strong>; jika tetap seret/kosong, otomatis pindah pintu berikutnya.
+                    </>
+                  ) : (
+                    <>
+                      Pola aktif: sisa &le; <strong>{Math.max(0, parseFloat(draftVibTriggerKg) || 0)} kg</strong> &rarr; ON <strong>{Math.max(0, parseFloat(draftVibOnSec) || 0)} dtk</strong> / OFF <strong>{Math.max(0, parseFloat(draftVibOffSec) || 0)} dtk</strong> berulang sampai 0 kg.
+                    </>
+                  )}
                 </div>
               </div>
 
@@ -18601,6 +19374,227 @@ export default function App() {
             </div>
           </div>
         )}
+
+        {/* Inline Scale Trigger (%) Editor Modal (Two-way synced with Admin JogingMaterial — berlaku untuk System 1, 2, dan 3) */}
+        {editingTriggerKey && (() => {
+          const previewPrimaryPct = parseDraftTriggerPercent(draftTriggerPrimary);
+          const previewSecondaryPct = parseDraftTriggerPercent(draftTriggerSecondary);
+          const renderTriggerPreview = (pct: number, refTarget: number, matLabel: string) => {
+            const sampleTgt = refTarget > 0 ? refTarget : 1000;
+            const isSample = refTarget <= 0;
+            if (pct <= 0 || pct >= 99.9) {
+              const stopKg = (sampleTgt * 0.999).toFixed(1);
+              return (
+                <div className="px-2.5 py-1.5 rounded bg-emerald-950/40 border border-emerald-500/35 text-[9.5px] font-mono text-emerald-300 leading-relaxed">
+                  <span className="font-black text-emerald-400">AUTO-STOP 99,9%:</span> {matLabel} ({isSample ? `contoh ${sampleTgt}` : `target ${sampleTgt.toFixed(0)}`} kg) langsung berhenti otomatis di <span className="font-black text-white">{stopKg} kg</span> tanpa jogging.
+                </div>
+              );
+            }
+            const stopKg = ((sampleTgt * pct) / 100).toFixed(0);
+            return (
+              <div className="px-2.5 py-1.5 rounded bg-amber-950/35 border border-amber-500/35 text-[9.5px] font-mono text-amber-200 leading-relaxed">
+                <span className="font-black text-amber-400">TRIGGER {pct}% + JOGGING:</span> {matLabel} ({isSample ? `contoh ${sampleTgt}` : `target ${sampleTgt.toFixed(0)}`} kg) berhenti fast-feed di <span className="font-black text-white">{stopKg} kg</span> lalu dilanjut jogging.
+              </div>
+            );
+          };
+
+          const singleRefTarget =
+            editingTriggerKey === 'pasir'
+              ? scales.pasir.target
+              : editingTriggerKey === 'batu'
+                ? scales.batu.target
+                : editingTriggerKey === 'semen'
+                  ? scales.semen.target
+                  : scales.air.target;
+          const singleMatName =
+            editingTriggerKey === 'pasir'
+              ? 'Pasir'
+              : editingTriggerKey === 'batu'
+                ? 'Batu'
+                : editingTriggerKey === 'semen'
+                  ? 'Semen'
+                  : 'Air';
+
+          return (
+            <div
+              className="fixed inset-0 z-[1055] flex items-center justify-center p-3 bg-slate-950/80"
+              onClick={() => setEditingTriggerKey(null)}
+              onKeyDown={(e) => e.stopPropagation()}
+            >
+              <div
+                className="bg-[#0c101d] border border-amber-500/45 p-5 rounded-[10px] shadow-[0_20px_50px_rgba(0,0,0,0.85)] flex flex-col gap-4 w-full max-w-sm text-left"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="flex items-center justify-between border-b border-slate-800 pb-2.5 select-none">
+                  <div>
+                    <h3 className="text-[14px] font-sans font-black uppercase text-amber-400 tracking-wide">
+                      TRIGGER TIMBANGAN (%)
+                    </h3>
+                    <p className="text-[9.5px] font-mono text-slate-400 uppercase mt-0.5">
+                      {editingTriggerKey === 'aggregate_combined'
+                        ? 'AGGREGATE (SYSTEM 2: PASIR → BATU)'
+                        : editingTriggerKey === 'pasir'
+                          ? 'TIMBANGAN PASIR (SAND)'
+                          : editingTriggerKey === 'batu'
+                            ? 'TIMBANGAN BATU (STONE)'
+                            : editingTriggerKey === 'semen'
+                              ? 'TIMBANGAN SEMEN (CEMENT)'
+                              : 'TIMBANGAN AIR (WATER)'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setEditingTriggerKey(null)}
+                    className="text-slate-400 hover:text-white transition-colors cursor-pointer"
+                  >
+                    <X size={18} />
+                  </button>
+                </div>
+
+                {editingTriggerKey === 'aggregate_combined' ? (
+                  <div className="flex flex-col gap-3">
+                    <div className="flex flex-col gap-1.5">
+                      <div className="flex items-center justify-between">
+                        <label className="text-[11px] font-sans font-extrabold text-[#00ffd0] uppercase">
+                          Trigger Pasir (%)
+                        </label>
+                        <div className="flex gap-1">
+                          {[0, 85, 90, 95].map((preset) => (
+                            <button
+                              key={`p-${preset}`}
+                              type="button"
+                              onClick={() => setDraftTriggerPrimary(String(preset))}
+                              className="px-1.5 py-0.5 rounded bg-slate-900 hover:bg-amber-500/20 border border-slate-700 hover:border-amber-400 text-[9px] font-mono font-bold text-slate-300 hover:text-amber-300 cursor-pointer"
+                            >
+                              {preset === 0 ? '0 (99.9%)' : `${preset}%`}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <div className="relative flex items-center bg-[#070b13] border border-slate-800 focus-within:border-amber-400 rounded-[8px] h-[38px] px-3">
+                        <input
+                          type="number"
+                          min="0"
+                          max="99.9"
+                          step="1"
+                          value={draftTriggerPrimary}
+                          onChange={(e) => setDraftTriggerPrimary(e.target.value)}
+                          onKeyDown={(e) => { if (e.key === 'Enter') handleSaveInlineTrigger(); }}
+                          autoFocus
+                          className="w-full bg-transparent text-white text-[14px] font-mono font-bold focus:outline-none pr-6"
+                        />
+                        <span className="text-[11px] font-mono font-black text-amber-400">%</span>
+                      </div>
+                      {renderTriggerPreview(previewPrimaryPct, scales.pasir.target, 'Pasir')}
+                    </div>
+
+                    <div className="flex flex-col gap-1.5">
+                      <div className="flex items-center justify-between">
+                        <label className="text-[11px] font-sans font-extrabold text-amber-400 uppercase">
+                          Trigger Batu (%)
+                        </label>
+                        <div className="flex gap-1">
+                          {[0, 85, 90, 95].map((preset) => (
+                            <button
+                              key={`b-${preset}`}
+                              type="button"
+                              onClick={() => setDraftTriggerSecondary(String(preset))}
+                              className="px-1.5 py-0.5 rounded bg-slate-900 hover:bg-amber-500/20 border border-slate-700 hover:border-amber-400 text-[9px] font-mono font-bold text-slate-300 hover:text-amber-300 cursor-pointer"
+                            >
+                              {preset === 0 ? '0 (99.9%)' : `${preset}%`}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <div className="relative flex items-center bg-[#070b13] border border-slate-800 focus-within:border-amber-400 rounded-[8px] h-[38px] px-3">
+                        <input
+                          type="number"
+                          min="0"
+                          max="99.9"
+                          step="1"
+                          value={draftTriggerSecondary}
+                          onChange={(e) => setDraftTriggerSecondary(e.target.value)}
+                          onKeyDown={(e) => { if (e.key === 'Enter') handleSaveInlineTrigger(); }}
+                          className="w-full bg-transparent text-white text-[14px] font-mono font-bold focus:outline-none pr-6"
+                        />
+                        <span className="text-[11px] font-mono font-black text-amber-400">%</span>
+                      </div>
+                      {renderTriggerPreview(previewSecondaryPct, scales.batu.target, 'Batu')}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex flex-col gap-2.5">
+                    <div className="flex flex-col gap-1.5">
+                      <label className="text-[11px] font-sans font-extrabold text-amber-400 uppercase">
+                        Nilai Trigger Berhenti Fast-Feed (%)
+                      </label>
+                      <div className="relative flex items-center bg-[#070b13] border border-slate-800 focus-within:border-amber-400 rounded-[8px] h-[42px] px-3">
+                        <input
+                          type="number"
+                          min="0"
+                          max="99.9"
+                          step="1"
+                          value={draftTriggerPrimary}
+                          onChange={(e) => setDraftTriggerPrimary(e.target.value)}
+                          onKeyDown={(e) => { if (e.key === 'Enter') handleSaveInlineTrigger(); }}
+                          autoFocus
+                          className="w-full bg-transparent text-white text-[16px] font-mono font-black focus:outline-none pr-6"
+                        />
+                        <span className="text-[12px] font-mono font-black text-amber-400">%</span>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-4 gap-1.5">
+                      {[
+                        { val: 0, text: '0 (99.9%)' },
+                        { val: 85, text: '85%' },
+                        { val: 90, text: '90%' },
+                        { val: 95, text: '95%' }
+                      ].map((preset) => (
+                        <button
+                          key={preset.val}
+                          type="button"
+                          onClick={() => setDraftTriggerPrimary(String(preset.val))}
+                          className={`py-1.5 rounded border text-[10px] font-mono font-black transition-all cursor-pointer ${
+                            previewPrimaryPct === preset.val
+                              ? 'bg-amber-500 text-black border-amber-400'
+                              : 'bg-slate-900 hover:bg-amber-500/15 text-slate-300 border-slate-700 hover:border-amber-400/60'
+                          }`}
+                        >
+                          {preset.text}
+                        </button>
+                      ))}
+                    </div>
+
+                    {renderTriggerPreview(previewPrimaryPct, singleRefTarget, singleMatName)}
+                  </div>
+                )}
+
+                <p className="text-[9px] font-mono text-slate-400 leading-relaxed">
+                  Isi <span className="text-emerald-400 font-bold">0</span> agar otomatis berhenti di <span className="text-emerald-400 font-bold">99,9%</span> target (tanpa jogging). Isi <span className="text-amber-300 font-bold">1–99</span> untuk berhenti fast-feed di % tersebut lalu dilanjut jogging. Berlaku di System 1, 2 &amp; 3.
+                </p>
+
+                <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-800/70 select-none">
+                  <button
+                    type="button"
+                    onClick={() => setEditingTriggerKey(null)}
+                    className="px-4 py-1.5 bg-[#0c1220] hover:bg-slate-800 border border-slate-800 text-slate-400 hover:text-white rounded-[6px] text-[11px] font-bold transition-all cursor-pointer"
+                  >
+                    Batal
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSaveInlineTrigger}
+                    className="px-4 py-1.5 bg-amber-500 hover:bg-amber-400 text-black rounded-[6px] text-[11.5px] font-extrabold flex items-center gap-1.5 transition-all cursor-pointer shadow-md"
+                  >
+                    <Save size={13} />
+                    Simpan
+                  </button>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
 
         {/* HMI Admin Password Verification Modal */}
         {isHmiAdminOpen && (
@@ -19137,16 +20131,53 @@ export default function App() {
                   </div>
                   
                   {/* Card Input/Value & LED/Jog Button Row */}
-                  <div className="flex justify-between items-center mt-2.5 mb-2 select-none leading-none">
-                    <span className={`font-mono text-[28px] sm:text-[32px] md:text-[36px] font-black tracking-tighter leading-none ${
-                      item.isActive 
-                        ? 'text-[#00ffd0] drop-shadow-[0_0_10px_rgba(0,255,208,0.6)] font-black' 
-                        : item.isComplete 
-                          ? 'text-[#00ff9c] drop-shadow-[0_0_6px_rgba(0,255,156,0.3)]' 
-                          : 'text-slate-200'
-                    }`}>
-                      {item.actual.toFixed(0)} <span className="text-[11px] font-sans font-black text-slate-500 lowercase tracking-widest">KG</span>
-                    </span>
+                  <div className="flex justify-between items-center mt-2 mb-1.5 select-none leading-none gap-2">
+                    <div className="flex flex-col items-start gap-1.5 min-w-0">
+                      <span className={`font-mono text-[28px] sm:text-[32px] md:text-[36px] font-black tracking-tighter leading-none ${
+                        item.isActive 
+                          ? 'text-[#00ffd0] drop-shadow-[0_0_10px_rgba(0,255,208,0.6)] font-black' 
+                          : item.isComplete 
+                            ? 'text-[#00ff9c] drop-shadow-[0_0_6px_rgba(0,255,156,0.3)]' 
+                            : 'text-slate-200'
+                      }`}>
+                        {item.actual.toFixed(0)} <span className="text-[11px] font-sans font-black text-slate-500 lowercase tracking-widest">KG</span>
+                      </span>
+
+                      {(() => {
+                        const pasirTrigVal = getMaterialTriggerPercent("Pasir 1");
+                        const batuTrigVal = getMaterialTriggerPercent("Batu 1");
+                        const singleTrigVal =
+                          key === 'pasir'
+                            ? pasirTrigVal
+                            : key === 'batu'
+                              ? batuTrigVal
+                              : key === 'semen'
+                                ? getMaterialTriggerPercent("Semen")
+                                : getMaterialTriggerPercent("Air");
+                        const isAuto999Badge = !itemConf.isCombined && (singleTrigVal <= 0 || singleTrigVal >= 99.9);
+                        return (
+                          <button
+                            type="button"
+                            onClick={() => openTriggerModal(key as 'pasir' | 'batu' | 'semen' | 'air' | 'aggregate_combined')}
+                            title="Klik untuk atur Trigger (%) penimbangan. Isi 0 = otomatis berhenti di 99,9%."
+                            className={`px-1.5 py-0.5 rounded bg-[#070b13] border text-[8px] font-mono font-black tracking-tight transition-all cursor-pointer inline-flex items-center gap-1 active:scale-95 ${
+                              isAuto999Badge
+                                ? 'border-emerald-500/45 hover:border-emerald-400 hover:bg-emerald-950/50 text-emerald-300'
+                                : 'border-amber-500/45 hover:border-amber-400 hover:bg-amber-950/50 text-amber-300'
+                            }`}
+                          >
+                            <span className="text-slate-400">TRIGGER</span>
+                            <span>
+                              {itemConf.isCombined
+                                ? `P:${formatTriggerValueShort(pasirTrigVal)} / B:${formatTriggerValueShort(batuTrigVal)}`
+                                : singleTrigVal <= 0
+                                  ? '0% (99.9%)'
+                                  : formatTriggerValueShort(singleTrigVal)}
+                            </span>
+                          </button>
+                        );
+                      })()}
+                    </div>
 
                     <div className="flex items-center gap-2">
                       <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${

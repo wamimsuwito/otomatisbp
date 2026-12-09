@@ -69,7 +69,17 @@ contextBridge.exposeInMainWorld('electronAPI', {
   cloudSyncSaveConfig: (payload) => ipcRenderer.invoke('cloudSync:save-config', payload),
   cloudSyncClearCredentials: () => ipcRenderer.invoke('cloudSync:clear-credentials'),
   cloudSyncPushSnapshot: (snapshot) => ipcRenderer.invoke('cloudSync:push-snapshot', snapshot),
-  onCloudSyncStatusUpdated: (callback) => subscribeChannel('cloudSync:status-updated', callback)
+  onCloudSyncStatusUpdated: (callback) => subscribeChannel('cloudSync:status-updated', callback),
+
+  // Permanent Append-Only Local Archive Storage (Drive D:, E:, F:, dll.)
+  archiveGetConfig: () => ipcRenderer.invoke('archive:get-config'),
+  archiveSelectFolder: () => ipcRenderer.invoke('archive:select-folder'),
+  archiveOpenFolder: () => ipcRenderer.invoke('archive:open-folder'),
+  archiveAppendBatches: (batches) => ipcRenderer.invoke('archive:append-batches', batches),
+  archiveAppendAmendment: (amendment) => ipcRenderer.invoke('archive:append-amendment', amendment),
+  archiveListMonths: () => ipcRenderer.invoke('archive:list-months'),
+  archiveReadMonth: (yearMonth) => ipcRenderer.invoke('archive:read-month', yearMonth),
+  archiveSaveMasterSnapshot: (bundle) => ipcRenderer.invoke('archive:save-master-snapshot', bundle)
 });
 
 window.addEventListener('DOMContentLoaded', () => {

@@ -18,6 +18,7 @@ import { TanpaOperator } from "./TanpaOperator";
 import { DriverArmadaManagement } from "./DriverArmadaManagement";
 import { CustomerManagement } from "./CustomerManagement";
 import { CloudSyncPanel } from "./CloudSyncPanel";
+import { MasterExportImportView } from "./MasterExportImportView";
 import { getSyncStats, savePlantIdentity, getPlantIdentity, queueForCloudSync } from "../../lib/syncService";
 import {
   BookOpen,
@@ -799,6 +800,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       case "Daftar Pelanggan":
         return (
           <CustomerManagement />
+        );
+
+      case "Export & Import Data":
+        return (
+          <MasterExportImportView />
         );
 
       case "Urutan Mixing":

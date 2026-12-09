@@ -93,9 +93,18 @@ const PrintTicketModal: React.FC<ReprintTicketModalProps> = ({
   const labelBatu1 = qBatu1 ? `Batu 1 / ${qBatu1}` : "Batu 1";
   const labelBatu2 = qBatu2 ? `Batu 2 / ${qBatu2}` : "Batu 2";
 
-  const computeDev = (act: number, tgt: number) => {
-    if (tgt === 0 && act === 0) return 0;
-    return act - tgt;
+  const roundKg = (val: any): number => {
+    if (val === undefined || val === null || isNaN(Number(val))) return 0;
+    return Math.round(Number(val));
+  };
+
+  const formatVal = (val: any) => roundKg(val).toString();
+
+  const computeDev = (act: any, tgt: any) => {
+    const a = roundKg(act);
+    const t = roundKg(tgt);
+    if (t === 0 && a === 0) return 0;
+    return a - t;
   };
 
   const devPasir1 = computeDev(actuals.pasir1, targets.pasir1);
@@ -106,8 +115,9 @@ const PrintTicketModal: React.FC<ReprintTicketModalProps> = ({
   const devAir = computeDev(actuals.air, targets.air);
 
   const formatDev = (val: number) => {
-    if (val === 0) return "0";
-    return val > 0 ? `+${val}` : `${val}`;
+    const rounded = Math.round(val);
+    if (rounded === 0) return "0";
+    return rounded > 0 ? `+${rounded}` : `-${Math.abs(rounded)}`;
   };
 
   const isAutoMode = (log.productionMode || "AUTO").toUpperCase() === "AUTO";
@@ -308,38 +318,38 @@ const PrintTicketModal: React.FC<ReprintTicketModalProps> = ({
               <tbody>
                 <tr className="border-b border-slate-400">
                   <td className="border-r border-slate-400 p-1.5 font-bold text-left">{labelPasir1}</td>
-                  <td className="border-r border-slate-400 p-1.5 font-mono text-center">{targets.pasir1}</td>
-                  <td className="border-r border-slate-400 p-1.5 font-mono text-center">{actuals.pasir1}</td>
+                  <td className="border-r border-slate-400 p-1.5 font-mono text-center">{formatVal(targets.pasir1)}</td>
+                  <td className="border-r border-slate-400 p-1.5 font-mono text-center">{formatVal(actuals.pasir1)}</td>
                   <td className={`p-1.5 font-mono font-bold text-center ${devPasir1 !== 0 ? "text-red-650" : ""}`}>{formatDev(devPasir1)}</td>
                 </tr>
                 <tr className="border-b border-slate-400">
                   <td className="border-r border-slate-400 p-1.5 font-bold text-left">{labelPasir2}</td>
-                  <td className="border-r border-slate-400 p-1.5 font-mono text-center">{targets.pasir2}</td>
-                  <td className="border-r border-slate-400 p-1.5 font-mono text-center">{actuals.pasir2}</td>
+                  <td className="border-r border-slate-400 p-1.5 font-mono text-center">{formatVal(targets.pasir2)}</td>
+                  <td className="border-r border-slate-400 p-1.5 font-mono text-center">{formatVal(actuals.pasir2)}</td>
                   <td className={`p-1.5 font-mono font-bold text-center ${devPasir2 !== 0 ? "text-red-520" : ""}`}>{formatDev(devPasir2)}</td>
                 </tr>
                 <tr className="border-b border-slate-400">
                   <td className="border-r border-slate-400 p-1.5 font-bold text-left">{labelBatu1}</td>
-                  <td className="border-r border-slate-400 p-1.5 font-mono text-center">{targets.batu1}</td>
-                  <td className="border-r border-slate-400 p-1.5 font-mono text-center">{actuals.batu1}</td>
+                  <td className="border-r border-slate-400 p-1.5 font-mono text-center">{formatVal(targets.batu1)}</td>
+                  <td className="border-r border-slate-400 p-1.5 font-mono text-center">{formatVal(actuals.batu1)}</td>
                   <td className={`p-1.5 font-mono font-bold text-center ${devBatu1 !== 0 ? "text-red-520" : ""}`}>{formatDev(devBatu1)}</td>
                 </tr>
                 <tr className="border-b border-slate-400">
                   <td className="border-r border-slate-400 p-1.5 font-bold text-left">{labelBatu2}</td>
-                  <td className="border-r border-slate-400 p-1.5 font-mono text-center">{targets.batu2}</td>
-                  <td className="border-r border-slate-400 p-1.5 font-mono text-center">{actuals.batu2}</td>
+                  <td className="border-r border-slate-400 p-1.5 font-mono text-center">{formatVal(targets.batu2)}</td>
+                  <td className="border-r border-slate-400 p-1.5 font-mono text-center">{formatVal(actuals.batu2)}</td>
                   <td className={`p-1.5 font-mono font-bold text-center ${devBatu2 !== 0 ? "text-red-520" : ""}`}>{formatDev(devBatu2)}</td>
                 </tr>
                 <tr className="border-b border-slate-400">
                   <td className="border-r border-slate-400 p-1.5 font-bold text-left">Semen (Cement)</td>
-                  <td className="border-r border-slate-400 p-1.5 font-mono text-center">{targets.semen}</td>
-                  <td className="border-r border-slate-400 p-1.5 font-mono text-center">{actuals.semen}</td>
+                  <td className="border-r border-slate-400 p-1.5 font-mono text-center">{formatVal(targets.semen)}</td>
+                  <td className="border-r border-slate-400 p-1.5 font-mono text-center">{formatVal(actuals.semen)}</td>
                   <td className={`p-1.5 font-mono font-bold text-center ${devSemen !== 0 ? "text-red-520" : ""}`}>{formatDev(devSemen)}</td>
                 </tr>
                 <tr>
                   <td className="border-r border-slate-400 p-1.5 font-bold text-left">Air (Water)</td>
-                  <td className="border-r border-slate-400 p-1.5 font-mono text-center">{targets.air}</td>
-                  <td className="border-r border-slate-400 p-1.5 font-mono text-center">{actuals.air}</td>
+                  <td className="border-r border-slate-400 p-1.5 font-mono text-center">{formatVal(targets.air)}</td>
+                  <td className="border-r border-slate-400 p-1.5 font-mono text-center">{formatVal(actuals.air)}</td>
                   <td className={`p-1.5 font-mono font-bold text-center ${devAir !== 0 ? "text-red-520" : ""}`}>{formatDev(devAir)}</td>
                 </tr>
               </tbody>

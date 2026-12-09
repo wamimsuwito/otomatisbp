@@ -47,6 +47,13 @@
  * C. INPUT SENSOR ANALOG
  * - Pin A0 : Non-invasive AC Current Transformer (CT) - Ampere Mixer (Skala Linear)
  * - Pin A1 : Air Compressor Pressure Transducer (0-1.2 MPa / Skala 0.5V-4.5V = 0-150 PSI)
+ *
+ * C2. RFID READER OUTDOOR ZKTECO KR500E (WIEGAND 26-BIT / 34-BIT)
+ * - Pin A8 (D62 / PCINT16) : Kabel HIJAU  (DATA 0 / D0) dari KR500E
+ * - Pin A9 (D63 / PCINT17) : Kabel PUTIH  (DATA 1 / D1) dari KR500E
+ * - Pin A10 (D64)          : Kabel COKELAT/KUNING (External LED Control - Aktif LOW) [Opsional]
+ * - Pin A11 (D65)          : Kabel BIRU   (External Buzzer Control - Aktif LOW) [Opsional]
+ * - Power KR500E           : Kabel MERAH ke +12V DC, Kabel HITAM ke GND 12V & GND Arduino Mega!
  * 
  * D. OUTPUT MODUL RELAY (LOW-LEVEL TRIGGER / AKTIF LOW: ON = LOW, OFF = HIGH)
  * - Pin 22 : Relay 5  (Pintu Pasir 1 Gate)
@@ -111,6 +118,30 @@ bool currentStates[NUM_RELAYS] = {false};
 // LED Indikator Onboard
 const int LED_INDICATOR = 13;
 
+// --- RFID READER ZKTECO KR500E (WIEGAND 26/34-BIT VIA PIN CHANGE INTERRUPT PORTK) ---
+const int RFID_D0_PIN = A8;      // PK0 (PCINT16) -> Kabel Hijau KR500E
+const int RFID_D1_PIN = A9;      // PK1 (PCINT17) -> Kabel Putih KR500E
+const int RFID_LED_PIN = A10;    // External LED Hijau KR500E (Aktif LOW)
+const int RFID_BUZZER_PIN = A11; // External Buzzer KR500E (Aktif LOW)
+
+volatile uint64_t wgRawBits = 0;
+volatile uint8_t wgBitCount = 0;
+volatile unsigned long wgLastPulseMs = 0;
+volatile uint8_t wgPrevPortK = 0xFF;
+
+unsigned long rfidLastCardCode = 0;
+unsigned long rfidLastSentMs = 0;
+const unsigned long RFID_DEBOUNCE_MS = 1800; // Cegah dobel baca dalam 1.8 detik
+
+// Feedback non-blocking LED & Buzzer KR500E saat menerima perintah RFID_ACK:OK / RFID_ACK:ERR
+const unsigned long RFID_LED_OK_DURATION_MS = 10000UL; // LED Hijau menyala 10 detik saat kartu sukses terbaca
+bool rfidLedActive = false;
+unsigned long rfidLedOnAtMs = 0;
+uint8_t rfidBeepPulsesLeft = 0;
+bool rfidBeepStateOn = false;
+unsigned long rfidBeepNextToggleMs = 0;
+unsigned int rfidBeepStepMs = 90;
+
 // Safety Watchdog (Otomatis MATI jika koneksi terputus)
 unsigned long lastHeartbeatTime = 0;
 const unsigned long TIMEOUT_THRESHOLD_MS = 5000; // 5 Detik
@@ -118,6 +149,136 @@ const unsigned long TIMEOUT_THRESHOLD_MS = 5000; // 5 Detik
 // Non-blocking Telemetry Interval
 unsigned long lastTelemetryTime = 0;
 const unsigned long TELEMETRY_INTERVAL_MS = 200; // Transmisi data 5 kali per detik (5 Hz)
+
+// Interrupt Service Routine untuk Pin Change PORTK (A8 = bit 0 / D0, A9 = bit 1 / D1)
+ISR(PCINT2_vect) {
+  uint8_t curPortK = PINK;
+  uint8_t falling = wgPrevPortK & (~curPortK);
+  wgPrevPortK = curPortK;
+
+  if (falling & (1 << 0)) {
+    // D0 falling edge -> bit 0
+    if (wgBitCount < 64) {
+      wgRawBits = (wgRawBits << 1);
+      wgBitCount++;
+    }
+    wgLastPulseMs = millis();
+  } else if (falling & (1 << 1)) {
+    // D1 falling edge -> bit 1
+    if (wgBitCount < 64) {
+      wgRawBits = (wgRawBits << 1) | 1ULL;
+      wgBitCount++;
+    }
+    wgLastPulseMs = millis();
+  }
+}
+
+void triggerRfidFeedback(bool isOk) {
+  unsigned long now = millis();
+  if (isOk) {
+    // Nyalakan LED Hijau selama 10 detik penuh (non-blocking) + 2x beep konfirmasi singkat
+    digitalWrite(RFID_LED_PIN, LOW);
+    rfidLedActive = true;
+    rfidLedOnAtMs = now;
+    rfidBeepStepMs = 90;
+    rfidBeepPulsesLeft = 2;
+  } else {
+    // Kartu belum terdaftar: matikan LED hijau + 3x beep cepat
+    digitalWrite(RFID_LED_PIN, HIGH);
+    rfidLedActive = false;
+    rfidBeepStepMs = 70;
+    rfidBeepPulsesLeft = 3;
+  }
+  digitalWrite(RFID_BUZZER_PIN, LOW);
+  rfidBeepStateOn = true;
+  rfidBeepNextToggleMs = now + rfidBeepStepMs;
+}
+
+void stepRfidFeedback() {
+  unsigned long now = millis();
+  if (rfidLedActive && (now - rfidLedOnAtMs >= RFID_LED_OK_DURATION_MS)) {
+    digitalWrite(RFID_LED_PIN, HIGH);
+    rfidLedActive = false;
+  }
+  if (rfidBeepPulsesLeft > 0 && (long)(now - rfidBeepNextToggleMs) >= 0) {
+    if (rfidBeepStateOn) {
+      digitalWrite(RFID_BUZZER_PIN, HIGH);
+      rfidBeepStateOn = false;
+      rfidBeepPulsesLeft--;
+      if (rfidBeepPulsesLeft > 0) {
+        rfidBeepNextToggleMs = now + rfidBeepStepMs;
+      }
+    } else {
+      digitalWrite(RFID_BUZZER_PIN, LOW);
+      rfidBeepStateOn = true;
+      rfidBeepNextToggleMs = now + rfidBeepStepMs;
+    }
+  }
+}
+
+void checkAndProcessWiegandRfid() {
+  uint8_t bits = 0;
+  uint64_t raw = 0;
+  unsigned long lastPulse = 0;
+
+  noInterrupts();
+  bits = wgBitCount;
+  lastPulse = wgLastPulseMs;
+  if (bits > 0 && (millis() - lastPulse) > 25) {
+    raw = wgRawBits;
+    wgBitCount = 0;
+    wgRawBits = 0;
+  } else {
+    bits = 0;
+  }
+  interrupts();
+
+  if (bits == 0) return;
+
+  unsigned long cardCode = 0;
+  unsigned int facilityCode = 0;
+  unsigned int cardNumber = 0;
+  bool validFrame = false;
+
+  if (bits == 26) {
+    // Standar Wiegand 26-bit (ZKTeco KR500E 125 kHz): [1 parity genap][8-bit FC][16-bit Card][1 parity ganjil]
+    unsigned long data24 = (unsigned long)((raw >> 1) & 0xFFFFFFUL);
+    facilityCode = (unsigned int)((data24 >> 16) & 0xFF);
+    cardNumber = (unsigned int)(data24 & 0xFFFF);
+    cardCode = data24;
+    validFrame = (cardCode > 0);
+  } else if (bits == 34) {
+    // Standar Wiegand 34-bit (opsional jika memakai KR500M 13.56 MHz)
+    unsigned long data32 = (unsigned long)((raw >> 1) & 0xFFFFFFFFUL);
+    facilityCode = (unsigned int)((data32 >> 16) & 0xFFFF);
+    cardNumber = (unsigned int)(data32 & 0xFFFF);
+    cardCode = data32;
+    validFrame = (cardCode > 0);
+  }
+
+  if (!validFrame) return;
+
+  unsigned long now = millis();
+  if (cardCode == rfidLastCardCode && (now - rfidLastSentMs) < RFID_DEBOUNCE_MS) {
+    return;
+  }
+  rfidLastCardCode = cardCode;
+  rfidLastSentMs = now;
+
+  // Format 10 digit nol-di-depan (standar nomor cetak kartu 125 kHz EM4100/TK4100)
+  char rfidBuf[16];
+  snprintf(rfidBuf, sizeof(rfidBuf), "%010lu", cardCode);
+
+  Serial.print("{\"rfid\":\"");
+  Serial.print(rfidBuf);
+  Serial.print("\",\"rfid_bits\":");
+  Serial.print(bits);
+  Serial.print(",\"rfid_fc\":");
+  Serial.print(facilityCode);
+  Serial.print(",\"rfid_num\":");
+  Serial.print(cardNumber);
+  Serial.println("}");
+}
 
 void setup() {
   // Inisialisasi komunikasi Serial dengan Baud Rate tinggi
@@ -135,6 +296,19 @@ void setup() {
   // Konfigurasi Pin Sensor Keberadaan Truk (A4) & Tombol Driver (A5) sebagai INPUT_PULLUP
   pinMode(A4, INPUT_PULLUP);
   pinMode(A5, INPUT_PULLUP);
+
+  // Konfigurasi Pin RFID Reader ZKTeco KR500E (Wiegand D0=A8, D1=A9, LED=A10, Buzzer=A11)
+  pinMode(RFID_D0_PIN, INPUT_PULLUP);
+  pinMode(RFID_D1_PIN, INPUT_PULLUP);
+  digitalWrite(RFID_LED_PIN, HIGH);
+  pinMode(RFID_LED_PIN, OUTPUT);
+  digitalWrite(RFID_BUZZER_PIN, HIGH);
+  pinMode(RFID_BUZZER_PIN, OUTPUT);
+
+  // Aktifkan Hardware Pin Change Interrupt PORTK (PCINT16=A8 & PCINT17=A9)
+  wgPrevPortK = PINK;
+  PCICR |= (1 << PCIE2);
+  PCMSK2 |= (1 << PCINT16) | (1 << PCINT17);
   
   // Konfigurasi Panel Tombol Fisik berkabel dengan Resistor Pull-Up Internal
   for (int i = 0; i < NUM_BUTTONS; i++) {
@@ -150,6 +324,7 @@ void setup() {
   Serial.println("ARDUINO MEGA 2560 BATCHING PLANT CONTROLLER READY: OK");
   Serial.print("PIN CONFIGURATION: 22 TO 53. TOTAL RELAY: ");
   Serial.println(NUM_RELAYS);
+  Serial.println("RFID WIEGAND KR500E READY ON PIN A8 (D0) & A9 (D1)");
 }
 
 // Buffer penerimaan serial non-blocking agar respon relay 0ms tanpa delay readStringUntil
@@ -163,6 +338,18 @@ void processSerialCommand(String inputLine) {
   if (inputLine == "PING_HB" || inputLine.startsWith("PING")) {
     lastHeartbeatTime = millis(); // Segarkan watchdog timer dari heartbeat HMI
     Serial.println("PONG_HB");
+    return;
+  }
+
+  if (inputLine == "RFID_ACK:OK") {
+    lastHeartbeatTime = millis();
+    triggerRfidFeedback(true);
+    return;
+  }
+
+  if (inputLine == "RFID_ACK:ERR") {
+    lastHeartbeatTime = millis();
+    triggerRfidFeedback(false);
     return;
   }
 
@@ -192,6 +379,10 @@ void loop() {
     delay(100);
     return;
   }
+
+  // --- PROSES PEMBACAAN KARTU RFID WIEGAND KR500E & FEEDBACK LED/BUZZER ---
+  checkAndProcessWiegandRfid();
+  stepRfidFeedback();
 
   // --- KOMUNIKASI SERIAL USB (NON-BLOCKING): TERIMA PERINTAH DARI HMI ---
   while (Serial.available() > 0) {

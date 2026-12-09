@@ -54,10 +54,7 @@ export const JogingMaterial: React.FC = () => {
 
   const isJogRowActive = (row: JogingRow): boolean => {
     const target = parseFloat(row.targetPercent as string) || 0;
-    const jeda = parseFloat(row.jeda as string) || 0;
-    const onTime = parseFloat(row.onTime as string) || 0;
-    const offTime = parseFloat(row.offTime as string) || 0;
-    return target > 0 || jeda > 0 || onTime > 0 || offTime > 0;
+    return target > 0 && target < 99.9;
   };
 
   const handleInputChange = (index: number, key: keyof JogingRow, valStr: string) => {
@@ -71,7 +68,7 @@ export const JogingMaterial: React.FC = () => {
     // Save changes to localStorage in real-time, converting empty string / invalid inputs to 0
     const storedData = next.map(item => ({
       material: item.material,
-      targetPercent: item.targetPercent === "" ? 0 : (parseFloat(item.targetPercent as string) || 0),
+      targetPercent: item.targetPercent === "" ? 0 : Math.min(100, Math.max(0, parseFloat(item.targetPercent as string) || 0)),
       jeda: item.jeda === "" ? 0 : (parseFloat(item.jeda as string) || 0),
       onTime: item.onTime === "" ? 0 : (parseFloat(item.onTime as string) || 0),
       offTime: item.offTime === "" ? 0 : (parseFloat(item.offTime as string) || 0),
@@ -79,6 +76,7 @@ export const JogingMaterial: React.FC = () => {
     }));
     
     localStorage.setItem("batching_plant_joging_settings", JSON.stringify(storedData));
+    window.dispatchEvent(new Event("jogging_settings_updated"));
   };
 
   const handleSave = () => {
@@ -87,13 +85,14 @@ export const JogingMaterial: React.FC = () => {
       // Force write clean numeric data on manual save
       const storedData = data.map(item => ({
         material: item.material,
-        targetPercent: item.targetPercent === "" ? 0 : (parseFloat(item.targetPercent as string) || 0),
+        targetPercent: item.targetPercent === "" ? 0 : Math.min(100, Math.max(0, parseFloat(item.targetPercent as string) || 0)),
         jeda: item.jeda === "" ? 0 : (parseFloat(item.jeda as string) || 0),
         onTime: item.onTime === "" ? 0 : (parseFloat(item.onTime as string) || 0),
         offTime: item.offTime === "" ? 0 : (parseFloat(item.offTime as string) || 0),
         tolerance: item.tolerance === "" ? 0 : (parseFloat(item.tolerance as string) || 0),
       }));
       localStorage.setItem("batching_plant_joging_settings", JSON.stringify(storedData));
+      window.dispatchEvent(new Event("jogging_settings_updated"));
       // Re-hydrate state to clear empty strings to clean "0"
       setData(storedData);
       
@@ -179,13 +178,11 @@ export const JogingMaterial: React.FC = () => {
                                 {row.material}
                               </span>
                               <span className={`text-[8.5px] font-mono font-black uppercase tracking-wider mt-0.5 ${
-                                isActive ? "text-[#00ffd0]" : "text-slate-500"
+                                isActive ? "text-[#00ffd0]" : "text-amber-400"
                               }`}>
                                 {isActive
-                                  ? "● Jogging Active"
-                                  : (parseFloat(row.tolerance as string) || 0) > 0
-                                    ? `○ Jogging Off (Cut-Off -${parseFloat(row.tolerance as string)} Kg)`
-                                    : "○ Jogging Off"}
+                                  ? `● Trigger ${parseFloat(row.targetPercent as string) || 0}% + Jogging`
+                                  : "○ Trigger 0% → Auto-Stop 99.9%"}
                               </span>
                             </div>
                           </td>
@@ -257,7 +254,7 @@ export const JogingMaterial: React.FC = () => {
               <div>
                 <span className="text-[9px] font-sans font-black text-amber-400 uppercase tracking-wider block">INFO PENGATURAN IN-FLIGHT MATERIAL</span>
                 <span className="text-[8.5px] font-mono text-slate-400 uppercase">
-                  Semakin kecil Target %, semakin cepat main gate tertutup untuk mengurangi over-shot berat. Jika kolom Target (%), Jeda, ON Pulse, dan OFF Delay dikosongkan / diisi 0, fitur joging dianggap nonaktif dan penimbangan langsung berjalan hingga (Target - Toleransi) lalu relay otomatis OFF.
+                  Semakin kecil Target (Trigger %), semakin cepat main gate tertutup lalu dilanjut jogging. Jika Target (Trigger %) diisi 0, aplikasi membaca 99.9% dan penimbangan otomatis berhenti saat mencapai 99.9% target tanpa jogging.
                 </span>
               </div>
             </div>

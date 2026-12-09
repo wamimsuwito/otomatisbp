@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo } from "react";
-import { X, AlertTriangle, ChevronDown } from "lucide-react";
+import { X, AlertTriangle, ChevronDown, Radio } from "lucide-react";
 import {
   DriverArmadaItem,
   loadDriverArmadaList,
@@ -15,12 +15,22 @@ export interface Recipe {
   targets: Record<string, number>;
 }
 
+export interface StandbyRfidArmada {
+  rfidTag: string;
+  noTm: string;
+  noPolisi: string;
+  namaDriver: string;
+  noKendaraan: string;
+  scannedAt: string;
+}
+
 interface BatchConfigModalProps {
   recipes: Recipe[];
   onClose: () => void;
   siloWeights?: number[];
   jumlahSilo?: number;
   maxMixingCapacity?: number;
+  standbyRfidArmada?: StandbyRfidArmada | null;
   onConfirm: (config: {
     recipe: Recipe;
     volume: number;
@@ -178,6 +188,7 @@ export const BatchConfigModal: React.FC<BatchConfigModalProps> = ({
   siloWeights,
   jumlahSilo = 6,
   maxMixingCapacity = 3.5,
+  standbyRfidArmada = null,
   onConfirm,
 }) => {
   // State variables for fields
@@ -213,9 +224,23 @@ export const BatchConfigModal: React.FC<BatchConfigModalProps> = ({
 
   const [pelanggan, setPelanggan] = useState<string>("");
   const [lokasi, setLokasi] = useState<string>("");
-  const [noTm, setNoTm] = useState<string>("");
-  const [noPolisi, setNoPolisi] = useState<string>("");
-  const [sopir, setSopir] = useState<string>("");
+  const [noTm, setNoTm] = useState<string>(() => standbyRfidArmada?.noTm || "");
+  const [noPolisi, setNoPolisi] = useState<string>(() => standbyRfidArmada?.noPolisi || "");
+  const [sopir, setSopir] = useState<string>(() => standbyRfidArmada?.namaDriver || "");
+  const [rfidFilledSource, setRfidFilledSource] = useState<StandbyRfidArmada | null>(
+    () => standbyRfidArmada || null
+  );
+
+  // Jika kartu RFID baru ditempel saat modal Konfigurasi Batch sedang terbuka, auto-isi bila masih kosong / sebelumnya dari RFID
+  useEffect(() => {
+    if (!standbyRfidArmada) return;
+    if ((!noTm.trim() && !noPolisi.trim() && !sopir.trim()) || rfidFilledSource) {
+      setNoTm(standbyRfidArmada.noTm);
+      setNoPolisi(standbyRfidArmada.noPolisi);
+      setSopir(standbyRfidArmada.namaDriver);
+      setRfidFilledSource(standbyRfidArmada);
+    }
+  }, [standbyRfidArmada]);
 
   // Master data synced from Admin
   const [customerList, setCustomerList] = useState<CustomerItem[]>(() => loadCustomerList());
@@ -570,6 +595,36 @@ export const BatchConfigModal: React.FC<BatchConfigModalProps> = ({
             />
           </div>
 
+          {/* RFID Standby Auto-Fill Indicator */}
+          {rfidFilledSource && (
+            <div className="bg-emerald-950/50 border border-emerald-500/45 rounded-[5px] px-3 py-2 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <Radio size={14} className="text-[#00ffd0] shrink-0 animate-pulse" />
+                <div className="min-w-0">
+                  <div className="text-[9px] font-mono font-black text-[#00ffd0] uppercase tracking-wider">
+                    AUTO-ISI DARI KARTU RFID ({rfidFilledSource.rfidTag})
+                  </div>
+                  <div className="text-[10.5px] font-mono text-emerald-100 truncate">
+                    {rfidFilledSource.noKendaraan} • {rfidFilledSource.namaDriver}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setNoTm("");
+                  setNoPolisi("");
+                  setSopir("");
+                  setRfidFilledSource(null);
+                }}
+                title="Kosongkan isian RFID"
+                className="shrink-0 text-[9px] font-mono font-bold text-slate-400 hover:text-rose-300 px-1.5 py-0.5 rounded border border-slate-700 hover:border-rose-500/50 cursor-pointer uppercase"
+              >
+                Reset
+              </button>
+            </div>
+          )}
+
           {/* Kendaraan: 2 columns side-by-side (No TM & No Polisi) */}
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1.5">
@@ -580,6 +635,7 @@ export const BatchConfigModal: React.FC<BatchConfigModalProps> = ({
                 value={noTm}
                 onChange={(val) => {
                   setNoTm(val);
+                  setRfidFilledSource(null);
                   const exact = driverArmadaList.find(
                     (d) => d.noTm.trim().toLowerCase() === val.trim().toLowerCase()
                   );
@@ -590,6 +646,7 @@ export const BatchConfigModal: React.FC<BatchConfigModalProps> = ({
                 }}
                 options={noTmOptions}
                 onSelectOption={(opt) => {
+                  setRfidFilledSource(null);
                   if (opt.raw) {
                     setNoTm(opt.raw.noTm);
                     setNoPolisi(opt.raw.noPolisi);
@@ -610,6 +667,7 @@ export const BatchConfigModal: React.FC<BatchConfigModalProps> = ({
                 value={noPolisi}
                 onChange={(val) => {
                   setNoPolisi(val);
+                  setRfidFilledSource(null);
                   const exact = driverArmadaList.find(
                     (d) => d.noPolisi.trim().toLowerCase() === val.trim().toLowerCase()
                   );
@@ -620,6 +678,7 @@ export const BatchConfigModal: React.FC<BatchConfigModalProps> = ({
                 }}
                 options={noPolisiOptions}
                 onSelectOption={(opt) => {
+                  setRfidFilledSource(null);
                   if (opt.raw) {
                     setNoPolisi(opt.raw.noPolisi);
                     setNoTm(opt.raw.noTm);
@@ -640,9 +699,13 @@ export const BatchConfigModal: React.FC<BatchConfigModalProps> = ({
             </label>
             <SearchableDropdown<DriverArmadaItem>
               value={sopir}
-              onChange={(val) => setSopir(val)}
+              onChange={(val) => {
+                setSopir(val);
+                setRfidFilledSource(null);
+              }}
               options={sopirOptions}
               onSelectOption={(opt) => {
+                setRfidFilledSource(null);
                 setSopir(opt.raw?.namaDriver || opt.value);
                 if (opt.raw && !noTm.trim() && !noPolisi.trim()) {
                   setNoTm(opt.raw.noTm);
