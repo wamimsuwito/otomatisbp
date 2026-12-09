@@ -35,7 +35,8 @@ import {
   Clock,
   Sliders,
   Usb,
-  Save
+  Save,
+  StickyNote
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { LoginModal } from "./components/admin/LoginModal";
@@ -43,6 +44,7 @@ import { LoginPortal } from "./components/admin/LoginPortal";
 import { AdminDashboard } from "./components/admin/AdminDashboard";
 import { TabletPage } from "./components/admin/TabletPage";
 import { MimicControlPanel } from "./components/MimicControlPanel";
+import { AdminProduksiStickyNote } from "./components/AdminProduksiStickyNote";
 import { MixingSequence } from "./components/admin/MixingSequenceConfig";
 import { BatchConfigModal } from "./components/BatchConfigModal";
 import { MoistureControlModal } from "./components/MoistureControlModal";
@@ -183,10 +185,124 @@ const INITIAL_SCALES: Record<MaterialType, ScaleData> = {
 const normalizeMutuName = (name?: string) => String(name || '').replace(/^\s*beton\s+/i, '').trim();
 
 const RECIPES: Recipe[] = [
-  { id: 'k225', name: 'K225', targets: { pasir: 400, batu: 400, semen: 300, air: 150 } },
-  { id: 'k250', name: 'K250', targets: { pasir: 425, batu: 425, semen: 350, air: 160 } },
-  { id: 'k300', name: 'K300', targets: { pasir: 450, batu: 450, semen: 400, air: 180 } },
+  {
+    id: 'k225',
+    name: 'K225',
+    targets: { pasir: 400, batu: 400, semen: 300, air: 150 },
+    jobMixDetails: { id: 'jmf-default-k225', mutuBeton: 'K225', pasir1: 400, pasir2: 0, batu1: 400, batu2: 0, semen: 300, air: 150, additive: 0 }
+  },
+  {
+    id: 'k250',
+    name: 'K250',
+    targets: { pasir: 425, batu: 425, semen: 350, air: 160 },
+    jobMixDetails: { id: 'jmf-default-k250', mutuBeton: 'K250', pasir1: 425, pasir2: 0, batu1: 425, batu2: 0, semen: 350, air: 160, additive: 0 }
+  },
+  {
+    id: 'k300',
+    name: 'K300',
+    targets: { pasir: 450, batu: 450, semen: 400, air: 180 },
+    jobMixDetails: { id: 'jmf-default-k300', mutuBeton: 'K300', pasir1: 450, pasir2: 0, batu1: 450, batu2: 0, semen: 400, air: 180, additive: 0 }
+  },
 ];
+
+const parseSafeJmfNumber = (val: any): number => {
+  if (val === undefined || val === null || val === '') return 0;
+  const num = Number(val);
+  return Number.isFinite(num) && num > 0 ? num : 0;
+};
+
+const loadLatestRecipesFromStorage = (): Recipe[] => {
+  try {
+    const savedJmfRaw = localStorage.getItem('batching_plant_jmf_list');
+    if (savedJmfRaw) {
+      const parsedJmf = JSON.parse(savedJmfRaw);
+      if (Array.isArray(parsedJmf) && parsedJmf.length > 0) {
+        return parsedJmf.map((jmf: any) => {
+          const cleanMutu = normalizeMutuName(jmf.mutuBeton) || String(jmf.mutuBeton || '').trim();
+          const p1 = parseSafeJmfNumber(jmf.pasir1);
+          const p2 = parseSafeJmfNumber(jmf.pasir2);
+          const b1 = parseSafeJmfNumber(jmf.batu1);
+          const b2 = parseSafeJmfNumber(jmf.batu2);
+          const semen = parseSafeJmfNumber(jmf.semen);
+          const air = parseSafeJmfNumber(jmf.air);
+          const additive = parseSafeJmfNumber(jmf.additive);
+          return {
+            id: cleanMutu.toLowerCase().replace(/[^a-z0-9]/g, '') || String(jmf.id || 'jmf'),
+            name: cleanMutu || 'JMF',
+            targets: {
+              pasir: p1 + p2,
+              batu: b1 + b2,
+              semen,
+              air,
+            },
+            jobMixDetails: {
+              ...jmf,
+              mutuBeton: cleanMutu,
+              pasir1: p1,
+              pasir2: p2,
+              batu1: b1,
+              batu2: b2,
+              semen,
+              air,
+              additive,
+            },
+          };
+        });
+      }
+    }
+  } catch (_e) {}
+
+  try {
+    const saved = localStorage.getItem('batching_plant_recipes_data_scada');
+    if (saved) {
+      const parsed = JSON.parse(saved);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return parsed.map((r: Recipe) => ({ ...r, name: normalizeMutuName(r.name) || r.name }));
+      }
+    }
+  } catch (_e) {}
+
+  return RECIPES;
+};
+
+const resolveRecipeAggregateTargets = (recipe?: Recipe | null) => {
+  if (!recipe) {
+    return { pasir1: 0, pasir2: 0, batu1: 0, batu2: 0 };
+  }
+
+  let savedJmf = recipe.jobMixDetails;
+  if (!savedJmf) {
+    const latestList = loadLatestRecipesFromStorage();
+    const normName = normalizeMutuName(recipe.name).toLowerCase().replace(/[^a-z0-9]/g, '');
+    const normId = String(recipe.id || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    const matched = latestList.find((r) => {
+      const rId = String(r.id || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+      const rName = normalizeMutuName(r.name).toLowerCase().replace(/[^a-z0-9]/g, '');
+      return (normId && rId === normId) || (normName && rName === normName);
+    });
+    if (matched?.jobMixDetails) {
+      savedJmf = matched.jobMixDetails;
+    }
+  }
+
+  const rawP1 = savedJmf?.pasir1 ?? (recipe as any)?.pasir1;
+  const rawP2 = savedJmf?.pasir2 ?? (recipe as any)?.pasir2;
+  const rawB1 = savedJmf?.batu1 ?? (recipe as any)?.batu1;
+  const rawB2 = savedJmf?.batu2 ?? (recipe as any)?.batu2;
+
+  const hasPasirDetail = rawP1 !== undefined || rawP2 !== undefined;
+  const hasBatuDetail = rawB1 !== undefined || rawB2 !== undefined;
+
+  const totalPasir = parseSafeJmfNumber(recipe.targets?.pasir);
+  const totalBatu = parseSafeJmfNumber(recipe.targets?.batu);
+
+  const pasir1 = hasPasirDetail ? parseSafeJmfNumber(rawP1) : totalPasir;
+  const pasir2 = hasPasirDetail ? parseSafeJmfNumber(rawP2) : 0;
+  const batu1 = hasBatuDetail ? parseSafeJmfNumber(rawB1) : totalBatu;
+  const batu2 = hasBatuDetail ? parseSafeJmfNumber(rawB2) : 0;
+
+  return { pasir1, pasir2, batu1, batu2 };
+};
 
 const SCALE_CAPACITIES = {
   pasir: 5000,          // Kapasitas loadcell timbangan pasir Mode 1/2 (kg)
@@ -291,14 +407,22 @@ const TargetAndScaleBlock = ({
 };
 
 const FarikaLogo = ({ logoSrc }: { logoSrc?: string }) => {
-  if (logoSrc) {
+  const [imgFailed, setImgFailed] = useState(false);
+  const resolvedSrc = (logoSrc && logoSrc.trim()) ? logoSrc : './farika-logo.png';
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [resolvedSrc]);
+
+  if (!imgFailed) {
     return (
       <div className="w-14 h-14 bg-white rounded-full border border-slate-700 flex items-center justify-center p-0.5 shadow-md relative shrink-0">
         <img 
-          src={logoSrc} 
-          alt="Company Logo" 
+          src={resolvedSrc} 
+          alt="PT. Farika Riau Perkasa" 
           className="w-full h-full rounded-full object-cover bg-white"
           referrerPolicy="no-referrer"
+          onError={() => setImgFailed(true)}
         />
       </div>
     );
@@ -386,6 +510,8 @@ const ScadaDiagram = ({
   setIsAuto,
   moistureControl,
   setMoistureControl,
+  pasirMoisture = 0,
+  batuMoisture = 0,
   onMoistureClick,
   quarryAggregate,
   setQuarryAggregate,
@@ -415,6 +541,8 @@ const ScadaDiagram = ({
   gateBatuHopperOpen: rawGateBatuHopperOpen = false,
   gateBatu2HopperOpen: rawGateBatu2HopperOpen = false,
   gateSemenHopperOpen: rawGateSemenHopperOpen = false,
+  gateSemen2HopperOpen: rawGateSemen2HopperOpen = false,
+  selectedDumpSemen = 1,
   gateWaterHopperOpen: rawGateWaterHopperOpen = false,
   conveyorBottomActive = false,
   conveyorUpperActive = false,
@@ -429,6 +557,7 @@ const ScadaDiagram = ({
   slump = null,
   relayLogs = [],
   isPaused = false,
+  isPowerOn = false,
   activeSiloSemen = "Silo 3 - 28.290 kg",
   siloWeights = [42150, 35800, 28290, 31400, 19500, 48900],
   jumlahSilo = 6,
@@ -485,6 +614,8 @@ const ScadaDiagram = ({
   setIsAuto: (v: boolean) => void;
   moistureControl: boolean;
   setMoistureControl: (v: boolean) => void;
+  pasirMoisture?: number;
+  batuMoisture?: number;
   onMoistureClick?: () => void;
   quarryAggregate: boolean;
   setQuarryAggregate: (v: boolean) => void;
@@ -514,6 +645,8 @@ const ScadaDiagram = ({
   gateBatuHopperOpen?: boolean;
   gateBatu2HopperOpen?: boolean;
   gateSemenHopperOpen?: boolean;
+  gateSemen2HopperOpen?: boolean;
+  selectedDumpSemen?: 1 | 2;
   gateWaterHopperOpen?: boolean;
   conveyorBottomActive?: boolean;
   conveyorUpperActive?: boolean;
@@ -537,6 +670,7 @@ const ScadaDiagram = ({
   slump?: number | null;
   relayLogs?: { id: string; timestamp: Date; message: string; type: 'on' | 'off' | 'info' | 'done' }[];
   isPaused?: boolean;
+  isPowerOn?: boolean;
   activeSiloSemen?: string;
   siloWeights?: number[];
   jumlahSilo?: number;
@@ -565,6 +699,7 @@ const ScadaDiagram = ({
   const gateBatuHopperOpen = rawGateBatuHopperOpen;
   const gateBatu2HopperOpen = rawGateBatu2HopperOpen;
   const gateSemenHopperOpen = rawGateSemenHopperOpen;
+  const gateSemen2HopperOpen = rawGateSemen2HopperOpen;
   const gateWaterHopperOpen = rawGateWaterHopperOpen;
   const waitingHopperGateOpen = rawWaitingHopperGateOpen;
   const gatePasir1SiloOpen = rawGatePasir1SiloOpen;
@@ -613,6 +748,7 @@ const ScadaDiagram = ({
           gateBatuHopperOpen || 
           gateBatu2HopperOpen ||
           gateSemenHopperOpen || 
+          gateSemen2HopperOpen || 
           gateWaterHopperOpen || 
           waitingHopperGateOpen || 
           (mixerDoorPercent > 0);
@@ -633,7 +769,7 @@ const ScadaDiagram = ({
       }
     }, 200);
     return () => clearInterval(interval);
-  }, [compressorActive, gatePasirHopperOpen, gatePasir2HopperOpen, gateBatuHopperOpen, gateBatu2HopperOpen, gateSemenHopperOpen, gateWaterHopperOpen, waitingHopperGateOpen, mixerDoorPercent]);
+  }, [compressorActive, gatePasirHopperOpen, gatePasir2HopperOpen, gateBatuHopperOpen, gateBatu2HopperOpen, gateSemenHopperOpen, gateSemen2HopperOpen, gateWaterHopperOpen, waitingHopperGateOpen, mixerDoorPercent]);
 
   const [selectedManualDevice, setSelectedManualDevice] = useState<{
     id: string;
@@ -643,10 +779,10 @@ const ScadaDiagram = ({
   } | null>(null);
 
   useEffect(() => {
-    if (isAuto) {
+    if (isAuto || !isPowerOn) {
       setSelectedManualDevice(null);
     }
-  }, [isAuto]);
+  }, [isAuto, isPowerOn]);
 
   const getDeviceStatus = (id: string): boolean => {
     switch (id) {
@@ -654,15 +790,16 @@ const ScadaDiagram = ({
       case 'pasir2': return !!gatePasir2SiloOpen;
       case 'batu1': return !!gateBatu1SiloOpen;
       case 'batu2': return !!gateBatu2SiloOpen;
-      case 'silo1': return !!(screwSemenActive && !gateSemenHopperOpen && activeSiloSemen.includes("Silo 1"));
-      case 'silo2': return !!(screwSemenActive && !gateSemenHopperOpen && activeSiloSemen.includes("Silo 2"));
-      case 'silo3': return !!(screwSemenActive && !gateSemenHopperOpen && activeSiloSemen.includes("Silo 3"));
-      case 'silo4': return !!(screwSemenActive && !gateSemenHopperOpen && activeSiloSemen.includes("Silo 4"));
-      case 'silo5': return !!(screwSemenActive && !gateSemenHopperOpen && activeSiloSemen.includes("Silo 5"));
-      case 'silo6': return !!(screwSemenActive && !gateSemenHopperOpen && activeSiloSemen.includes("Silo 6"));
+      case 'silo1': return !!(screwSemenActive && !(gateSemenHopperOpen || gateSemen2HopperOpen) && activeSiloSemen.includes("Silo 1"));
+      case 'silo2': return !!(screwSemenActive && !(gateSemenHopperOpen || gateSemen2HopperOpen) && activeSiloSemen.includes("Silo 2"));
+      case 'silo3': return !!(screwSemenActive && !(gateSemenHopperOpen || gateSemen2HopperOpen) && activeSiloSemen.includes("Silo 3"));
+      case 'silo4': return !!(screwSemenActive && !(gateSemenHopperOpen || gateSemen2HopperOpen) && activeSiloSemen.includes("Silo 4"));
+      case 'silo5': return !!(screwSemenActive && !(gateSemenHopperOpen || gateSemen2HopperOpen) && activeSiloSemen.includes("Silo 5"));
+      case 'silo6': return !!(screwSemenActive && !(gateSemenHopperOpen || gateSemen2HopperOpen) && activeSiloSemen.includes("Silo 6"));
       case 'valveIsiAir': return !!valveWaterActive;
       case 'dischargeAir': return !!gateWaterHopperOpen;
       case 'dischargeSemen': return !!gateSemenHopperOpen;
+      case 'dischargeSemen2': return !!gateSemen2HopperOpen;
       case 'dischargePasir': return !!gatePasirHopperOpen;
       case 'dischargePasir2': return !!gatePasir2HopperOpen;
       case 'dischargeBatu': return !!gateBatuHopperOpen;
@@ -682,7 +819,7 @@ const ScadaDiagram = ({
   };
 
   const getDeviceHandlers = (id: string, selectSiloIdx?: number) => {
-    if (isAuto) return {};
+    if (isAuto || !isPowerOn) return {};
 
     const isToggle = id === 'conveyorBottom' || id === 'conveyorUpper' || id === 'compressor';
     const isSemiAuto = batchingMode === 'SEMI_AUTO';
@@ -906,7 +1043,7 @@ const ScadaDiagram = ({
   const isBatuActive = isAuto
     ? (isRunning ? (isPaused ? (gateBatu1SiloOpen || gateBatu2SiloOpen || !!joggingBatu1 || !!joggingBatu2) : gateBatuSiloOpen) : false)
     : (gateBatu1SiloOpen || gateBatu2SiloOpen || !!joggingBatu1 || !!joggingBatu2);
-  const isSemen = !gateSemenHopperOpen && (isAuto
+  const isSemen = !(gateSemenHopperOpen || gateSemen2HopperOpen) && (isAuto
     ? (isRunning ? screwSemenActive : false)
     : (screwSemenActive || !!joggingSemen));
   const isAir = isAuto
@@ -950,7 +1087,7 @@ const ScadaDiagram = ({
   const shouldRunParticles = isRunning || 
     gatePasir1SiloOpen || gatePasir2SiloOpen || gateBatu1SiloOpen || gateBatu2SiloOpen || 
     conveyorBottomActive || conveyorUpperActive || 
-    gatePasirHopperOpen || gatePasir2HopperOpen || gateBatuHopperOpen || gateBatu2HopperOpen || gateSemenHopperOpen || gateWaterHopperOpen ||
+    gatePasirHopperOpen || gatePasir2HopperOpen || gateBatuHopperOpen || gateBatu2HopperOpen || gateSemenHopperOpen || gateSemen2HopperOpen || gateWaterHopperOpen ||
     isMixerActiveOrOccupied;
 
   const particleSimStateRef = useRef({
@@ -1312,7 +1449,7 @@ const ScadaDiagram = ({
           const sand1Count = Math.min(8, Math.floor(acc.sand1));
           acc.sand1 -= sand1Count;
           if (sand1Count > 0) {
-            const sandX1 = sim.batchingPlantMode === 'SYSTEM_1' ? 123 : 143;
+            const sandX1 = sim.batchingPlantMode === 'SYSTEM_2' ? 223 : (sim.batchingPlantMode === 'SYSTEM_1' ? 123 : 143);
             for (let i = 0; i < sand1Count; i++) {
               particleIdRef.current += 1;
               nextParticles.push({
@@ -1354,7 +1491,7 @@ const ScadaDiagram = ({
           const stone1Count = Math.min(3, Math.floor(acc.stone1));
           acc.stone1 -= stone1Count;
           if (stone1Count > 0) {
-            const stoneX1 = sim.batchingPlantMode === 'SYSTEM_1' ? 283 : 303;
+            const stoneX1 = sim.batchingPlantMode === 'SYSTEM_2' ? 223 : (sim.batchingPlantMode === 'SYSTEM_1' ? 283 : 303);
             for (let i = 0; i < stone1Count; i++) {
               particleIdRef.current += 1;
               nextParticles.push({
@@ -1743,18 +1880,28 @@ const ScadaDiagram = ({
                   ? 'TIMBANGAN AGGREGATE (BATU)'
                   : 'TIMBANGAN AGGREGATE (PASIR -> BATU)';
 
-              // Calculate individual component targets for System 2 Scale
+              // Calculate individual component targets strictly from Job Mix Formula (no fake 30% fallback)
               const tFactor = parseFloat((activeVolume / (totalCycles || 1)).toFixed(2)) || 1.0;
-              const savedJmf = selectedRecipe?.jobMixDetails;
-              const targetValuePasir1 = savedJmf?.pasir1 || Math.round((selectedRecipe?.targets?.pasir || 400) * 0.7);
-              const targetValuePasir2 = savedJmf?.pasir2 || Math.round((selectedRecipe?.targets?.pasir || 400) * 0.3);
-              const targetValueBatu1 = savedJmf?.batu1 || Math.round((selectedRecipe?.targets?.batu || 400) * 0.7);
-              const targetValueBatu2 = savedJmf?.batu2 || Math.round((selectedRecipe?.targets?.batu || 400) * 0.3);
+              const jmfAggSvg = resolveRecipeAggregateTargets(selectedRecipe);
+              const targetValuePasir1 = jmfAggSvg.pasir1;
+              const targetValuePasir2 = jmfAggSvg.pasir2;
+              const targetValueBatu1 = jmfAggSvg.batu1;
+              const targetValueBatu2 = jmfAggSvg.batu2;
 
-              const adjustedTargetPasir1 = Math.round(targetValuePasir1 * tFactor);
-              const adjustedTargetPasir2 = Math.round(targetValuePasir2 * tFactor);
-              const adjustedTargetBatu1 = Math.round(targetValueBatu1 * tFactor);
-              const adjustedTargetBatu2 = Math.round(targetValueBatu2 * tFactor);
+              const pasirMFactorSvg = moistureControl ? (1 + pasirMoisture / 100) : 1;
+              const batuMFactorSvg = moistureControl ? (1 + batuMoisture / 100) : 1;
+              const adjustedTargetPasir1 = targetValuePasir1 <= 0 ? 0 : Math.round(targetValuePasir1 * tFactor * pasirMFactorSvg);
+              const adjustedTargetPasir2 = targetValuePasir2 <= 0 ? 0 : Math.round(targetValuePasir2 * tFactor * pasirMFactorSvg);
+              const adjustedTargetBatu1 = targetValueBatu1 <= 0 ? 0 : Math.round(targetValueBatu1 * tFactor * batuMFactorSvg);
+              const adjustedTargetBatu2 = targetValueBatu2 <= 0 ? 0 : Math.round(targetValueBatu2 * tFactor * batuMFactorSvg);
+
+              const activeMultiStageSvg = isRunning ? multiStageInfo : null;
+              const svgPs1Target = targetValuePasir1 <= 0 ? 0 : (activeMultiStageSvg ? Math.round(activeMultiStageSvg.pasir.fullSub1) : adjustedTargetPasir1);
+              const svgPs2Target = targetValuePasir2 <= 0 ? 0 : (activeMultiStageSvg ? Math.round(activeMultiStageSvg.pasir.fullSub2) : adjustedTargetPasir2);
+              const svgBt1Target = targetValueBatu1 <= 0 ? 0 : (activeMultiStageSvg ? Math.round(activeMultiStageSvg.batu.fullSub1) : adjustedTargetBatu1);
+              const svgBt2Target = targetValueBatu2 <= 0 ? 0 : (activeMultiStageSvg ? Math.round(activeMultiStageSvg.batu.fullSub2) : adjustedTargetBatu2);
+              const isSandDumpingSys2 = gatePasirHopperOpen || gatePasir2HopperOpen;
+              const isStoneDumpingSys2 = gateBatuHopperOpen || gateBatu2HopperOpen;
               
               return (
                 <g key="accumulative_hopper">
@@ -1788,10 +1935,10 @@ const ScadaDiagram = ({
 
                   {/* Individual targets visual overlay on left and right sides of scale */}
                   <g className="font-sans select-none" fontSize="7.2" fontWeight="black">
-                    <text x="112" y="354" textAnchor="middle" fill="#94a3b8">PS1: <tspan fill="#00ff9c">{multiStageInfo ? multiStageInfo.pasir.fullSub1 : adjustedTargetPasir1}</tspan> kg</text>
-                    <text x="112" y="366" textAnchor="middle" fill="#94a3b8">PS2: <tspan fill="#00ff9c">{multiStageInfo ? multiStageInfo.pasir.fullSub2 : adjustedTargetPasir2}</tspan> kg</text>
-                    <text x="334" y="354" textAnchor="middle" fill="#94a3b8">BT1: <tspan fill="#00ff9c">{multiStageInfo ? multiStageInfo.batu.fullSub1 : adjustedTargetBatu1}</tspan> kg</text>
-                    <text x="334" y="366" textAnchor="middle" fill="#94a3b8">BT2: <tspan fill="#00ff9c">{multiStageInfo ? multiStageInfo.batu.fullSub2 : adjustedTargetBatu2}</tspan> kg</text>
+                    <text x="112" y="354" textAnchor="middle" fill="#94a3b8">PS1: <tspan fill={svgPs1Target > 0 ? "#00ff9c" : "#64748b"}>{svgPs1Target > 0 ? `${svgPs1Target} kg` : '-'}</tspan></text>
+                    <text x="112" y="366" textAnchor="middle" fill="#94a3b8">PS2: <tspan fill={svgPs2Target > 0 ? "#00ff9c" : "#64748b"}>{svgPs2Target > 0 ? `${svgPs2Target} kg` : '-'}</tspan></text>
+                    <text x="334" y="354" textAnchor="middle" fill="#94a3b8">BT1: <tspan fill={svgBt1Target > 0 ? "#00ff9c" : "#64748b"}>{svgBt1Target > 0 ? `${svgBt1Target} kg` : '-'}</tspan></text>
+                    <text x="334" y="366" textAnchor="middle" fill="#94a3b8">BT2: <tspan fill={svgBt2Target > 0 ? "#00ff9c" : "#64748b"}>{svgBt2Target > 0 ? `${svgBt2Target} kg` : '-'}</tspan></text>
                   </g>
                   
                   {/* Sliding Gate Pneumatic mechanism */}
@@ -1815,82 +1962,90 @@ const ScadaDiagram = ({
                     <circle cx={cx} cy="375" r="3.5" fill={isOpen ? theme.flow : theme.red} />
                   </g>
                   
-                  {/* Cascade particles: Fine sand stream + gravel pebbles */}
+                  {/* Cascade particles directly under center gate cx=223 (sand OR stone depending on active gate) */}
                   {isOpen && (
                     <g>
-                      {/* Core fine sand curtain */}
-                      <path
-                        d={`M${cx - 12} 388 L${cx + 12} 388 L${cx + 18} 415 L${cx - 18} 415 Z`}
-                        fill="url(#sand-stream-grad)"
-                        opacity={0.55}
-                      />
-                      {/* Fine sand micro-grains */}
-                      {[...Array(14)].map((_, idx) => {
-                        const sandColors = ['#f0dec2', '#e2c59c', '#d2b48c', '#bfa074', '#9c7e54'];
-                        const seed = ((idx * 5) % 11) / 10 - 0.5;
-                        const startX = cx + seed * 20;
-                        const endX = cx + seed * 32;
-                        return (
-                          <motion.circle
-                            key={`accum-sand-${idx}`}
-                            cx={startX}
-                            cy={389}
-                            r={0.45 + (idx % 3) * 0.22}
-                            fill={sandColors[idx % sandColors.length]}
-                            animate={{ cx: [startX, endX], cy: [389, 415], opacity: [0.95, 0.85, 0.1] }}
-                            transition={{
-                              duration: 0.2 + ((idx % 4) * 0.025),
-                              repeat: Infinity,
-                              delay: idx * 0.02,
-                              ease: 'easeIn'
-                            }}
+                      {(isSandDumpingSys2 || !isStoneDumpingSys2) && (
+                        <>
+                          {/* Core fine sand curtain */}
+                          <path
+                            d={`M${cx - 12} 388 L${cx + 12} 388 L${cx + 18} 415 L${cx - 18} 415 Z`}
+                            fill="url(#sand-stream-grad)"
+                            opacity={0.55}
                           />
-                        );
-                      })}
-                      {/* Angular crushed stone pieces */}
-                      {(() => {
-                        const stoneColors = ['#9ca3af', '#7f8996', '#66717e', '#525b66', '#aeb7c2'];
-                        const stoneShapes = [
-                          '-2.4,-0.8 0.3,-2.6 2.6,-0.5 1.5,2.3 -1.8,2.0',
-                          '-2.7,0.3 -0.8,-2.4 2.1,-1.8 2.4,1.3 -0.5,2.5',
-                          '-2.1,-1.8 1.3,-2.4 2.7,0.5 0.5,2.6 -2.4,1.3',
-                          '-1.6,-2.4 1.9,-1.6 2.5,1.1 0.0,2.7 -2.7,0.5'
-                        ];
-                        return [...Array(8)].map((_, idx) => {
-                          const seed = ((idx * 3) % 7) / 6 - 0.5;
-                          const startX = cx + seed * 22;
-                          const endX = cx + seed * 32;
-                          const startRot = (idx * 53) % 360;
-                          const scale = 0.78 + (idx % 3) * 0.2;
-                          return (
-                            <motion.g
-                              key={`accum-stone-${idx}`}
-                              style={{ transformOrigin: '0px 0px' }}
-                              initial={{ x: startX, y: 389, rotate: startRot, opacity: 1 }}
-                              animate={{
-                                x: [startX, endX],
-                                y: [389, 415],
-                                rotate: [startRot, startRot + (idx % 2 === 0 ? 115 : -90)],
-                                opacity: [1, 0.95, 0.2]
-                              }}
-                              transition={{
-                                duration: 0.22 + ((idx % 4) * 0.03),
-                                repeat: Infinity,
-                                delay: idx * 0.03,
-                                ease: 'easeIn'
-                              }}
-                            >
-                              <polygon
-                                points={stoneShapes[idx % stoneShapes.length]}
-                                transform={`scale(${scale})`}
-                                fill={stoneColors[idx % stoneColors.length]}
-                                stroke="#1e293b"
-                                strokeWidth="0.45"
+                          {/* Fine sand micro-grains */}
+                          {[...Array(14)].map((_, idx) => {
+                            const sandColors = ['#f0dec2', '#e2c59c', '#d2b48c', '#bfa074', '#9c7e54'];
+                            const seed = ((idx * 5) % 11) / 10 - 0.5;
+                            const startX = cx + seed * 20;
+                            const endX = cx + seed * 32;
+                            return (
+                              <motion.circle
+                                key={`accum-sand-${idx}`}
+                                cx={startX}
+                                cy={389}
+                                r={0.45 + (idx % 3) * 0.22}
+                                fill={sandColors[idx % sandColors.length]}
+                                animate={{ cx: [startX, endX], cy: [389, 415], opacity: [0.95, 0.85, 0.1] }}
+                                transition={{
+                                  duration: 0.2 + ((idx % 4) * 0.025),
+                                  repeat: Infinity,
+                                  delay: idx * 0.02,
+                                  ease: 'easeIn'
+                                }}
                               />
-                            </motion.g>
-                          );
-                        });
-                      })()}
+                            );
+                          })}
+                        </>
+                      )}
+                      {isStoneDumpingSys2 && (
+                        <>
+                          {/* Angular crushed stone pieces */}
+                          {(() => {
+                            const stoneColors = ['#9ca3af', '#7f8996', '#66717e', '#525b66', '#aeb7c2'];
+                            const stoneShapes = [
+                              '-2.4,-0.8 0.3,-2.6 2.6,-0.5 1.5,2.3 -1.8,2.0',
+                              '-2.7,0.3 -0.8,-2.4 2.1,-1.8 2.4,1.3 -0.5,2.5',
+                              '-2.1,-1.8 1.3,-2.4 2.7,0.5 0.5,2.6 -2.4,1.3',
+                              '-1.6,-2.4 1.9,-1.6 2.5,1.1 0.0,2.7 -2.7,0.5'
+                            ];
+                            return [...Array(10)].map((_, idx) => {
+                              const seed = ((idx * 3) % 7) / 6 - 0.5;
+                              const startX = cx + seed * 22;
+                              const endX = cx + seed * 32;
+                              const startRot = (idx * 53) % 360;
+                              const scale = 0.78 + (idx % 3) * 0.2;
+                              return (
+                                <motion.g
+                                  key={`accum-stone-${idx}`}
+                                  style={{ transformOrigin: '0px 0px' }}
+                                  initial={{ x: startX, y: 389, rotate: startRot, opacity: 1 }}
+                                  animate={{
+                                    x: [startX, endX],
+                                    y: [389, 415],
+                                    rotate: [startRot, startRot + (idx % 2 === 0 ? 115 : -90)],
+                                    opacity: [1, 0.95, 0.2]
+                                  }}
+                                  transition={{
+                                    duration: 0.22 + ((idx % 4) * 0.03),
+                                    repeat: Infinity,
+                                    delay: idx * 0.03,
+                                    ease: 'easeIn'
+                                  }}
+                                >
+                                  <polygon
+                                    points={stoneShapes[idx % stoneShapes.length]}
+                                    transform={`scale(${scale})`}
+                                    fill={stoneColors[idx % stoneColors.length]}
+                                    stroke="#1e293b"
+                                    strokeWidth="0.45"
+                                  />
+                                </motion.g>
+                              );
+                            });
+                          })()}
+                        </>
+                      )}
                     </g>
                   )}
                 </g>
@@ -2368,7 +2523,7 @@ const ScadaDiagram = ({
             const isThisSiloSelected = isAuto 
               ? (selectedSiloNumber === (i + 1))
               : (siloMatchLocal?.[1] === String(i + 1));
-            const isThisSiloActive = !gateSemenHopperOpen && (isAuto
+            const isThisSiloActive = !(gateSemenHopperOpen || gateSemen2HopperOpen) && (isAuto
               ? (isSemen && isThisSiloSelected)
               : ((screwSemenActive || !!joggingSemen) && isThisSiloSelected));
             const weightVal = siloWeights[i] ?? 0;
@@ -2580,7 +2735,7 @@ const ScadaDiagram = ({
           })()}
 
           {/* Incoming Cement Pouring Flow Stream when screw conveyor or jog is active */}
-          {!gateSemenHopperOpen && (screwSemenActive || isSemen || !!joggingSemen) && (
+          {!(gateSemenHopperOpen || gateSemen2HopperOpen) && (screwSemenActive || isSemen || !!joggingSemen) && (
             <g>
               {[...Array(6)].map((_, idx) => (
                 <motion.circle
@@ -2637,58 +2792,68 @@ const ScadaDiagram = ({
               : `${Math.round((scales.semen.actual / (scaleCapacities.semen || 2000)) * 100)}%`}
           </text>
           
-          <g 
-            className={!isAuto ? "cursor-pointer select-none" : ""}
-            {...getDeviceHandlers('dischargeSemen')}
-          >
-            <circle cx="672.5" cy="296" r="6" fill="#0a0f14" stroke={theme.outline} strokeWidth="1" />
-            <circle cx="672.5" cy="296" r="4" fill={gateSemenHopperOpen ? theme.flow : theme.red} />
-          </g>
-          
-          {/* Output to mixer - Hanya pipa yang berkedip saat aktif */}
-          {/* 1. Base Pipe casing */}
-          <path 
-            d="M672.5 296 V320"
-            fill="none" 
-            stroke={gateSemenHopperOpen ? "#00ffd0" : "#10b981"} 
-            strokeWidth={gateSemenHopperOpen ? "4" : "3"} 
-            strokeLinecap="round" 
-            strokeLinejoin="round" 
-            opacity={gateSemenHopperOpen ? "0.95" : "0.35"}
-            className={gateSemenHopperOpen ? "animate-pulse" : ""}
-          />
+          {(() => {
+            const anySemenDumpOpen = !!(gateSemenHopperOpen || gateSemen2HopperOpen);
+            const activeSemenHandlerKey = (batchingPlantMode === 'SYSTEM_1' || batchingPlantMode === 'SYSTEM_2') && selectedDumpSemen === 2 ? 'dischargeSemen2' : 'dischargeSemen';
+            return (
+              <>
+                <g 
+                  className={!isAuto ? "cursor-pointer select-none" : ""}
+                  {...getDeviceHandlers(activeSemenHandlerKey)}
+                >
+                  <circle cx="672.5" cy="296" r="6" fill="#0a0f14" stroke={theme.outline} strokeWidth="1" />
+                  <circle cx="672.5" cy="296" r="4" fill={anySemenDumpOpen ? theme.flow : theme.red} />
+                </g>
+                {(batchingPlantMode === 'SYSTEM_1' || batchingPlantMode === 'SYSTEM_2') && (
+                  <text x="686" y="298" textAnchor="start" fill={anySemenDumpOpen ? "#00ffd0" : "#94a3b8"} fontSize="6.5" fontWeight="black" className="font-mono select-none">
+                    D{gateSemen2HopperOpen ? 2 : gateSemenHopperOpen ? 1 : selectedDumpSemen}
+                  </text>
+                )}
+                
+                {/* Output to mixer - Hanya pipa yang berkedip saat aktif */}
+                {/* 1. Base Pipe casing */}
+                <path 
+                  d="M672.5 296 V320"
+                  fill="none" 
+                  stroke={anySemenDumpOpen ? "#00ffd0" : "#10b981"} 
+                  strokeWidth={anySemenDumpOpen ? "4" : "3"} 
+                  strokeLinecap="round" 
+                  strokeLinejoin="round" 
+                  opacity={anySemenDumpOpen ? "0.95" : "0.35"}
+                  className={anySemenDumpOpen ? "animate-pulse" : ""}
+                />
 
-          {/* 2. Glow effect behind (only when active) */}
-          {gateSemenHopperOpen && (
-            <path 
-              d="M672.5 300 V320"
-              fill="none" 
-              stroke="#10b981" 
-              strokeWidth="8" 
-              strokeLinecap="round" 
-              strokeLinejoin="round" 
-              opacity="0.45"
-              className="blur-[2px] animate-pulse"
-            />
-          )}
+                {/* 2. Glow effect behind (only when active) */}
+                {anySemenDumpOpen && (
+                  <path 
+                    d="M672.5 300 V320"
+                    fill="none" 
+                    stroke="#10b981" 
+                    strokeWidth="8" 
+                    strokeLinecap="round" 
+                    strokeLinejoin="round" 
+                    opacity="0.45"
+                    className="blur-[2px] animate-pulse"
+                  />
+                )}
 
-          {/* 3. Animated material stream core (only when active, flowing down) */}
-          {gateSemenHopperOpen && (
-            <motion.path 
-              d="M672.5 300 V320"
-              fill="none" 
-              stroke="#ffffff" 
-              strokeWidth="1.5" 
-              strokeLinecap="round" 
-              strokeLinejoin="round" 
-              strokeDasharray="6 6"
-              animate={{ strokeDashoffset: [0, -24] }}
-              transition={{ duration: 0.8, repeat: Infinity, ease: "linear" }}
-            />
-          )}
+                {/* 3. Animated material stream core (only when active, flowing down) */}
+                {anySemenDumpOpen && (
+                  <motion.path 
+                    d="M672.5 300 V320"
+                    fill="none" 
+                    stroke="#ffffff" 
+                    strokeWidth="1.5" 
+                    strokeLinecap="round" 
+                    strokeLinejoin="round" 
+                    strokeDasharray="6 6"
+                    animate={{ strokeDashoffset: [0, -24] }}
+                    transition={{ duration: 0.8, repeat: Infinity, ease: "linear" }}
+                  />
+                )}
 
-          {/* Animated Gray Cement Dust Plume inside mixer feeding funnel */}
-          {gateSemenHopperOpen && (
+                {/* Animated Gray Cement Dust Plume inside mixer feeding funnel */}
+                {anySemenDumpOpen && (
             <g>
               {[...Array(5)].map((_, idx) => (
                 <motion.ellipse
@@ -2715,6 +2880,9 @@ const ScadaDiagram = ({
               ))}
             </g>
           )}
+              </>
+            );
+          })()}
         </g>
 
         {/* --- LIQUID TANK (FAR RIGHT: AIR SAJA, TANPA TANGKI ADDITIVE) --- */}
@@ -3273,7 +3441,7 @@ const ScadaDiagram = ({
                 )}
 
                 {/* Cement Dust Smoke Cloud/Particles inside Mixer */}
-                {gateSemenHopperOpen && (
+                {(gateSemenHopperOpen || gateSemen2HopperOpen) && (
                   <g>
                     {/* Soft ambient swirling dust plumes using our custom dust-blur filter */}
                     <motion.ellipse
@@ -4026,16 +4194,19 @@ const ScadaDiagram = ({
         <div className="absolute bottom-3 left-3 bg-[#0a0f1d]/90 backdrop-blur border border-slate-700/60 p-2 rounded flex flex-col gap-2 shadow-lg select-none z-10 w-44">
           <div className="text-[10px] font-bold text-cyan-400 tracking-wider border-b border-slate-700/50 pb-1 flex items-center justify-between font-mono">
             <span>AUXILIARY HMI</span>
-            <span className="w-1.5 h-1.5 bg-emerald-500 rounded-full animate-ping" />
+            <span className={`w-1.5 h-1.5 rounded-full ${isPowerOn ? 'bg-emerald-500 animate-ping' : 'bg-slate-600'}`} />
           </div>
           
           {/* Compressor Button */}
           <button 
             type="button"
-            className={`flex items-center justify-between p-1.5 rounded text-xs font-semibold cursor-pointer select-none transition-colors duration-150 ${
-              compressorActive 
-                ? 'bg-emerald-600/20 text-emerald-400 border border-emerald-500/55 font-bold' 
-                : 'bg-slate-800/40 text-slate-400 border border-slate-700/40 hover:bg-slate-800/80 font-medium'
+            disabled={!isPowerOn}
+            className={`flex items-center justify-between p-1.5 rounded text-xs font-semibold select-none transition-colors duration-150 ${
+              !isPowerOn
+                ? 'bg-slate-900/50 text-slate-600 border border-slate-800/60 cursor-not-allowed opacity-60'
+                : compressorActive 
+                  ? 'bg-emerald-600/20 text-emerald-400 border border-emerald-500/55 font-bold cursor-pointer' 
+                  : 'bg-slate-800/40 text-slate-400 border border-slate-700/40 hover:bg-slate-800/80 font-medium cursor-pointer'
             }`}
             {...getDeviceHandlers('compressor')}
           >
@@ -4046,10 +4217,13 @@ const ScadaDiagram = ({
           {/* Vibrator Button */}
           <button 
             type="button"
-            className={`flex items-center justify-between p-1.5 rounded text-xs font-semibold cursor-pointer select-none transition-colors duration-150 ${
-              vibratorActive 
-                ? 'bg-emerald-600/20 text-emerald-400 border border-emerald-500/55 font-bold' 
-                : 'bg-slate-800/40 text-slate-400 border border-slate-700/40 hover:bg-slate-800/80 font-medium'
+            disabled={!isPowerOn}
+            className={`flex items-center justify-between p-1.5 rounded text-xs font-semibold select-none transition-colors duration-150 ${
+              !isPowerOn
+                ? 'bg-slate-900/50 text-slate-600 border border-slate-800/60 cursor-not-allowed opacity-60'
+                : vibratorActive 
+                  ? 'bg-emerald-600/20 text-emerald-400 border border-emerald-500/55 font-bold cursor-pointer' 
+                  : 'bg-slate-800/40 text-slate-400 border border-slate-700/40 hover:bg-slate-800/80 font-medium cursor-pointer'
             }`}
             {...getDeviceHandlers('vibrator')}
           >
@@ -4060,10 +4234,13 @@ const ScadaDiagram = ({
           {/* Klakson Button */}
           <button 
             type="button"
-            className={`flex items-center justify-between p-1.5 rounded text-xs font-semibold cursor-pointer select-none transition-colors duration-150 ${
-              getDeviceStatus('klakson')
-                ? 'bg-amber-600/20 text-amber-400 border border-amber-500/55 font-bold' 
-                : 'bg-slate-800/40 text-slate-400 border border-slate-700/40 hover:bg-slate-800/80 font-medium'
+            disabled={!isPowerOn}
+            className={`flex items-center justify-between p-1.5 rounded text-xs font-semibold select-none transition-colors duration-150 ${
+              !isPowerOn
+                ? 'bg-slate-900/50 text-slate-600 border border-slate-800/60 cursor-not-allowed opacity-60'
+                : getDeviceStatus('klakson')
+                  ? 'bg-amber-600/20 text-amber-400 border border-amber-500/55 font-bold cursor-pointer' 
+                  : 'bg-slate-800/40 text-slate-400 border border-slate-700/40 hover:bg-slate-800/80 font-medium cursor-pointer'
             }`}
             {...getDeviceHandlers('klakson')}
           >
@@ -4118,19 +4295,22 @@ const ScadaDiagram = ({
           {/* Control Button */}
           <button
             type="button"
-            className={`w-full py-2 px-3 rounded-md text-xs font-bold tracking-wider uppercase cursor-pointer select-none transition-all duration-150 border text-center ${
-              getDeviceStatus(selectedManualDevice.id)
-                ? 'bg-rose-600 hover:bg-rose-700 border-rose-500 text-white shadow-lg shadow-rose-950/40 active:scale-95'
-                : 'bg-emerald-600 hover:bg-emerald-700 border-emerald-500 text-white shadow-lg shadow-emerald-950/40 active:scale-95'
+            disabled={!isPowerOn}
+            className={`w-full py-2 px-3 rounded-md text-xs font-bold tracking-wider uppercase select-none transition-all duration-150 border text-center ${
+              !isPowerOn
+                ? 'bg-slate-800 border-slate-700 text-slate-500 cursor-not-allowed'
+                : getDeviceStatus(selectedManualDevice.id)
+                  ? 'bg-rose-600 hover:bg-rose-700 border-rose-500 text-white shadow-lg shadow-rose-950/40 active:scale-95 cursor-pointer'
+                  : 'bg-emerald-600 hover:bg-emerald-700 border-emerald-500 text-white shadow-lg shadow-emerald-950/40 active:scale-95 cursor-pointer'
             }`}
             onClick={(e) => {
               e.stopPropagation();
-              if (onManualDeviceToggle) {
+              if (onManualDeviceToggle && isPowerOn) {
                 onManualDeviceToggle(selectedManualDevice.id);
               }
             }}
           >
-            {getDeviceStatus(selectedManualDevice.id) ? 'MATIKAN / TUTUP' : 'HIDUPKAN / BUKA'}
+            {!isPowerOn ? 'POWER ON MASIH OFF' : (getDeviceStatus(selectedManualDevice.id) ? 'MATIKAN / TUTUP' : 'HIDUPKAN / BUKA')}
           </button>
         </div>
       )}
@@ -4614,6 +4794,225 @@ const PrintTicketModal = ({
   );
 };
 
+function escapePrintHtml(str: any): string {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function buildPrintTicketHtml(
+  log: any,
+  opts: {
+    companyLogo: string;
+    companyName: string;
+    companyTagline: string;
+    batchingPlantCode: string;
+    activeOperatorName?: string;
+  }
+): string {
+  const operatorDisplayName = (log.operatorName || opts.activeOperatorName || '').trim();
+  const targets = log.targets || { pasir1: 0, pasir2: 0, batu1: 0, batu2: 0, semen: 0, air: 0 };
+  const actuals = log.actuals || { pasir1: 0, pasir2: 0, batu1: 0, batu2: 0, semen: 0, air: 0 };
+
+  const qPasir1 = log.quarryPasir1 ?? '';
+  const qPasir2 = log.quarryPasir2 ?? '';
+  const qBatu1 = log.quarryBatu1 ?? '';
+  const qBatu2 = log.quarryBatu2 ?? '';
+
+  const labelPasir1 = qPasir1 ? `Pasir 1 / ${qPasir1}` : 'Pasir 1';
+  const labelPasir2 = qPasir2 ? `Pasir 2 / ${qPasir2}` : 'Pasir 2';
+  const labelBatu1 = qBatu1 ? `Batu 1 / ${qBatu1}` : 'Batu 1';
+  const labelBatu2 = qBatu2 ? `Batu 2 / ${qBatu2}` : 'Batu 2';
+
+  const formatVal = (val: any) => {
+    if (val === undefined || val === null || isNaN(Number(val))) return '0';
+    const rounded = Math.round(Number(val) * 10) / 10;
+    return Number.isInteger(rounded) ? rounded.toString() : rounded.toFixed(1);
+  };
+
+  const isAllActualsZero =
+    (Number(actuals.pasir1) || 0) +
+      (Number(actuals.pasir2) || 0) +
+      (Number(actuals.batu1) || 0) +
+      (Number(actuals.batu2) || 0) +
+      (Number(actuals.semen) || 0) +
+      (Number(actuals.air) || 0) ===
+    0;
+
+  const rawMode = String(log.productionMode || 'AUTO').toUpperCase();
+  const modeLabel = rawMode === 'SEMI_AUTO' || rawMode === 'SEMI-AUTO' ? 'SEMI-AUTO' : rawMode === 'AUTO' ? 'AUTO' : 'MANUAL';
+  const isManualOrHasActuals = rawMode === 'MANUAL' || rawMode === 'SEMI_AUTO' || rawMode === 'SEMI-AUTO' || !isAllActualsZero;
+
+  const actPasir1 = isManualOrHasActuals ? Number(actuals.pasir1) || 0 : targets.pasir1;
+  const actPasir2 = isManualOrHasActuals ? Number(actuals.pasir2) || 0 : targets.pasir2;
+  const actBatu1 = isManualOrHasActuals ? Number(actuals.batu1) || 0 : targets.batu1;
+  const actBatu2 = isManualOrHasActuals ? Number(actuals.batu2) || 0 : targets.batu2;
+  const actSemen = isManualOrHasActuals ? Number(actuals.semen) || 0 : targets.semen;
+  const actAir = isManualOrHasActuals ? Number(actuals.air) || 0 : targets.air;
+
+  const computeDev = (act: any, tgt: any) => {
+    const a = Number(act) || 0;
+    const t = Number(tgt) || 0;
+    if (t === 0 && a === 0) return 0;
+    return a - t;
+  };
+  const formatDev = (val: number) => {
+    const rounded = Math.round(val * 10) / 10;
+    if (rounded === 0) return '0';
+    const text = Number.isInteger(rounded) ? Math.abs(rounded).toString() : Math.abs(rounded).toFixed(1);
+    return rounded > 0 ? `+${text}` : `-${text}`;
+  };
+
+  const printTime = new Date()
+    .toLocaleString('id-ID', {
+      year: 'numeric',
+      month: 'numeric',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    })
+    .replace(/\./g, ':');
+
+  let dateStr = '';
+  if (log.timestamp) {
+    const dt = typeof log.timestamp === 'string' ? new Date(log.timestamp) : log.timestamp;
+    if (dt instanceof Date && !isNaN(dt.getTime())) {
+      dateStr = `${dt.getDate()}/${dt.getMonth() + 1}/${dt.getFullYear()}`;
+    } else {
+      dateStr = String(log.timestamp).split(',')[0];
+    }
+  } else {
+    const d = new Date();
+    dateStr = `${d.getDate()}/${d.getMonth() + 1}/${d.getFullYear()}`;
+  }
+
+  const rows = [
+    { label: labelPasir1, tgt: targets.pasir1, act: actPasir1, dev: computeDev(actPasir1, targets.pasir1) },
+    { label: labelPasir2, tgt: targets.pasir2, act: actPasir2, dev: computeDev(actPasir2, targets.pasir2) },
+    { label: labelBatu1, tgt: targets.batu1, act: actBatu1, dev: computeDev(actBatu1, targets.batu1) },
+    { label: labelBatu2, tgt: targets.batu2, act: actBatu2, dev: computeDev(actBatu2, targets.batu2) },
+    { label: 'Semen', tgt: targets.semen, act: actSemen, dev: computeDev(actSemen, targets.semen) },
+    { label: 'Air', tgt: targets.air, act: actAir, dev: computeDev(actAir, targets.air) },
+  ];
+
+  const logoHtml = opts.companyLogo
+    ? `<img src="${escapePrintHtml(opts.companyLogo)}" style="width:52px;height:52px;border-radius:50%;object-fit:cover;border:2px solid #cbd5e1;" />`
+    : `<div style="width:52px;height:52px;border-radius:50%;border:3px solid #1e40af;display:flex;align-items:center;justify-content:center;font-weight:700;text-align:center;font-size:8px;color:#1e40af;line-height:1.1;">PT FARIKA<br><span style="color:#ef4444;font-weight:900;">RIAU</span><br>PERKASA</div>`;
+
+  return `<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8" />
+<title>Bukti Timbang ${escapePrintHtml(log.id || '')}</title>
+<style>
+  @page { size: auto; margin: 10mm; }
+  * { box-sizing: border-box; }
+  body { font-family: Arial, Helvetica, sans-serif; color: #1e293b; background: #fff; margin: 0; padding: 12px; font-size: 11px; }
+  .header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #1e293b; padding-bottom: 10px; }
+  .brand { display: flex; align-items: center; gap: 12px; }
+  .company-name { font-size: 16px; font-weight: 900; color: #1e3a8a; text-transform: uppercase; margin: 0; }
+  .tagline { font-size: 10px; font-weight: 800; color: #334155; text-transform: uppercase; margin-top: 2px; }
+  .addr { font-size: 8.5px; color: #64748b; margin-top: 2px; font-family: monospace; }
+  .seri { text-align: right; font-family: monospace; font-size: 9.5px; color: #64748b; }
+  .seri strong { display: block; font-size: 11px; color: #0f172a; margin-top: 2px; }
+  .banner { margin: 12px 0; background: #f1f5f9; border: 1px solid #cbd5e1; padding: 6px 10px; text-align: center; border-radius: 3px; }
+  .banner-title { font-weight: 900; letter-spacing: 1.5px; font-size: 12.5px; text-transform: uppercase; margin-right: 8px; }
+  .badge { background: #0f172a; color: #fff; font-family: monospace; font-size: 9px; font-weight: 900; padding: 2px 6px; border-radius: 3px; }
+  .meta-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; border-bottom: 1px dashed #94a3b8; padding-bottom: 10px; margin-bottom: 10px; font-size: 10px; }
+  .meta-col-right { border-left: 1px solid #e2e8f0; padding-left: 14px; }
+  .meta-row { display: flex; margin-bottom: 3px; }
+  .meta-lbl { width: 92px; color: #64748b; font-weight: 600; flex-shrink: 0; }
+  .meta-sep { margin-right: 6px; }
+  .meta-val { font-weight: 700; color: #0f172a; text-transform: uppercase; }
+  .table-caption { text-align: center; font-family: monospace; font-size: 8.5px; font-weight: 900; color: #64748b; text-transform: uppercase; margin-bottom: 4px; }
+  table { width: 100%; border-collapse: collapse; font-size: 10.5px; }
+  th, td { border: 1px solid #64748b; padding: 5px 6px; }
+  th { background: #f8fafc; font-weight: 900; text-align: center; }
+  th.left, td.left { text-align: left; font-weight: 700; }
+  td.num { text-align: center; font-family: monospace; }
+  td.dev-neg { color: #ef4444; font-weight: 700; }
+  .signs { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 16px; text-align: center; margin-top: 24px; font-size: 9.5px; }
+  .sign-box { height: 74px; display: flex; flex-direction: column; justify-content: space-between; align-items: center; }
+  .sign-line { width: 85%; border-bottom: 1px solid #64748b; }
+  .footer { margin-top: 18px; border-top: 1px solid #e2e8f0; padding-top: 8px; text-align: center; font-size: 8px; color: #64748b; }
+</style>
+</head>
+<body>
+  <div class="header">
+    <div class="brand">
+      ${logoHtml}
+      <div>
+        <div class="company-name">${escapePrintHtml(opts.companyName)}</div>
+        <div class="tagline">${escapePrintHtml(opts.companyTagline)}</div>
+        <div class="addr">Jl Soekarno - Hatta Komplek SKA Blok E 62 Telp. 0761-571655</div>
+      </div>
+    </div>
+    <div class="seri">
+      No. Seri:
+      <strong>BP-${escapePrintHtml(opts.batchingPlantCode)}-${escapePrintHtml(log.id || '000000')}</strong>
+    </div>
+  </div>
+  <div class="banner">
+    <span class="banner-title">BUKTI TIMBANG (${escapePrintHtml(opts.batchingPlantCode)})</span>
+    <span class="badge">${escapePrintHtml(modeLabel)}</span>
+  </div>
+  <div class="meta-grid">
+    <div>
+      <div class="meta-row"><span class="meta-lbl">Tanggal</span><span class="meta-sep">:</span><span class="meta-val">${escapePrintHtml(dateStr)}</span></div>
+      <div class="meta-row"><span class="meta-lbl">Nama Pelanggan</span><span class="meta-sep">:</span><span class="meta-val">${escapePrintHtml(log.pelanggan || '')}</span></div>
+      <div class="meta-row"><span class="meta-lbl">Lokasi Proyek</span><span class="meta-sep">:</span><span class="meta-val">${escapePrintHtml(log.lokasi || '')}</span></div>
+      <div class="meta-row"><span class="meta-lbl">Mutu Beton</span><span class="meta-sep">:</span><span class="meta-val" style="color:#1e3a8a;">${escapePrintHtml(normalizeMutuName(log.recipeName) || '-')}</span></div>
+      <div class="meta-row"><span class="meta-lbl">Slump</span><span class="meta-sep">:</span><span class="meta-val">${escapePrintHtml(log.slump || '12 cm')}</span></div>
+      <div class="meta-row"><span class="meta-lbl">Volume</span><span class="meta-sep">:</span><span class="meta-val">${escapePrintHtml(log.volume || '1')} M³</span></div>
+    </div>
+    <div class="meta-col-right">
+      <div class="meta-row"><span class="meta-lbl">Jam Mulai</span><span class="meta-sep">:</span><span class="meta-val" style="font-family:monospace;">${escapePrintHtml(log.startTime || '-')}</span></div>
+      <div class="meta-row"><span class="meta-lbl">Jam Selesai</span><span class="meta-sep">:</span><span class="meta-val" style="font-family:monospace;">${escapePrintHtml(log.endTime || '-')}</span></div>
+      <div class="meta-row"><span class="meta-lbl">Nama Sopir</span><span class="meta-sep">:</span><span class="meta-val">${escapePrintHtml(log.sopir || '')}</span></div>
+      <div class="meta-row"><span class="meta-lbl">Nomor Mobil</span><span class="meta-sep">:</span><span class="meta-val" style="font-family:monospace;">${escapePrintHtml(log.noKendaraan || '')}</span></div>
+      <div class="meta-row"><span class="meta-lbl">Operator Plant</span><span class="meta-sep">:</span><span class="meta-val">${escapePrintHtml(operatorDisplayName || '-')}</span></div>
+    </div>
+  </div>
+  <div class="table-caption">Aktual penimbangan (Kg)</div>
+  <table>
+    <thead>
+      <tr>
+        <th class="left" style="width:28%;">Material</th>
+        <th style="width:24%;">Target</th>
+        <th style="width:24%;">Realisasi</th>
+        <th style="width:24%;">Deviasi</th>
+      </tr>
+    </thead>
+    <tbody>
+      ${rows
+        .map(
+          (r) => `<tr>
+        <td class="left">${escapePrintHtml(r.label)}</td>
+        <td class="num">${escapePrintHtml(formatVal(r.tgt))}</td>
+        <td class="num">${escapePrintHtml(formatVal(r.act))}</td>
+        <td class="num ${r.dev !== 0 ? 'dev-neg' : ''}">${escapePrintHtml(formatDev(r.dev))}</td>
+      </tr>`
+        )
+        .join('')}
+    </tbody>
+  </table>
+  <div class="signs">
+    <div class="sign-box"><strong>Penerima,</strong><div class="sign-line"></div></div>
+    <div class="sign-box"><strong>Operator,</strong><div style="width:100%;display:flex;flex-direction:column;align-items:center;gap:3px;">${operatorDisplayName ? `<span style="font-weight:700;text-transform:uppercase;">${escapePrintHtml(operatorDisplayName)}</span>` : ''}<div class="sign-line"></div></div></div>
+    <div class="sign-box"><strong>Quality Control,</strong><div class="sign-line"></div></div>
+  </div>
+  <div class="footer">
+    <div>Dokumen ini dibuat secara otomatis oleh sistem.</div>
+    <div style="font-family:monospace;margin-top:2px;">Waktu Cetak: ${escapePrintHtml(printTime)}</div>
+  </div>
+</body>
+</html>`;
+}
+
 interface TopCompanyHeaderProps {
   companyLogo: string;
   companyName: string;
@@ -4624,9 +5023,11 @@ interface TopCompanyHeaderProps {
   serialStatus: SerialStatus;
   activeOperator: any;
   time: Date;
+  localIp?: string;
   onLogoutClick: () => void;
   onFillSiloClick: () => void;
   onMimicClick: () => void;
+  onStickyNoteClick?: () => void;
   onAdminClick: () => void;
 }
 
@@ -4640,9 +5041,11 @@ const TopCompanyHeader = ({
   serialStatus,
   activeOperator,
   time,
+  localIp,
   onLogoutClick,
   onFillSiloClick,
   onMimicClick,
+  onStickyNoteClick,
   onAdminClick,
 }: TopCompanyHeaderProps) => {
   return (
@@ -4756,6 +5159,19 @@ const TopCompanyHeader = ({
           <span>Panel Mimic</span>
         </button>
 
+        {/* Sticky Note Admin Produksi */}
+        {onStickyNoteClick && (
+          <button
+            type="button"
+            onClick={onStickyNoteClick}
+            className="bg-amber-950/75 hover:bg-amber-900/90 border border-amber-500/40 rounded-full px-2.5 h-7 flex items-center gap-1.5 text-[10px] text-amber-200 cursor-pointer transition-colors uppercase font-bold whitespace-nowrap"
+            title="Buka Sticky Note Admin Produksi (Pelanggan & Lokasi BP1-BP3)"
+          >
+            <StickyNote size={10} className="text-amber-400" />
+            <span>Admin Note</span>
+          </button>
+        )}
+
         {/* Notification Badge */}
         <div className="relative p-1 bg-slate-800/80 hover:bg-slate-700 rounded-full cursor-pointer text-slate-300 shrink-0">
           <Bell size={12} />
@@ -4770,8 +5186,21 @@ const TopCompanyHeader = ({
         </div>
       </div>
 
-      {/* Right Side: Jam + Tanggal + Hidden Admin Icon */}
+      {/* Right Side: IP Komputer + Jam + Tanggal + Hidden Admin Icon */}
       <div className="flex items-center gap-3 shrink-0">
+        {localIp && (
+          <div
+            className="flex flex-col items-end justify-center leading-none border-r border-slate-800/80 pr-2.5 select-text"
+            title={`Alamat IP Komputer LAN: ${localIp}`}
+          >
+            <span className="text-[6.5px] font-mono font-bold uppercase tracking-widest text-slate-400 leading-none">
+              IP PC
+            </span>
+            <span className="font-mono text-[9.5px] font-bold tracking-tight text-cyan-300/90 mt-0.5 leading-none">
+              {localIp}
+            </span>
+          </div>
+        )}
         <div className="flex flex-col items-end justify-center leading-none">
           <span className="font-mono text-[16px] font-black tracking-tight text-[#00e5ff] drop-shadow-[0_0_5px_rgba(0,229,255,0.4)] leading-none">
             {time.toLocaleTimeString('id-ID', { hour12: false }).replace(/:/g, '.')}
@@ -4869,7 +5298,7 @@ export default function App() {
     return fresh;
   };
 
-  const currentViewRef = useRef<'portal' | 'hmi' | 'admin-login' | 'admin-dashboard' | 'tablet' | 'mimic'>('portal');
+  const currentViewRef = useRef<'portal' | 'hmi' | 'admin-login' | 'admin-dashboard' | 'tablet' | 'mimic' | 'admin-note'>('portal');
   const relayActuatorSnapshotRef = useRef({
     activeSiloSemen: "Silo 1",
     mixerShaftActive: false,
@@ -5047,10 +5476,16 @@ export default function App() {
     const val = localStorage.getItem('active_pelanggan') || "";
     return val === "Tablet / Remote Android" ? "" : val;
   });
+  const activePelangganRef = useRef<string>(activePelanggan);
+  activePelangganRef.current = activePelanggan;
+
   const [activeLokasi, setActiveLokasi] = useState<string>(() => {
     const val = localStorage.getItem('active_lokasi') || "";
     return val === "Proyek Lapangan" ? "" : val;
   });
+  const activeLokasiRef = useRef<string>(activeLokasi);
+  activeLokasiRef.current = activeLokasi;
+
   const [activeNoKendaraan, setActiveNoKendaraan] = useState<string>(() => {
     const val = localStorage.getItem('active_no_kendaraan') || "";
     return val === "BM-1111-FP" ? "" : val;
@@ -5125,6 +5560,14 @@ export default function App() {
   // Weighing controller states
   const [weighingCycle, setWeighingCycle] = useState<number>(0);
   const [isWeighingActive, setIsWeighingActive] = useState(false);
+
+  // Independent control-power bus indicator (latched ON automatically on AUTO start, stays ON until operator turns it OFF manually)
+  const [isPowerOn, setIsPowerOn] = useState<boolean>(false);
+  const isPowerOnRef = useRef<boolean>(false);
+  const setIsPowerOnSync = (val: boolean) => {
+    isPowerOnRef.current = val;
+    setIsPowerOn(val);
+  };
   
   // Solenoid / Gate indicators
   const [gatePasirSiloOpen, setGatePasirSiloOpen] = useState(false);
@@ -5148,6 +5591,17 @@ export default function App() {
   const [gateBatuHopperOpen, setGateBatuHopperOpen] = useState(false);
   const [gateBatu2HopperOpen, setGateBatu2HopperOpen] = useState(false);
   const [gateSemenHopperOpen, setGateSemenHopperOpen] = useState(false);
+  const [gateSemen2HopperOpen, setGateSemen2HopperOpen] = useState(false);
+  const [selectedDumpSemen, setSelectedDumpSemen] = useState<1 | 2>(() => {
+    return localStorage.getItem('selected_dump_semen') === '2' ? 2 : 1;
+  });
+  const selectedDumpSemenRef = useRef<1 | 2>(selectedDumpSemen);
+  selectedDumpSemenRef.current = selectedDumpSemen;
+  const setSelectedDumpSemenSync = (val: 1 | 2) => {
+    selectedDumpSemenRef.current = val;
+    setSelectedDumpSemen(val);
+    localStorage.setItem('selected_dump_semen', String(val));
+  };
   const [gateWaterHopperOpen, setGateWaterHopperOpen] = useState(false);
 
   // --- INDUSTRIAL WAITING HOPPER SYSTEM STATES ---
@@ -5243,7 +5697,10 @@ export default function App() {
   const gateBatuHopperOpenRef = useRef(false);
   const gateBatu2HopperOpenRef = useRef(false);
   const gateSemenHopperOpenRef = useRef(false);
+  const gateSemen2HopperOpenRef = useRef(false);
   const gateWaterHopperOpenRef = useRef(false);
+  const pendingWhSys2ReweighRef = useRef(false);
+  const manualDoorHoldDirRef = useRef<'idle' | 'open' | 'close'>('idle');
 
   // System 1 Smart 2-Door Alternating + Timer 1/2 Pulse (Detik) + Stagnant Detection + 20% Vibrator Controller
   type System1DoorPhase = 'idle' | 'pintu1' | 'pintu2' | 'both_vib' | 'done';
@@ -5261,11 +5718,61 @@ export default function App() {
     pasir: { phase: 'idle', startWeight: 0, targetWeight: 0, lastSampleWeight: 0, stagnantTimerMs: 0, elapsedInPhaseMs: 0, pulseTimerMs: 0, vibCycleMs: 0 },
     batu: { phase: 'idle', startWeight: 0, targetWeight: 0, lastSampleWeight: 0, stagnantTimerMs: 0, elapsedInPhaseMs: 0, pulseTimerMs: 0, vibCycleMs: 0 }
   });
+  // SYSTEM 2 Vibrator Controller: saat sisa material <= 300 kg -> ON 3 detik, OFF 1 detik, berulang sampai 0 kg
+  const system2VibStateRef = useRef<{ active: boolean; cycleMs: number }>({ active: false, cycleMs: 0 });
+  const resetSystem2Vibrator = () => {
+    system2VibStateRef.current = { active: false, cycleMs: 0 };
+  };
+  const stepSystem2Vibrator = (isDumping: boolean, remainingKg: number): boolean => {
+    const st = system2VibStateRef.current;
+    if (!isDumping || remainingKg <= 0) {
+      if (st.active) {
+        st.active = false;
+        st.cycleMs = 0;
+        setRelayLogs(l => [
+          {
+            id: `SYS2-VIB-OFF-${Math.random().toString(36).substring(7).toUpperCase()}`,
+            timestamp: new Date(),
+            message: '[SYSTEM 2 VIBRATOR] Material habis (0 kg) -> Vibrator OFF.',
+            type: 'done'
+          },
+          ...l.slice(0, 48)
+        ]);
+      } else {
+        st.cycleMs = 0;
+      }
+      return false;
+    }
+    if (remainingKg <= 300) {
+      if (!st.active) {
+        st.active = true;
+        st.cycleMs = 0;
+        setRelayLogs(l => [
+          {
+            id: `SYS2-VIB-ON-${Math.random().toString(36).substring(7).toUpperCase()}`,
+            timestamp: new Date(),
+            message: `[SYSTEM 2 VIBRATOR] Sisa material <= 300 kg (${Math.round(remainingKg)} kg) -> Vibrator ON 3s / OFF 1s berulang sampai 0 kg.`,
+            type: 'on'
+          },
+          ...l.slice(0, 48)
+        ]);
+      }
+      // 3000ms ON, 1000ms OFF, 3000ms ON, 1000ms OFF ... sampai 0 kg
+      const shouldOn = (st.cycleMs % 4000) < 3000;
+      st.cycleMs += 100;
+      return shouldOn;
+    }
+    st.active = false;
+    st.cycleMs = 0;
+    return false;
+  };
+
   const resetSystem1DoorTrackers = () => {
     system1DoorTrackersRef.current = {
       pasir: { phase: 'idle', startWeight: 0, targetWeight: 0, lastSampleWeight: 0, stagnantTimerMs: 0, elapsedInPhaseMs: 0, pulseTimerMs: 0, vibCycleMs: 0 },
       batu: { phase: 'idle', startWeight: 0, targetWeight: 0, lastSampleWeight: 0, stagnantTimerMs: 0, elapsedInPhaseMs: 0, pulseTimerMs: 0, vibCycleMs: 0 }
     };
+    resetSystem2Vibrator();
   };
 
   const stepSystem1DoorController = (
@@ -5450,11 +5957,19 @@ export default function App() {
     }
     if (val && actualPasir1Ref.current + actualPasir2Ref.current === 0 && scalesRef.current.pasir.actual > 2) {
       const pTot = Math.round(scalesRef.current.pasir.actual);
-      const p1Tgt = selectedRecipe?.jobMixDetails?.pasir1 ?? Math.round((selectedRecipe?.targets.pasir ?? 400) * 0.7);
-      const pTotTgt = selectedRecipe?.targets.pasir ?? 450;
-      const p1Ratio = pTotTgt > 0 ? p1Tgt / pTotTgt : 0.7;
-      actualPasir1Ref.current = Math.round(pTot * p1Ratio);
-      actualPasir2Ref.current = Math.max(0, pTot - actualPasir1Ref.current);
+      const jmfAgg = resolveRecipeAggregateTargets(selectedRecipe);
+      if (jmfAgg.pasir2 <= 0) {
+        actualPasir1Ref.current = pTot;
+        actualPasir2Ref.current = 0;
+      } else if (jmfAgg.pasir1 <= 0) {
+        actualPasir1Ref.current = 0;
+        actualPasir2Ref.current = pTot;
+      } else {
+        const pTotTgt = jmfAgg.pasir1 + jmfAgg.pasir2;
+        const p1Ratio = pTotTgt > 0 ? jmfAgg.pasir1 / pTotTgt : 1;
+        actualPasir1Ref.current = Math.round(pTot * p1Ratio);
+        actualPasir2Ref.current = Math.max(0, pTot - actualPasir1Ref.current);
+      }
     }
     if (gatePasirHopperOpenRef.current !== val) {
       gatePasirHopperOpenRef.current = val;
@@ -5473,11 +5988,19 @@ export default function App() {
     }
     if (val && actualPasir1Ref.current + actualPasir2Ref.current === 0 && scalesRef.current.pasir.actual > 2) {
       const pTot = Math.round(scalesRef.current.pasir.actual);
-      const p1Tgt = selectedRecipe?.jobMixDetails?.pasir1 ?? Math.round((selectedRecipe?.targets.pasir ?? 400) * 0.7);
-      const pTotTgt = selectedRecipe?.targets.pasir ?? 450;
-      const p1Ratio = pTotTgt > 0 ? p1Tgt / pTotTgt : 0.7;
-      actualPasir1Ref.current = Math.round(pTot * p1Ratio);
-      actualPasir2Ref.current = Math.max(0, pTot - actualPasir1Ref.current);
+      const jmfAgg = resolveRecipeAggregateTargets(selectedRecipe);
+      if (jmfAgg.pasir2 <= 0) {
+        actualPasir1Ref.current = pTot;
+        actualPasir2Ref.current = 0;
+      } else if (jmfAgg.pasir1 <= 0) {
+        actualPasir1Ref.current = 0;
+        actualPasir2Ref.current = pTot;
+      } else {
+        const pTotTgt = jmfAgg.pasir1 + jmfAgg.pasir2;
+        const p1Ratio = pTotTgt > 0 ? jmfAgg.pasir1 / pTotTgt : 1;
+        actualPasir1Ref.current = Math.round(pTot * p1Ratio);
+        actualPasir2Ref.current = Math.max(0, pTot - actualPasir1Ref.current);
+      }
     }
     if (gatePasir2HopperOpenRef.current !== val) {
       gatePasir2HopperOpenRef.current = val;
@@ -5491,11 +6014,19 @@ export default function App() {
     }
     if (val && actualBatu1Ref.current + actualBatu2Ref.current === 0 && scalesRef.current.batu.actual > 2) {
       const bTot = Math.round(scalesRef.current.batu.actual);
-      const b1Tgt = selectedRecipe?.jobMixDetails?.batu1 ?? Math.round((selectedRecipe?.targets.batu ?? 400) * 0.7);
-      const bTotTgt = selectedRecipe?.targets.batu ?? 450;
-      const b1Ratio = bTotTgt > 0 ? b1Tgt / bTotTgt : 0.7;
-      actualBatu1Ref.current = Math.round(bTot * b1Ratio);
-      actualBatu2Ref.current = Math.max(0, bTot - actualBatu1Ref.current);
+      const jmfAgg = resolveRecipeAggregateTargets(selectedRecipe);
+      if (jmfAgg.batu2 <= 0) {
+        actualBatu1Ref.current = bTot;
+        actualBatu2Ref.current = 0;
+      } else if (jmfAgg.batu1 <= 0) {
+        actualBatu1Ref.current = 0;
+        actualBatu2Ref.current = bTot;
+      } else {
+        const bTotTgt = jmfAgg.batu1 + jmfAgg.batu2;
+        const b1Ratio = bTotTgt > 0 ? jmfAgg.batu1 / bTotTgt : 1;
+        actualBatu1Ref.current = Math.round(bTot * b1Ratio);
+        actualBatu2Ref.current = Math.max(0, bTot - actualBatu1Ref.current);
+      }
     }
     if (gateBatuHopperOpenRef.current !== val) {
       gateBatuHopperOpenRef.current = val;
@@ -5514,11 +6045,19 @@ export default function App() {
     }
     if (val && actualBatu1Ref.current + actualBatu2Ref.current === 0 && scalesRef.current.batu.actual > 2) {
       const bTot = Math.round(scalesRef.current.batu.actual);
-      const b1Tgt = selectedRecipe?.jobMixDetails?.batu1 ?? Math.round((selectedRecipe?.targets.batu ?? 400) * 0.7);
-      const bTotTgt = selectedRecipe?.targets.batu ?? 450;
-      const b1Ratio = bTotTgt > 0 ? b1Tgt / bTotTgt : 0.7;
-      actualBatu1Ref.current = Math.round(bTot * b1Ratio);
-      actualBatu2Ref.current = Math.max(0, bTot - actualBatu1Ref.current);
+      const jmfAgg = resolveRecipeAggregateTargets(selectedRecipe);
+      if (jmfAgg.batu2 <= 0) {
+        actualBatu1Ref.current = bTot;
+        actualBatu2Ref.current = 0;
+      } else if (jmfAgg.batu1 <= 0) {
+        actualBatu1Ref.current = 0;
+        actualBatu2Ref.current = bTot;
+      } else {
+        const bTotTgt = jmfAgg.batu1 + jmfAgg.batu2;
+        const b1Ratio = bTotTgt > 0 ? jmfAgg.batu1 / bTotTgt : 1;
+        actualBatu1Ref.current = Math.round(bTot * b1Ratio);
+        actualBatu2Ref.current = Math.max(0, bTot - actualBatu1Ref.current);
+      }
     }
     if (gateBatu2HopperOpenRef.current !== val) {
       gateBatu2HopperOpenRef.current = val;
@@ -5532,6 +6071,11 @@ export default function App() {
     }
     if (val && actualSemenRef.current === 0 && scalesRef.current.semen.actual > 2) {
       actualSemenRef.current = Math.round(scalesRef.current.semen.actual);
+    }
+    // Mutual exclusion: Dump Semen 1 dan Dump Semen 2 tidak boleh hidup bersamaan
+    if (val && gateSemen2HopperOpenRef.current) {
+      gateSemen2HopperOpenRef.current = false;
+      setGateSemen2HopperOpen(false);
     }
     if (gateSemenHopperOpenRef.current !== val) {
       gateSemenHopperOpenRef.current = val;
@@ -5553,6 +6097,54 @@ export default function App() {
       }
     }
     if (!deferFlush) flushRelaysToSerialRef.current(false);
+  };
+  const setGateSemen2HopperOpenSync = (val: boolean, deferFlush = false) => {
+    if (val && isAutoRef.current && isRunningRef.current && isPausedRef.current) {
+      pausedActivityRef.current.dumpedSemen = true;
+    }
+    if (val && actualSemenRef.current === 0 && scalesRef.current.semen.actual > 2) {
+      actualSemenRef.current = Math.round(scalesRef.current.semen.actual);
+    }
+    // Mutual exclusion: Dump Semen 1 dan Dump Semen 2 tidak boleh hidup bersamaan
+    if (val && gateSemenHopperOpenRef.current) {
+      gateSemenHopperOpenRef.current = false;
+      setGateSemenHopperOpen(false);
+    }
+    if (gateSemen2HopperOpenRef.current !== val) {
+      gateSemen2HopperOpenRef.current = val;
+      setGateSemen2HopperOpen(val);
+    }
+    // Interlock: Silo semen tidak boleh tetap hidup saat proses discharge semen dari timbangan sedang ON
+    if (val) {
+      setScrewSemenActive(false);
+      joggingSemenRef.current = false;
+      setJoggingSemen(false);
+      if (semiAutoDosingRef.current.semen) {
+        setSemiAutoDosing(prev => {
+          if (!prev.semen) return prev;
+          const next = { ...prev, semen: false };
+          semiAutoDosingRef.current = next;
+          return next;
+        });
+        weighingJogStatesRef.current.semen.phase = 'done';
+      }
+    }
+    if (!deferFlush) flushRelaysToSerialRef.current(false);
+  };
+  const setActiveDumpSemenGateOpenSync = (val: boolean, deferFlush = false) => {
+    if (!val) {
+      setGateSemenHopperOpenSync(false, true);
+      setGateSemen2HopperOpenSync(false, deferFlush);
+      return;
+    }
+    const useDump2 =
+      (batchingPlantModeRef.current === 'SYSTEM_1' || batchingPlantModeRef.current === 'SYSTEM_2') &&
+      selectedDumpSemenRef.current === 2;
+    if (useDump2) {
+      setGateSemen2HopperOpenSync(true, deferFlush);
+    } else {
+      setGateSemenHopperOpenSync(true, deferFlush);
+    }
   };
   const setGateWaterHopperOpenSync = (val: boolean, deferFlush = false) => {
     if (val && isAutoRef.current && isRunningRef.current && isPausedRef.current) {
@@ -5712,6 +6304,8 @@ export default function App() {
   const [mixingCountdown, setMixingCountdown] = useState(0);
   const [dischargeTimeSec, setDischargeTimeSec] = useState(0);
   const [batchId, setBatchId] = useState("");
+  const batchIdRef = useRef<string>("");
+  batchIdRef.current = batchId;
   const [klaksonActive, setKlaksonActive] = useState(false);
   const [admixInActive, setAdmixInActive] = useState(false);
   const [admixOutActive, setAdmixOutActive] = useState(false);
@@ -5781,7 +6375,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (currentView === 'tablet' || currentView === 'mimic') return;
+    if (currentView === 'tablet' || currentView === 'mimic' || currentView === 'admin-note') return;
 
     // Auto-buka 4 COM port PCI Express DB9 (GSC SGW-3015s) saat Electron desktop siap
     scaleIndicatorService.autoConnectFromSavedSettingsOnce();
@@ -5798,17 +6392,34 @@ export default function App() {
     };
 
     const unsubScaleTelemetry = scaleIndicatorService.subscribeTelemetry((evt) => {
-      lastScaleChannelTsRef.current[evt.channel] = evt.timestamp || Date.now();
+      let targetCh: ScaleChannel = evt.channel;
+      if (operationModeRef.current === 'PRODUKSI' && batchingPlantModeRef.current === 'SYSTEM_2' && evt.channel === 'pasir') {
+        const snap = relayActuatorSnapshotRef.current;
+        const curScales = scalesRef.current;
+        const stoneActiveNow =
+          snap.gateBatu1SiloOpen ||
+          snap.gateBatu2SiloOpen ||
+          gateBatuHopperOpenRef.current ||
+          gateBatu2HopperOpenRef.current ||
+          joggingBatu1Ref.current ||
+          joggingBatu2Ref.current ||
+          semiAutoDosingRef.current.batu1 ||
+          semiAutoDosingRef.current.batu2 ||
+          (curScales.batu.target > 0 && curScales.pasir.target <= 0 && !snap.gatePasir1SiloOpen && !snap.gatePasir2SiloOpen && !gatePasirHopperOpenRef.current && !gatePasir2HopperOpenRef.current);
+        if (stoneActiveNow) {
+          targetCh = 'batu';
+        }
+      }
+      lastScaleChannelTsRef.current[targetCh] = evt.timestamp || Date.now();
       lastTelemetryTimestampRef.current = evt.timestamp || Date.now();
 
       if (operationModeRef.current === 'PRODUKSI') {
         setScalesSync(prev => {
-          const ch = evt.channel;
-          if (!prev[ch] || prev[ch].actual === evt.weight) return prev;
+          if (!prev[targetCh] || prev[targetCh].actual === evt.weight) return prev;
           return {
             ...prev,
-            [ch]: {
-              ...prev[ch],
+            [targetCh]: {
+              ...prev[targetCh],
               actual: evt.weight,
             },
           };
@@ -5840,6 +6451,7 @@ export default function App() {
 
   useEffect(() => {
     localStorage.setItem('batching_plant_mode', batchingPlantMode);
+    window.dispatchEvent(new Event('batching_plant_mode_updated'));
   }, [batchingPlantMode]);
 
   useEffect(() => {
@@ -5882,6 +6494,7 @@ export default function App() {
     gateBatu2HopperOpen: false,
     gateWaterHopperOpen: false,
     gateSemenHopperOpen: false,
+    gateSemen2HopperOpen: false,
     mixerDoor1OpenActive: false,
     mixerDoor2OpenActive: false,
     mixerDoor3OpenActive: false,
@@ -5907,6 +6520,7 @@ export default function App() {
       gateBatu2HopperOpen,
       gateWaterHopperOpen,
       gateSemenHopperOpen,
+      gateSemen2HopperOpen,
       mixerDoor1OpenActive,
       mixerDoor2OpenActive,
       mixerDoor3OpenActive,
@@ -6003,13 +6617,21 @@ export default function App() {
         createLog(`WEIGHT EMPTY - GATE CLOSE - PIN ${pin} OFF`, 'off');
       }
     }
-    // 10. Dump Semen
+    // 10. Dump Semen 1 & Dump Semen 2
     if (now.gateSemenHopperOpen !== prev.gateSemenHopperOpen) {
       const pin = getPinForRelay(23);
       if (now.gateSemenHopperOpen) {
-        createLog(`DUMP SEMEN START - PIN ${pin} ON`, 'on');
+        createLog(`DUMP SEMEN 1 START - PIN ${pin} ON`, 'on');
       } else {
-        createLog(`WEIGHT EMPTY - GATE CLOSE - PIN ${pin} OFF`, 'off');
+        createLog(`WEIGHT EMPTY (DUMP 1) - GATE CLOSE - PIN ${pin} OFF`, 'off');
+      }
+    }
+    if (now.gateSemen2HopperOpen !== prev.gateSemen2HopperOpen) {
+      const pin = getPinForRelay(27);
+      if (now.gateSemen2HopperOpen) {
+        createLog(`DUMP SEMEN 2 START - PIN ${pin} ON`, 'on');
+      } else {
+        createLog(`WEIGHT EMPTY (DUMP 2) - GATE CLOSE - PIN ${pin} OFF`, 'off');
       }
     }
     // 11. Konveyor Atas
@@ -6084,6 +6706,7 @@ export default function App() {
     gateBatu2HopperOpen,
     gateWaterHopperOpen,
     gateSemenHopperOpen,
+    gateSemen2HopperOpen,
     mixerDoor1OpenActive,
     mixerDoor2OpenActive,
     mixerDoor3OpenActive,
@@ -6107,9 +6730,19 @@ export default function App() {
   }, [isDone]);
 
   const [isMimicOverlayOpen, setIsMimicOverlayOpen] = useState(false);
+  const [isStickyNoteOpen, setIsStickyNoteOpen] = useState(false);
 
   // Admin Login and Session state
-  const [currentView, setCurrentView] = useState<'portal' | 'hmi' | 'admin-login' | 'admin-dashboard' | 'tablet' | 'mimic'>(() => {
+  const [currentView, setCurrentView] = useState<'portal' | 'hmi' | 'admin-login' | 'admin-dashboard' | 'tablet' | 'mimic' | 'admin-note'>(() => {
+    const isAdminNotePath =
+      window.location.pathname.includes('/admin-note') ||
+      window.location.hash.includes('admin-note') ||
+      window.location.search.includes('view=admin-note');
+
+    if (isAdminNotePath) {
+      return 'admin-note';
+    }
+
     const isMimicPath =
       window.location.pathname.includes('/mimic') ||
       window.location.hash.includes('mimic') ||
@@ -6136,6 +6769,8 @@ export default function App() {
         const role = u.jabatan?.toUpperCase() || "";
         if (role === "OPERATOR") {
           return 'hmi';
+        } else if (role === "ADMIN PRODUKSI") {
+          return 'admin-note';
         } else if (["ADMIN", "DIREKTUR", "SUPERVISOR", "LOGISTIK"].includes(role)) {
           localStorage.setItem('admin_session', 'true');
           return 'admin-dashboard';
@@ -6179,6 +6814,18 @@ export default function App() {
   // Guard system to enforce strict view-access-control (No bypass possible)
   useEffect(() => {
     const checkAccess = () => {
+      const isAdminNotePath =
+        window.location.pathname.includes('/admin-note') ||
+        window.location.hash.includes('admin-note') ||
+        window.location.search.includes('view=admin-note');
+
+      if (isAdminNotePath) {
+        if (currentView !== 'admin-note') {
+          setCurrentView('admin-note');
+        }
+        return;
+      }
+
       const isMimicPath =
         window.location.pathname.includes('/mimic') ||
         window.location.hash.includes('mimic') ||
@@ -6218,6 +6865,10 @@ export default function App() {
         if (role === "OPERATOR") {
           if (currentView !== 'hmi') {
             setCurrentView('hmi');
+          }
+        } else if (role === "ADMIN PRODUKSI") {
+          if (currentView !== 'admin-note') {
+            setCurrentView('admin-note');
           }
         } else if (["ADMIN", "DIREKTUR", "SUPERVISOR", "LOGISTIK"].includes(role)) {
           if (currentView !== 'admin-dashboard') {
@@ -6347,47 +6998,41 @@ export default function App() {
     setEditingScaleCapKey(null);
     triggerHmiToast("Kapasitas timbangan disimpan & disinkronkan dengan Admin");
   };
-  const [recipesList, setRecipesList] = useState<Recipe[]>(() => {
-    const saved = localStorage.getItem("batching_plant_recipes_data_scada");
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          return parsed.map((r: Recipe) => ({ ...r, name: normalizeMutuName(r.name) || r.name }));
-        }
-      } catch (e) {}
-    }
-    return RECIPES;
-  });
+  const [recipesList, setRecipesList] = useState<Recipe[]>(() => loadLatestRecipesFromStorage());
   const [selectedRecipe, setSelectedRecipe] = useState<Recipe>(() => recipesList[0] || RECIPES[0]);
 
   useEffect(() => {
     const handleJmfUpdate = () => {
-      const saved = localStorage.getItem("batching_plant_recipes_data_scada");
-      if (saved) {
-        try {
-          const parsed = JSON.parse(saved);
-          if (Array.isArray(parsed) && parsed.length > 0) {
-            const normalized = parsed.map((r: Recipe) => ({ ...r, name: normalizeMutuName(r.name) || r.name }));
-            setRecipesList(normalized);
-            setSelectedRecipe(current => {
-              const matched = normalized.find((r: Recipe) => r.id === current?.id);
-              if (matched) return matched;
-              const matchedByName = normalized.find((r: Recipe) => normalizeMutuName(r.name) === normalizeMutuName(current?.name));
-              if (matchedByName) return matchedByName;
-              return normalized[0] || current;
-            });
-          }
-        } catch (e) {}
+      const normalized = loadLatestRecipesFromStorage();
+      if (normalized.length > 0) {
+        setRecipesList(normalized);
+        setSelectedRecipe(current => {
+          const matched = normalized.find((r: Recipe) => r.id === current?.id);
+          if (matched) return matched;
+          const matchedByName = normalized.find((r: Recipe) => normalizeMutuName(r.name) === normalizeMutuName(current?.name));
+          if (matchedByName) return matchedByName;
+          return normalized[0] || current;
+        });
+        if (!isRunningRef.current) {
+          setMultiStageSync(null);
+        }
+      }
+    };
+
+    const handleStorageJmf = (e: StorageEvent) => {
+      if (e.key === 'batching_plant_jmf_list' || e.key === 'batching_plant_recipes_data_scada') {
+        handleJmfUpdate();
       }
     };
 
     window.addEventListener("jmf_database_updated", handleJmfUpdate);
+    window.addEventListener("storage", handleStorageJmf);
     // Trigger initial load sync
     handleJmfUpdate();
 
     return () => {
       window.removeEventListener("jmf_database_updated", handleJmfUpdate);
+      window.removeEventListener("storage", handleStorageJmf);
     };
   }, []);
   const [truckImage, setTruckImage] = useState<string | null>(() => {
@@ -6545,6 +7190,63 @@ export default function App() {
     return localStorage.getItem('batching_plant_code') || "PKU-BP#1";
   });
 
+  // Alamat IP LAN Komputer untuk ditampilkan di pojok kanan atas (samping jam)
+  const [localIpAddress, setLocalIpAddress] = useState<string>(() => {
+    if (typeof window !== 'undefined') {
+      const host = window.location.hostname;
+      if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host) && host !== '127.0.0.1') return host;
+    }
+    return '';
+  });
+
+  useEffect(() => {
+    let cancelled = false;
+    const resolveLocalIp = async () => {
+      try {
+        const api = (window as any).electronAPI;
+        if (api?.getLocalIp) {
+          const data = await api.getLocalIp();
+          const ips: string[] = Array.isArray(data?.ips) ? data.ips : Array.isArray(data) ? data : [];
+          if (!cancelled && ips.length > 0) {
+            setLocalIpAddress(ips[0]);
+            return;
+          }
+        }
+      } catch {}
+
+      const endpoints = ['/api/local-ip', 'http://127.0.0.1:3001/api/local-ip'];
+      for (const url of endpoints) {
+        try {
+          const resp = await fetch(url);
+          if (resp.ok) {
+            const data = await resp.json();
+            const ips: string[] = Array.isArray(data?.ips) ? data.ips : [];
+            if (!cancelled && ips.length > 0) {
+              setLocalIpAddress(ips[0]);
+              return;
+            }
+          }
+        } catch {}
+      }
+
+      if (!cancelled) {
+        const host = window.location.hostname;
+        if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host)) {
+          setLocalIpAddress(host);
+        } else {
+          setLocalIpAddress('127.0.0.1');
+        }
+      }
+    };
+
+    resolveLocalIp();
+    const timer = setInterval(resolveLocalIp, 15000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, []);
+
   // --- Plant Identity & Cloud Synchronization States ---
   const [plantId, setPlantId] = useState<string>(() => localStorage.getItem('plant_id') || 'PKU01');
   const [plantName, setPlantName] = useState<string>(() => localStorage.getItem('plant_name') || 'Pekanbaru');
@@ -6587,6 +7289,10 @@ export default function App() {
     mixerDoorPercentRef.current = mixerDoorPercent;
   }, [mixerDoorPercent]);
   const [isPrint, setIsPrint] = useState(true);
+  const isPrintRef = useRef(isPrint);
+  useEffect(() => {
+    isPrintRef.current = isPrint;
+  }, [isPrint]);
   const [moistureControl, setMoistureControl] = useState<boolean>(() => {
     return localStorage.getItem("moisture_control_enabled") === "true";
   });
@@ -6796,16 +7502,17 @@ export default function App() {
           return !!(snap.mixerDoor1OpenActive || snap.mixerDoor2OpenActive || snap.mixerDoor3OpenActive);
         case 15: return snap.mixerDoorClosingActive;
         case 16: return snap.klaksonActive;
-        case 17: return !!(snap.screwSemenActive && !gateSemenHopperOpenRef.current && siloNum === "1");
-        case 18: return !!(snap.screwSemenActive && !gateSemenHopperOpenRef.current && siloNum === "2");
-        case 19: return !!(snap.screwSemenActive && !gateSemenHopperOpenRef.current && siloNum === "3");
-        case 20: return !!(snap.screwSemenActive && !gateSemenHopperOpenRef.current && siloNum === "4");
-        case 21: return !!(snap.screwSemenActive && !gateSemenHopperOpenRef.current && siloNum === "5");
-        case 22: return !!(snap.screwSemenActive && !gateSemenHopperOpenRef.current && siloNum === "6");
+        case 17: return !!(snap.screwSemenActive && !(gateSemenHopperOpenRef.current || gateSemen2HopperOpenRef.current) && siloNum === "1");
+        case 18: return !!(snap.screwSemenActive && !(gateSemenHopperOpenRef.current || gateSemen2HopperOpenRef.current) && siloNum === "2");
+        case 19: return !!(snap.screwSemenActive && !(gateSemenHopperOpenRef.current || gateSemen2HopperOpenRef.current) && siloNum === "3");
+        case 20: return !!(snap.screwSemenActive && !(gateSemenHopperOpenRef.current || gateSemen2HopperOpenRef.current) && siloNum === "4");
+        case 21: return !!(snap.screwSemenActive && !(gateSemenHopperOpenRef.current || gateSemen2HopperOpenRef.current) && siloNum === "5");
+        case 22: return !!(snap.screwSemenActive && !(gateSemenHopperOpenRef.current || gateSemen2HopperOpenRef.current) && siloNum === "6");
         case 23: return gateSemenHopperOpenRef.current;
         case 24: return waitingHopperGateOpenRef.current;
         case 25: return gatePasir2HopperOpenRef.current;
         case 26: return gateBatu2HopperOpenRef.current;
+        case 27: return gateSemen2HopperOpenRef.current;
       }
 
       if (normName.includes("waiting") && normName.includes("hopper")) return waitingHopperGateOpenRef.current;
@@ -6836,6 +7543,9 @@ export default function App() {
       if (normName.includes("dump") && (normName.includes("pasir") || normName.includes("sand") || normName.includes("material") || normName.includes("material 1"))) {
         return gatePasirHopperOpenRef.current;
       }
+      if (normName.includes("dump") && normName.includes("semen") && normName.includes("2")) {
+        return gateSemen2HopperOpenRef.current;
+      }
       if (normName.includes("semen") || normName.includes("cement") || normName.includes("dump semen")) {
         return gateSemenHopperOpenRef.current;
       }
@@ -6846,12 +7556,12 @@ export default function App() {
         return !!snap.valveWaterActive;
       }
       if (normName.includes("klakson") || normName.includes("horn")) return snap.klaksonActive;
-      if (normName.includes("silo 1")) return !!(snap.screwSemenActive && !gateSemenHopperOpenRef.current && siloNum === "1");
-      if (normName.includes("silo 2")) return !!(snap.screwSemenActive && !gateSemenHopperOpenRef.current && siloNum === "2");
-      if (normName.includes("silo 3")) return !!(snap.screwSemenActive && !gateSemenHopperOpenRef.current && siloNum === "3");
-      if (normName.includes("silo 4")) return !!(snap.screwSemenActive && !gateSemenHopperOpenRef.current && siloNum === "4");
-      if (normName.includes("silo 5")) return !!(snap.screwSemenActive && !gateSemenHopperOpenRef.current && siloNum === "5");
-      if (normName.includes("silo 6")) return !!(snap.screwSemenActive && !gateSemenHopperOpenRef.current && siloNum === "6");
+      if (normName.includes("silo 1")) return !!(snap.screwSemenActive && !(gateSemenHopperOpenRef.current || gateSemen2HopperOpenRef.current) && siloNum === "1");
+      if (normName.includes("silo 2")) return !!(snap.screwSemenActive && !(gateSemenHopperOpenRef.current || gateSemen2HopperOpenRef.current) && siloNum === "2");
+      if (normName.includes("silo 3")) return !!(snap.screwSemenActive && !(gateSemenHopperOpenRef.current || gateSemen2HopperOpenRef.current) && siloNum === "3");
+      if (normName.includes("silo 4")) return !!(snap.screwSemenActive && !(gateSemenHopperOpenRef.current || gateSemen2HopperOpenRef.current) && siloNum === "4");
+      if (normName.includes("silo 5")) return !!(snap.screwSemenActive && !(gateSemenHopperOpenRef.current || gateSemen2HopperOpenRef.current) && siloNum === "5");
+      if (normName.includes("silo 6")) return !!(snap.screwSemenActive && !(gateSemenHopperOpenRef.current || gateSemen2HopperOpenRef.current) && siloNum === "6");
 
       return false;
     };
@@ -6874,7 +7584,7 @@ export default function App() {
   };
 
   flushRelaysToSerialRef.current = (updateLeds = false) => {
-    if (currentViewRef.current === 'tablet' || currentViewRef.current === 'mimic') return;
+    if (currentViewRef.current === 'tablet' || currentViewRef.current === 'mimic' || currentViewRef.current === 'admin-note') return;
     const { pinStatesMap, states } = computeRelayPinStates();
     if (updateLeds) {
       setActivePins(pinStatesMap);
@@ -6948,7 +7658,7 @@ export default function App() {
   useEffect(() => {
     if (batchingMode !== 'AUTO' && prevJoggingRef.current.semen !== joggingSemen) {
       prevJoggingRef.current.semen = joggingSemen;
-      setScrewSemenActive(joggingSemen && !gateSemenHopperOpenRef.current);
+      setScrewSemenActive(joggingSemen && !(gateSemenHopperOpenRef.current || gateSemen2HopperOpenRef.current));
     }
   }, [joggingSemen, batchingMode]);
 
@@ -7076,6 +7786,195 @@ export default function App() {
   const accumBatu2Ref = useRef<number>(0);
   const accumSemenRef = useRef<number>(0);
   const accumAirRef = useRef<number>(0);
+
+  // Order-level & planned cumulative targets for multi-batch auto-correction
+  type FullCycleTargets = {
+    pasir: number;
+    batu: number;
+    semen: number;
+    air: number;
+    pasir1: number;
+    pasir2: number;
+    batu1: number;
+    batu2: number;
+  };
+  const orderTotalTargetsRef = useRef<FullCycleTargets | null>(null);
+  const nominalCycleTargetsRef = useRef<FullCycleTargets | null>(null);
+  const plannedAccumTargetsRef = useRef<{ pasir1: number; pasir2: number; batu1: number; batu2: number; semen: number; air: number }>({
+    pasir1: 0,
+    pasir2: 0,
+    batu1: 0,
+    batu2: 0,
+    semen: 0,
+    air: 0,
+  });
+  const currentCyclePlannedTargetsRef = useRef<FullCycleTargets | null>(null);
+
+  // Self-learning adaptive weighing rate & in-flight material pre-cut predictor
+  type WeighingChannelKey = 'pasir1' | 'pasir2' | 'batu1' | 'batu2' | 'semen' | 'air';
+  interface LearnedChannelStats {
+    emaRateKgPerSec: number;
+    emaInFlightKg: number;
+    samples: number;
+  }
+  interface FastFeedTracker {
+    active: boolean;
+    startTimeMs: number;
+    lastTickMs: number;
+    startWeight: number;
+    liveRateKgPerSec: number;
+    cutoffTriggered: boolean;
+    cutoffWeight: number;
+    tailRecorded: boolean;
+  }
+  const WEIGHING_LEARNER_STORAGE_KEY = 'batching_plant_weighing_learner_v1';
+  const createDefaultLearner = (): Record<WeighingChannelKey, LearnedChannelStats> => ({
+    pasir1: { emaRateKgPerSec: 0, emaInFlightKg: 0, samples: 0 },
+    pasir2: { emaRateKgPerSec: 0, emaInFlightKg: 0, samples: 0 },
+    batu1: { emaRateKgPerSec: 0, emaInFlightKg: 0, samples: 0 },
+    batu2: { emaRateKgPerSec: 0, emaInFlightKg: 0, samples: 0 },
+    semen: { emaRateKgPerSec: 0, emaInFlightKg: 0, samples: 0 },
+    air: { emaRateKgPerSec: 0, emaInFlightKg: 0, samples: 0 },
+  });
+  const loadWeighingLearner = (): Record<WeighingChannelKey, LearnedChannelStats> => {
+    const def = createDefaultLearner();
+    try {
+      const raw = localStorage.getItem(WEIGHING_LEARNER_STORAGE_KEY);
+      if (!raw) return def;
+      const parsed = JSON.parse(raw);
+      (Object.keys(def) as WeighingChannelKey[]).forEach((ch) => {
+        if (parsed && parsed[ch]) {
+          def[ch] = {
+            emaRateKgPerSec: Math.max(0, Number(parsed[ch].emaRateKgPerSec) || 0),
+            emaInFlightKg: Math.max(0, Number(parsed[ch].emaInFlightKg) || 0),
+            samples: Math.max(0, Number(parsed[ch].samples) || 0),
+          };
+        }
+      });
+    } catch {
+      // Ignore storage error
+    }
+    return def;
+  };
+  const weighingLearnerRef = useRef<Record<WeighingChannelKey, LearnedChannelStats>>(loadWeighingLearner());
+  const createEmptyFastTrackers = (): Record<WeighingChannelKey, FastFeedTracker> => ({
+    pasir1: { active: false, startTimeMs: 0, lastTickMs: 0, startWeight: 0, liveRateKgPerSec: 0, cutoffTriggered: false, cutoffWeight: 0, tailRecorded: false },
+    pasir2: { active: false, startTimeMs: 0, lastTickMs: 0, startWeight: 0, liveRateKgPerSec: 0, cutoffTriggered: false, cutoffWeight: 0, tailRecorded: false },
+    batu1: { active: false, startTimeMs: 0, lastTickMs: 0, startWeight: 0, liveRateKgPerSec: 0, cutoffTriggered: false, cutoffWeight: 0, tailRecorded: false },
+    batu2: { active: false, startTimeMs: 0, lastTickMs: 0, startWeight: 0, liveRateKgPerSec: 0, cutoffTriggered: false, cutoffWeight: 0, tailRecorded: false },
+    semen: { active: false, startTimeMs: 0, lastTickMs: 0, startWeight: 0, liveRateKgPerSec: 0, cutoffTriggered: false, cutoffWeight: 0, tailRecorded: false },
+    air: { active: false, startTimeMs: 0, lastTickMs: 0, startWeight: 0, liveRateKgPerSec: 0, cutoffTriggered: false, cutoffWeight: 0, tailRecorded: false },
+  });
+  const fastFeedTrackersRef = useRef<Record<WeighingChannelKey, FastFeedTracker>>(createEmptyFastTrackers());
+
+  const persistWeighingLearner = () => {
+    try {
+      localStorage.setItem(WEIGHING_LEARNER_STORAGE_KEY, JSON.stringify(weighingLearnerRef.current));
+    } catch {
+      // Ignore storage quota errors
+    }
+  };
+
+  const resetFastFeedTrackers = (channels?: WeighingChannelKey[]) => {
+    const keys = channels || (['pasir1', 'pasir2', 'batu1', 'batu2', 'semen', 'air'] as WeighingChannelKey[]);
+    keys.forEach((ch) => {
+      fastFeedTrackersRef.current[ch] = {
+        active: false,
+        startTimeMs: 0,
+        lastTickMs: 0,
+        startWeight: 0,
+        liveRateKgPerSec: 0,
+        cutoffTriggered: false,
+        cutoffWeight: 0,
+        tailRecorded: false,
+      };
+    });
+  };
+
+  const stepFastFeedPrediction = (
+    channel: WeighingChannelKey,
+    curWeight: number,
+    channelStart: number,
+    goalWeight: number,
+    fastLimit: number,
+    tolerance: number,
+    isJogActive: boolean
+  ) => {
+    const now = Date.now();
+    const tracker = fastFeedTrackersRef.current[channel];
+    const learned = weighingLearnerRef.current[channel];
+    if (!tracker.active) {
+      tracker.active = true;
+      tracker.startTimeMs = now;
+      tracker.lastTickMs = now;
+      tracker.startWeight = curWeight;
+      tracker.liveRateKgPerSec = learned.emaRateKgPerSec;
+      tracker.cutoffTriggered = false;
+      tracker.cutoffWeight = curWeight;
+      tracker.tailRecorded = false;
+    } else {
+      // Abaikan durasi jeda panjang (misal saat operator Pause -> Resume) agar laju kg/dtk tidak terdistorsi
+      if (now - tracker.lastTickMs > 1500) {
+        tracker.startTimeMs += now - tracker.lastTickMs - 100;
+      }
+      tracker.lastTickMs = now;
+    }
+
+    const elapsedSec = Math.max(0.1, (now - tracker.startTimeMs) / 1000);
+    const gained = curWeight - tracker.startWeight;
+    if (elapsedSec >= 0.8 && gained >= 2) {
+      const instRate = gained / elapsedSec;
+      tracker.liveRateKgPerSec = learned.samples > 0
+        ? (0.65 * instRate + 0.35 * learned.emaRateKgPerSec)
+        : instRate;
+    }
+
+    const channelSpan = Math.max(1, goalWeight - channelStart);
+    const isProdMode = operationModeRef.current === 'PRODUKSI';
+    const valveLagSec = (channel === 'semen' || channel === 'air') ? 0.25 : 0.35;
+    const rawLead = isProdMode
+      ? (learned.samples > 0
+          ? Math.max(learned.emaInFlightKg, tracker.liveRateKgPerSec * valveLagSec)
+          : tracker.liveRateKgPerSec * valveLagSec)
+      : (learned.samples > 0 ? learned.emaInFlightKg * 0.5 : 0);
+
+    const preCutLead = Math.max(0, Math.min(rawLead, Math.min(channelSpan * 0.12, 35)));
+    const tol = Math.max(0, tolerance || 0);
+    const minSafeThreshold = channelStart + channelSpan * 0.6;
+    const effectiveFastLimit = isJogActive
+      ? Math.max(minSafeThreshold, Math.min(fastLimit, goalWeight - tol - preCutLead))
+      : fastLimit;
+    const effectiveNoJogCutoff = Math.max(minSafeThreshold, goalWeight - tol - preCutLead);
+
+    return {
+      tracker,
+      liveRateKgPerSec: tracker.liveRateKgPerSec,
+      preCutLead,
+      effectiveFastLimit,
+      effectiveNoJogCutoff,
+    };
+  };
+
+  const recordFastFeedSettledSample = (channel: WeighingChannelKey, settledWeight: number) => {
+    const tracker = fastFeedTrackersRef.current[channel];
+    if (!tracker || tracker.tailRecorded || !tracker.cutoffTriggered) return;
+    tracker.tailRecorded = true;
+    const observedTail = Math.max(0, Math.min(80, settledWeight - tracker.cutoffWeight));
+    const prev = weighingLearnerRef.current[channel];
+    const alpha = prev.samples === 0 ? 1 : 0.3;
+    const nextRate = tracker.liveRateKgPerSec > 0.2
+      ? (prev.emaRateKgPerSec > 0 ? (1 - alpha) * prev.emaRateKgPerSec + alpha * tracker.liveRateKgPerSec : tracker.liveRateKgPerSec)
+      : prev.emaRateKgPerSec;
+    const nextTail = (1 - alpha) * prev.emaInFlightKg + alpha * observedTail;
+
+    weighingLearnerRef.current[channel] = {
+      emaRateKgPerSec: Math.round(nextRate * 100) / 100,
+      emaInFlightKg: Math.round(nextTail * 100) / 100,
+      samples: prev.samples + 1,
+    };
+    persistWeighingLearner();
+  };
+
 
   // Manual cumulative dispensed material trackers for logging actuals in manual production mode
   const manualPasir1Ref = useRef<number>(0);
@@ -7278,6 +8177,7 @@ export default function App() {
     setGateBatuHopperOpenSync(false);
     setGateBatu2HopperOpenSync(false);
     setGateSemenHopperOpenSync(false);
+    setGateSemen2HopperOpenSync(false);
     setGateWaterHopperOpenSync(false);
     setVibratorActiveSync(false);
     forceStopBottomConveyor();
@@ -7302,24 +8202,25 @@ export default function App() {
   };
 
   const computeFullTargetsForCycle = (recipe: Recipe, vPerCycle: number) => {
-    let pasir = Math.round((recipe.targets.pasir ?? 0) * vPerCycle);
-    let batu = Math.round((recipe.targets.batu ?? 0) * vPerCycle);
+    const jmfAgg = resolveRecipeAggregateTargets(recipe);
+    const recP1 = jmfAgg.pasir1;
+    const recP2 = jmfAgg.pasir2;
+    const recB1 = jmfAgg.batu1;
+    const recB2 = jmfAgg.batu2;
+
+    const pMoistureMul = moistureControl ? (1 + pasirMoisture / 100) : 1;
+    const bMoistureMul = moistureControl ? (1 + batuMoisture / 100) : 1;
+    const aMoistureMul = moistureControl ? (1 + airAdjustment / 100) : 1;
+
+    const pasir1 = recP1 <= 0 ? 0 : Math.round(recP1 * vPerCycle * pMoistureMul);
+    const pasir2 = recP2 <= 0 ? 0 : Math.round(recP2 * vPerCycle * pMoistureMul);
+    const batu1 = recB1 <= 0 ? 0 : Math.round(recB1 * vPerCycle * bMoistureMul);
+    const batu2 = recB2 <= 0 ? 0 : Math.round(recB2 * vPerCycle * bMoistureMul);
+
+    const pasir = pasir1 + pasir2;
+    const batu = batu1 + batu2;
     const semen = Math.round((recipe.targets.semen ?? 0) * vPerCycle);
-    let air = Math.round((recipe.targets.air ?? 0) * vPerCycle);
-
-    if (moistureControl) {
-      pasir = Math.round(pasir * (1 + pasirMoisture / 100));
-      batu = Math.round(batu * (1 + batuMoisture / 100));
-      air = Math.round(air * (1 + airAdjustment / 100));
-    }
-
-    const savedJmf = recipe.jobMixDetails;
-    const recP1 = savedJmf?.pasir1 ?? (recipe as any).pasir1 ?? Math.round((recipe.targets.pasir ?? 400) * 0.7);
-    const recB1 = savedJmf?.batu1 ?? (recipe as any).batu1 ?? Math.round((recipe.targets.batu ?? 400) * 0.7);
-    const pasir1 = Math.min(pasir, Math.round(recP1 * vPerCycle));
-    const pasir2 = Math.max(0, pasir - pasir1);
-    const batu1 = Math.min(batu, Math.round(recB1 * vPerCycle));
-    const batu2 = Math.max(0, batu - batu1);
+    const air = Math.round((recipe.targets.air ?? 0) * vPerCycle * aMoistureMul);
 
     return { pasir, batu, semen, air, pasir1, pasir2, batu1, batu2 };
   };
@@ -7342,8 +8243,8 @@ export default function App() {
 
       if (full.pasir > 0) {
         const pStage = Math.min(capPasir, full.pasir);
-        const pSub1 = Math.min(pStage, full.pasir1);
-        const pSub2 = Math.max(0, pStage - pSub1);
+        const pSub1 = full.pasir2 <= 0 ? pStage : Math.min(pStage, full.pasir1);
+        const pSub2 = full.pasir2 <= 0 ? 0 : Math.max(0, pStage - pSub1);
         pasirPlan = {
           fullTotal: full.pasir,
           fullSub1: full.pasir1,
@@ -7376,8 +8277,8 @@ export default function App() {
         };
       } else {
         const bStage = full.batu > 0 ? Math.min(capBatu, full.batu) : 0;
-        const bSub1 = Math.min(bStage, full.batu1);
-        const bSub2 = Math.max(0, bStage - bSub1);
+        const bSub1 = full.batu2 <= 0 ? bStage : Math.min(bStage, full.batu1);
+        const bSub2 = full.batu2 <= 0 ? 0 : Math.max(0, bStage - bSub1);
         pasirPlan = {
           fullTotal: 0,
           fullSub1: 0,
@@ -7414,10 +8315,10 @@ export default function App() {
       const capBatu = Math.max(1, caps.batu || (mode === 'SYSTEM_3' ? 20000 : 5000));
       const pStage = full.pasir > 0 ? Math.min(capPasir, full.pasir) : 0;
       const bStage = full.batu > 0 ? Math.min(capBatu, full.batu) : 0;
-      const pSub1 = Math.min(pStage, full.pasir1);
-      const pSub2 = Math.max(0, pStage - pSub1);
-      const bSub1 = Math.min(bStage, full.batu1);
-      const bSub2 = Math.max(0, bStage - bSub1);
+      const pSub1 = full.pasir2 <= 0 ? pStage : Math.min(pStage, full.pasir1);
+      const pSub2 = full.pasir2 <= 0 ? 0 : Math.max(0, pStage - pSub1);
+      const bSub1 = full.batu2 <= 0 ? bStage : Math.min(bStage, full.batu1);
+      const bSub2 = full.batu2 <= 0 ? 0 : Math.max(0, bStage - bSub1);
 
       pasirPlan = {
         fullTotal: full.pasir,
@@ -7576,8 +8477,8 @@ export default function App() {
         nextPlan.pasir.stageIndex += 1;
         nextPlan.pasir.remainingAtStageStart = remP;
         nextPlan.pasir.stageTarget = pStage;
-        nextPlan.pasir.stageSub1Target = Math.min(pStage, remP1);
-        nextPlan.pasir.stageSub2Target = Math.max(0, pStage - nextPlan.pasir.stageSub1Target);
+        nextPlan.pasir.stageSub1Target = nextPlan.pasir.fullSub2 <= 0 ? pStage : Math.min(pStage, remP1);
+        nextPlan.pasir.stageSub2Target = nextPlan.pasir.fullSub2 <= 0 ? 0 : Math.max(0, pStage - nextPlan.pasir.stageSub1Target);
         nextPlan.pasir.isFinalStageForMat = remP <= capPasir;
         materialsToReweigh.push('pasir');
 
@@ -7603,8 +8504,8 @@ export default function App() {
           nextPlan.batu.stageIndex = Math.max(0, nextPlan.batu.stageIndex) + 1;
           nextPlan.batu.remainingAtStageStart = remB;
           nextPlan.batu.stageTarget = bStage;
-          nextPlan.batu.stageSub1Target = Math.min(bStage, remB1);
-          nextPlan.batu.stageSub2Target = Math.max(0, bStage - nextPlan.batu.stageSub1Target);
+          nextPlan.batu.stageSub1Target = nextPlan.batu.fullSub2 <= 0 ? bStage : Math.min(bStage, remB1);
+          nextPlan.batu.stageSub2Target = nextPlan.batu.fullSub2 <= 0 ? 0 : Math.max(0, bStage - nextPlan.batu.stageSub1Target);
           nextPlan.batu.isFinalStageForMat = remB <= capBatu;
           materialsToReweigh.push('batu');
         }
@@ -7632,8 +8533,8 @@ export default function App() {
           p.stageTarget = Math.min(cap, rem);
           p.isFinalStageForMat = rem <= cap;
           const remSub1 = Math.max(0, p.fullSub1 - p.dischargedSub1);
-          p.stageSub1Target = Math.min(p.stageTarget, remSub1);
-          p.stageSub2Target = Math.max(0, p.stageTarget - p.stageSub1Target);
+          p.stageSub1Target = p.fullSub2 <= 0 ? p.stageTarget : Math.min(p.stageTarget, remSub1);
+          p.stageSub2Target = p.fullSub2 <= 0 ? 0 : Math.max(0, p.stageTarget - p.stageSub1Target);
           materialsToReweigh.push(k);
         }
       });
@@ -8365,6 +9266,7 @@ export default function App() {
         window.clearTimeout(manualDoorPulseTimerRef.current);
         manualDoorPulseTimerRef.current = null;
       }
+      manualDoorHoldDirRef.current = 'idle';
       semiDoorDischargeActiveRef.current = false;
       semiDoorDischargeTimerRef.current = 0;
       setMixerDoor1OpenActive(false);
@@ -8383,6 +9285,7 @@ export default function App() {
       setGateBatuHopperOpenSync(false, true);
       setGateBatu2HopperOpenSync(false, true);
       setGateSemenHopperOpenSync(false, true);
+      setGateSemen2HopperOpenSync(false, true);
       setGateWaterHopperOpenSync(false, true);
       setWaitingHopperGateOpenSync(false, true);
       setVibratorActiveSync(false, true);
@@ -8472,6 +9375,7 @@ export default function App() {
         window.clearTimeout(manualDoorPulseTimerRef.current);
         manualDoorPulseTimerRef.current = null;
       }
+      manualDoorHoldDirRef.current = 'idle';
       semiDoorDischargeActiveRef.current = false;
       semiDoorDischargeTimerRef.current = 0;
       setMixerDoor1OpenActive(false);
@@ -8484,6 +9388,7 @@ export default function App() {
       setGateBatuHopperOpenSync(false, true);
       setGateBatu2HopperOpenSync(false, true);
       setGateSemenHopperOpenSync(false, true);
+      setGateSemen2HopperOpenSync(false, true);
       setGateWaterHopperOpenSync(false, true);
       setWaitingHopperGateOpenSync(false, true);
       setVibratorActiveSync(false, true);
@@ -8577,6 +9482,18 @@ export default function App() {
       return;
     }
 
+    // Validasi kecukupan stok semen di Silo aktif sebelum produksi dimulai
+    const siloMatch = (config.siloSemen || activeSiloSemenRef.current || 'Silo 1').match(/(\d+)/);
+    const siloNum = siloMatch ? Math.max(1, Math.min(6, parseInt(siloMatch[1], 10))) : 1;
+    const availableSemenKg = siloWeights[siloNum - 1] ?? 0;
+    const requiredSemenKg = Math.round((config.recipe?.targets?.semen ?? 0) * (config.volume || 1));
+    if (requiredSemenKg > 0 && availableSemenKg < requiredSemenKg) {
+      setAlarmMessage(
+        `Semen pada Silo ${siloNum} tidak cukup (tersisa ${Math.round(availableSemenKg)} kg, butuh ${requiredSemenKg} kg), silakan pilih silo lain.`
+      );
+      return;
+    }
+
     // Pastikan klakson OFF saat mulai produksi / mixing (klakson hanya ON setelah selesai)
     if (klaksonTimeoutRef.current !== null) {
       window.clearTimeout(klaksonTimeoutRef.current);
@@ -8584,8 +9501,17 @@ export default function App() {
     }
     setKlaksonActive(false);
 
+    // Resolve recipe against latest JMF storage so jobMixDetails is never stale
+    const latestRecipes = loadLatestRecipesFromStorage();
+    const resolvedRecipe =
+      latestRecipes.find(
+        (r) =>
+          r.id === config.recipe?.id ||
+          normalizeMutuName(r.name).toLowerCase() === normalizeMutuName(config.recipe?.name).toLowerCase()
+      ) || config.recipe;
+
     // Save batch details
-    setSelectedRecipe(config.recipe);
+    setSelectedRecipe(resolvedRecipe);
     setActiveVolume(config.volume);
     setActiveMixingCount(config.mixingCycles);
     setActiveSlump(config.slump);
@@ -8593,7 +9519,9 @@ export default function App() {
     activeSiloSemenRef.current = config.siloSemen;
     setActiveMixingTime(config.mixingTime);
     setActivePelanggan(config.pelanggan || "");
+    activePelangganRef.current = config.pelanggan || "";
     setActiveLokasi(config.lokasi || "");
+    activeLokasiRef.current = config.lokasi || "";
     setActiveNoKendaraan(config.noKendaraan || "");
     setActiveSopir(config.sopir || "");
 
@@ -8609,6 +9537,7 @@ export default function App() {
 
     if (effectiveMode === 'MANUAL') {
       // Manual Production Recording Module Isolation
+      setMultiStageSync(null);
       isRunningRef.current = true;
       setIsRunning(true);
       setIsDone(false);
@@ -8626,7 +9555,7 @@ export default function App() {
       // Configure targets and reset actuals on scales for manual mode HMI indicators
       const initialScales: Record<MaterialType, ScaleData> = {} as any;
       (Object.keys(INITIAL_SCALES) as MaterialType[]).forEach(k => {
-        let targetWeight = Math.round(config.recipe.targets[k] * vPerCycle);
+        let targetWeight = Math.round(resolvedRecipe.targets[k] * vPerCycle);
         if (moistureControl) {
           if (k === 'pasir') {
             targetWeight = Math.round(targetWeight * (1 + pasirMoisture / 100));
@@ -8678,7 +9607,9 @@ export default function App() {
       wasBatu2EverOpenedRef.current = false;
 
       const generatedId = `BP-${new Date().getFullYear()}${String(new Date().getMonth()+1).padStart(2,'0')}-${Math.round(Math.random()*8999 + 1000)}`;
+      batchIdRef.current = generatedId;
       setBatchId(generatedId);
+      setTimeout(() => sendRealtimeStateSyncRef.current(), 0);
 
       const timeStr = new Date().toLocaleTimeString('id-ID');
       setManualStartTime(timeStr);
@@ -8687,6 +9618,9 @@ export default function App() {
       manualGateOpenTimeMsRef.current = 0;
       isManualGateOpenTimeValidRef.current = false;
       manualGateSequenceStateRef.current = 'IDLE';
+      manualDoorHoldDirRef.current = 'idle';
+      setGateSemenHopperOpenSync(false, true);
+      setGateSemen2HopperOpenSync(false, true);
 
       // Pastikan animasi isi mixer kosong (0) saat mulai mode MANUAL
       setMixerStateSync('waiting');
@@ -8723,12 +9657,14 @@ export default function App() {
       currentBatchRef.current = 0;
       setTargetBatch(totalC);
       targetBatchRef.current = totalC;
-      setMixerShaftActive(true);
-      setCompressorActive(true);
-      setConveyorUpperActiveSync(true);
+      if (isPowerOnRef.current) {
+        setMixerShaftActive(true);
+        setCompressorActive(true);
+        setConveyorUpperActiveSync(true);
+      }
 
       // Configure targets and reset actuals on scales for semi-auto mode HMI indicators
-      const fullSemi = computeFullTargetsForCycle(config.recipe, vPerCycle);
+      const fullSemi = computeFullTargetsForCycle(resolvedRecipe, vPerCycle);
       const semiPlan = createMultiStagePlan(fullSemi, scaleCapacitiesRef.current, batchingPlantModeRef.current);
       setMultiStageSync(semiPlan);
 
@@ -8811,12 +9747,16 @@ export default function App() {
         semen: { phase: semiPlan.semen.stageTarget <= 0 ? 'done' : 'fast', timer: 0, pulseCount: 0 },
         air: { phase: semiPlan.air.stageTarget <= 0 ? 'done' : 'fast', timer: 0, pulseCount: 0 }
       };
+      resetFastFeedTrackers();
 
       setAdmixActual(0);
       admixActualRef.current = 0;
       semiDoorModeRef.current = 'FULL_CYCLE';
       semiDoorDischargeActiveRef.current = false;
       semiDoorDischargeTimerRef.current = 0;
+      manualDoorHoldDirRef.current = 'idle';
+      setGateSemenHopperOpenSync(false, true);
+      setGateSemen2HopperOpenSync(false, true);
       semiMixerOpenedMsRef.current = 0;
       weighingActiveRef.current = false;
       setIsWeighingActive(false);
@@ -8835,7 +9775,9 @@ export default function App() {
       setConcreteDischargeActive(false);
 
       const generatedId = `BP-${new Date().getFullYear()}${String(new Date().getMonth()+1).padStart(2,'0')}-${Math.round(Math.random()*8999 + 1000)}`;
+      batchIdRef.current = generatedId;
       setBatchId(generatedId);
+      setTimeout(() => sendRealtimeStateSyncRef.current(), 0);
 
       const timeStr = new Date().toLocaleTimeString('id-ID');
       setManualStartTime(timeStr);
@@ -8868,7 +9810,17 @@ export default function App() {
 
     // Initial batch ID
     const generatedId = `BP-${new Date().getFullYear()}${String(new Date().getMonth()+1).padStart(2,'0')}-${Math.round(Math.random()*8999 + 1000)}`;
+    batchIdRef.current = generatedId;
     setBatchId(generatedId);
+    setTimeout(() => sendRealtimeStateSyncRef.current(), 0);
+
+    const fullTargets = computeFullTargetsForCycle(resolvedRecipe, vPerCycle);
+    const orderTotalTargets = computeFullTargetsForCycle(resolvedRecipe, config.volume);
+    orderTotalTargetsRef.current = { ...orderTotalTargets };
+    nominalCycleTargetsRef.current = { ...fullTargets };
+    plannedAccumTargetsRef.current = { pasir1: 0, pasir2: 0, batu1: 0, batu2: 0, semen: 0, air: 0 };
+    currentCyclePlannedTargetsRef.current = { ...fullTargets };
+    resetFastFeedTrackers();
 
     // Initialize parallel batch queue
     const initialQueue = Array.from({ length: totalC }).map((_, idx) => {
@@ -8878,22 +9830,22 @@ export default function App() {
         status: bNum === 1 ? 'WEIGHING' : 'QUEUED',
         
         pasirActual: 0,
-        pasirTarget: Math.round(config.recipe.targets.pasir * vPerCycle),
+        pasirTarget: fullTargets.pasir,
         pasirWeighed: false,
         pasirDischarged: false,
 
         batuActual: 0,
-        batuTarget: Math.round(config.recipe.targets.batu * vPerCycle),
+        batuTarget: fullTargets.batu,
         batuWeighed: false,
         batuDischarged: false,
 
         semenActual: 0,
-        semenTarget: Math.round(config.recipe.targets.semen * vPerCycle),
+        semenTarget: fullTargets.semen,
         semenWeighed: false,
         semenDischarged: false,
 
         airActual: 0,
-        airTarget: Math.round(config.recipe.targets.air * vPerCycle),
+        airTarget: fullTargets.air,
         airWeighed: false,
         airDischarged: false,
       };
@@ -8927,7 +9879,6 @@ export default function App() {
     };
 
     // Initialize multi-stage weighing plan & explicit material cycle state machines based on Kapasitas Timbangan
-    const fullTargets = computeFullTargetsForCycle(config.recipe, vPerCycle);
     const initialPlan = createMultiStagePlan(fullTargets, scaleCapacitiesRef.current, batchingPlantModeRef.current);
     setMultiStageSync(initialPlan);
     autoMaterialCyclesRef.current = initAutoMaterialCycles(
@@ -8982,6 +9933,10 @@ export default function App() {
     waterInMixerRef.current = 0;
     waitingHopperTimerRef.current = 0;
     waitingHopperPrechargeTimerRef.current = 0;
+    pendingWhSys2ReweighRef.current = false;
+    manualDoorHoldDirRef.current = 'idle';
+    setGateSemenHopperOpenSync(false, true);
+    setGateSemen2HopperOpenSync(false, true);
     setConveyorBottomPhaseSync('STANDBY');
     conveyorBottomTimerRef.current = 0;
 
@@ -9000,6 +9955,8 @@ export default function App() {
     setMixerOccupied(false);
 
     // Klakson tidak ON saat start mixing; hanya ON saat proses selesai
+    // Saat mode AUTO start dimulai, POWER ON otomatis hidup dan tetap hidup sampai dimatikan manual oleh operator
+    setIsPowerOnSync(true);
     isRunningRef.current = true;
     setIsRunning(true);
     setIsDone(false);
@@ -9088,11 +10045,82 @@ export default function App() {
     }
 
     if (deviceKey === 'powerToggle') {
-      if (isRunning) {
-        stopBatch();
-      } else {
-        setIsBatchConfigOpen(true);
+      // Tombol POWER ON berdiri independen: hanya mengaktifkan/mematikan suplai arus kontrol tombol, TIDAK memicu start/stop maupun relay manapun
+      const nextPower = valForce !== undefined ? !!valForce : !isPowerOnRef.current;
+      setIsPowerOnSync(nextPower);
+
+      if (!nextPower && !isAutoRef.current) {
+        // Memutuskan arus kontrol tombol pada mode MANUAL/SEMI_AUTO tanpa memicu start/stop
+        const clearedSemi = {
+          pasir1: false,
+          pasir2: false,
+          batu1: false,
+          batu2: false,
+          semen: false,
+          air: false,
+          admix: false,
+        };
+        semiAutoDosingRef.current = clearedSemi;
+        setSemiAutoDosing(clearedSemi);
+        joggingPasir1Ref.current = false;
+        joggingPasir2Ref.current = false;
+        joggingBatu1Ref.current = false;
+        joggingBatu2Ref.current = false;
+        joggingSemenRef.current = false;
+        joggingAirRef.current = false;
+        setJoggingPasir1(false);
+        setJoggingPasir2(false);
+        setJoggingBatu1(false);
+        setJoggingBatu2(false);
+        setJoggingSemen(false);
+        setJoggingAir(false);
+        setGatePasirSiloOpen(false);
+        setGatePasir1SiloOpen(false);
+        setGatePasir2SiloOpen(false);
+        setGateBatuSiloOpen(false);
+        setGateBatu1SiloOpen(false);
+        setGateBatu2SiloOpen(false);
+        setScrewSemenActive(false);
+        setValveWaterActive(false);
+        setGatePasirHopperOpenSync(false);
+        setGatePasir2HopperOpenSync(false);
+        setGateBatuHopperOpenSync(false);
+        setGateBatu2HopperOpenSync(false);
+        setGateSemenHopperOpenSync(false);
+        setGateSemen2HopperOpenSync(false);
+        setGateWaterHopperOpenSync(false);
+        setConveyorBottomActiveSync(false);
+        setConveyorUpperActiveSync(false);
+        setWaitingHopperGateOpenSync(false);
+        setMixerShaftActive(false);
+        setCompressorActive(false);
+        setVibratorActiveSync(false);
+        setKlaksonActive(false);
+        setAdmixInActive(false);
+        setAdmixOutActive(false);
+        manualDoorHoldDirRef.current = 'idle';
+        setMixerDoor1OpenActive(false);
+        setMixerDoor2OpenActive(false);
+        setMixerDoor3OpenActive(false);
+        setMixerDoorClosingActive(false);
       }
+
+      setRelayLogs(prev => [
+        {
+          id: 'PWR-' + Math.random().toString(36).substring(7).toUpperCase(),
+          timestamp: new Date(),
+          message: nextPower
+            ? '[POWER CONTROL] POWER ON AKTIF — arus kontrol tombol panel siap.'
+            : '[POWER CONTROL] POWER OFF — arus kontrol tombol panel dimatikan operator.',
+          type: nextPower ? 'on' : 'off',
+        },
+        ...prev.slice(0, 48),
+      ]);
+      return;
+    }
+
+    // Dalam mode SEMI maupun MANUAL (serta saat AUTO idle/pause), seluruh tombol tidak berfungsi jika POWER ON belum hidup
+    if (!isPowerOnRef.current) {
       return;
     }
 
@@ -9119,7 +10147,7 @@ export default function App() {
       else if (deviceKey === 'admixIn') targetMaterial = 'admix';
 
       if (targetMaterial) {
-        if (targetMaterial === 'semen' && !semiAutoDosingRef.current.semen && gateSemenHopperOpenRef.current) {
+        if (targetMaterial === 'semen' && !semiAutoDosingRef.current.semen && (gateSemenHopperOpenRef.current || gateSemen2HopperOpenRef.current)) {
           setScrewSemenActive(false);
           setRelayLogs(prev => [
             {
@@ -9178,20 +10206,21 @@ export default function App() {
 
         let targetValue = 0;
         const savedJmf = selectedRecipe.jobMixDetails;
+        const jmfAggToggle = resolveRecipeAggregateTargets(selectedRecipe);
         if (targetMaterial === 'pasir1') {
-          targetValue = savedJmf?.pasir1 || Math.round((selectedRecipe.targets.pasir || 400) * 0.7);
+          targetValue = jmfAggToggle.pasir1;
         } else if (targetMaterial === 'pasir2') {
-          targetValue = savedJmf?.pasir2 || Math.round((selectedRecipe.targets.pasir || 400) * 0.3);
+          targetValue = jmfAggToggle.pasir2;
         } else if (targetMaterial === 'batu1') {
-          targetValue = savedJmf?.batu1 || Math.round((selectedRecipe.targets.batu || 400) * 0.7);
+          targetValue = jmfAggToggle.batu1;
         } else if (targetMaterial === 'batu2') {
-          targetValue = savedJmf?.batu2 || Math.round((selectedRecipe.targets.batu || 400) * 0.3);
+          targetValue = jmfAggToggle.batu2;
         } else if (targetMaterial === 'semen') {
-          targetValue = selectedRecipe.targets.semen || savedJmf?.semen || 300;
+          targetValue = selectedRecipe.targets.semen ?? savedJmf?.semen ?? 300;
         } else if (targetMaterial === 'air') {
-          targetValue = selectedRecipe.targets.air || savedJmf?.air || 150;
+          targetValue = selectedRecipe.targets.air ?? savedJmf?.air ?? 150;
         } else if (targetMaterial === 'admix') {
-          targetValue = savedJmf?.additive || 2.0;
+          targetValue = savedJmf?.additive ?? 2.0;
         }
 
         const currentPlan = multiStageRef.current;
@@ -9347,7 +10376,7 @@ export default function App() {
           activeSiloSemenRef.current = targetSiloName;
           setActiveSiloSemen(targetSiloName);
         }
-        if (nextVal && gateSemenHopperOpenRef.current) {
+        if (nextVal && (gateSemenHopperOpenRef.current || gateSemen2HopperOpenRef.current)) {
           setScrewSemenActive(false);
           setJoggingSemen(false);
           createManualRelayLog(`Screw Semen (${targetSiloName}) [INTERLOCK DISCHARGE SEMEN ON]`, false);
@@ -9396,9 +10425,28 @@ export default function App() {
         if (nextVal) {
           setScrewSemenActive(false);
           setJoggingSemen(false);
+          setGateSemen2HopperOpenSync(false, true);
+          if (batchingPlantModeRef.current === 'SYSTEM_1' || batchingPlantModeRef.current === 'SYSTEM_2') {
+            setSelectedDumpSemenSync(1);
+          }
         }
         setGateSemenHopperOpenSync(nextVal);
-        createManualRelayLog('Valve Discharge Semen', nextVal);
+        createManualRelayLog('Valve Discharge Semen 1', nextVal);
+        break;
+      }
+      case 'dischargeSemen2': {
+        const nextVal = valForce !== undefined ? valForce : !gateSemen2HopperOpen;
+        if (nextVal === gateSemen2HopperOpen) break;
+        if (nextVal) {
+          setScrewSemenActive(false);
+          setJoggingSemen(false);
+          setGateSemenHopperOpenSync(false, true);
+          if (batchingPlantModeRef.current === 'SYSTEM_1' || batchingPlantModeRef.current === 'SYSTEM_2') {
+            setSelectedDumpSemenSync(2);
+          }
+        }
+        setGateSemen2HopperOpenSync(nextVal);
+        createManualRelayLog('Valve Discharge Semen 2', nextVal);
         break;
       }
       case 'dischargePasir': {
@@ -9546,6 +10594,47 @@ export default function App() {
         break;
       }
       case 'mixerDoorOpen': {
+        const isAutoPauseDoor = isAutoRef.current && isRunningRef.current && isPausedRef.current;
+        if (!isAutoRef.current) {
+          // Mode MANUAL & SEMI_AUTO: murni tekan tahan ON, lepas OFF (tanpa timer bertahap)
+          const nextVal = valForce !== undefined ? valForce : !(mixerDoor1OpenActive || manualDoorHoldDirRef.current === 'open');
+          clearPauseDoorCloseTimer();
+          if (manualDoorPulseTimerRef.current !== null) {
+            window.clearTimeout(manualDoorPulseTimerRef.current);
+            manualDoorPulseTimerRef.current = null;
+          }
+          semiDoorDischargeActiveRef.current = false;
+          semiDoorDischargeTimerRef.current = 0;
+
+          if (nextVal) {
+            manualDoorHoldDirRef.current = 'open';
+            setMixerDoorClosingActive(false);
+            setMixerDoor1OpenActive(true);
+            setMixerDoor2OpenActive(false);
+            setMixerDoor3OpenActive(false);
+            setConcreteDischargeActive(true);
+            const curPct = Math.round(mixerDoorPercentRef.current);
+            const nextTxt = curPct >= 100 ? 'OPENED' : `BUKA (${curPct}%)`;
+            mixerDoorStateTextRef.current = nextTxt;
+            setMixerDoorStateText(nextTxt);
+            createManualRelayLog('Pintu Mixer Buka (Tekan Tahan ON)', true);
+          } else {
+            if (manualDoorHoldDirRef.current === 'open') {
+              manualDoorHoldDirRef.current = 'idle';
+            }
+            setMixerDoor1OpenActive(false);
+            setMixerDoor2OpenActive(false);
+            setMixerDoor3OpenActive(false);
+            const curPct = Math.round(mixerDoorPercentRef.current);
+            setConcreteDischargeActive(curPct > 0);
+            const nextTxt = curPct >= 100 ? 'OPENED' : curPct > 0 ? `JEDA (${curPct}%)` : 'CLOSED';
+            mixerDoorStateTextRef.current = nextTxt;
+            setMixerDoorStateText(nextTxt);
+            createManualRelayLog('Pintu Mixer Buka (Lepas OFF)', false);
+          }
+          break;
+        }
+
         const isCurrentlyOpening =
           mixerDoor1OpenActive ||
           mixerDoor2OpenActive ||
@@ -9591,7 +10680,7 @@ export default function App() {
             resumeMs = o1 + p1;
           }
 
-          if (isAutoRef.current && isRunningRef.current && isPausedRef.current) {
+          if (isAutoPauseDoor) {
             pausedActivityRef.current.openedMixerDoor = true;
           }
           setMixerDoorClosingActive(false);
@@ -9623,6 +10712,43 @@ export default function App() {
         break;
       }
       case 'mixerDoorClose': {
+        if (!isAutoRef.current) {
+          // Mode MANUAL & SEMI_AUTO: murni tekan tahan ON, lepas OFF (tanpa timer)
+          const nextVal = valForce !== undefined ? valForce : !(mixerDoorClosingActive || manualDoorHoldDirRef.current === 'close');
+          clearPauseDoorCloseTimer();
+          if (manualDoorPulseTimerRef.current !== null) {
+            window.clearTimeout(manualDoorPulseTimerRef.current);
+            manualDoorPulseTimerRef.current = null;
+          }
+          semiDoorDischargeActiveRef.current = false;
+          semiDoorDischargeTimerRef.current = 0;
+
+          if (nextVal) {
+            manualDoorHoldDirRef.current = 'close';
+            setMixerDoor1OpenActive(false);
+            setMixerDoor2OpenActive(false);
+            setMixerDoor3OpenActive(false);
+            setMixerDoorClosingActive(true);
+            const curPct = Math.round(mixerDoorPercentRef.current);
+            const nextTxt = curPct <= 0 ? 'CLOSED' : `TUTUP (${curPct}%)`;
+            mixerDoorStateTextRef.current = nextTxt;
+            setMixerDoorStateText(nextTxt);
+            createManualRelayLog('Pintu Mixer Tutup (Tekan Tahan ON)', true);
+          } else {
+            if (manualDoorHoldDirRef.current === 'close') {
+              manualDoorHoldDirRef.current = 'idle';
+            }
+            setMixerDoorClosingActive(false);
+            const curPct = Math.round(mixerDoorPercentRef.current);
+            setConcreteDischargeActive(curPct > 0);
+            const nextTxt = curPct <= 0 ? 'CLOSED' : curPct >= 100 ? 'OPENED' : `JEDA (${curPct}%)`;
+            mixerDoorStateTextRef.current = nextTxt;
+            setMixerDoorStateText(nextTxt);
+            createManualRelayLog('Pintu Mixer Tutup (Lepas OFF)', false);
+          }
+          break;
+        }
+
         if (isAutoRef.current && isRunningRef.current && isPausedRef.current) {
           pausedActivityRef.current.closedMixerDoor = true;
         }
@@ -9647,14 +10773,6 @@ export default function App() {
           setMixerDoorClosingActive(false);
         }, 1500);
         createManualRelayLog('Pintu Mixer Tutup', true);
-        break;
-      }
-      case 'powerToggle': {
-        if (isRunning) {
-          stopBatch();
-        } else {
-          setIsBatchConfigOpen(true);
-        }
         break;
       }
     }
@@ -9739,6 +10857,7 @@ export default function App() {
     setGateBatuHopperOpenSync(false, true);
     setGateBatu2HopperOpenSync(false, true);
     setGateSemenHopperOpenSync(false, true);
+    setGateSemen2HopperOpenSync(false, true);
     setGateWaterHopperOpenSync(false, true);
     setVibratorActiveSync(false, true);
     passDumpedRef.current = { pasir: false, batu: false, semen: false, air: false };
@@ -9781,6 +10900,8 @@ export default function App() {
     aggregateInMixerRef.current = 0;
     semenInMixerRef.current = 0;
     waterInMixerRef.current = 0;
+    pendingWhSys2ReweighRef.current = false;
+    manualDoorHoldDirRef.current = 'idle';
     clearPauseDoorCloseTimer();
     if (manualDoorPulseTimerRef.current !== null) {
       window.clearTimeout(manualDoorPulseTimerRef.current);
@@ -9816,8 +10937,8 @@ export default function App() {
       slump: activeSlump,
       siloSemen: activeSiloSemen,
       mixingTime: activeMixingTime,
-      pelanggan: activePelanggan,
-      lokasi: activeLokasi,
+      pelanggan: activePelangganRef.current,
+      lokasi: activeLokasiRef.current,
       noKendaraan: activeNoKendaraan,
       sopir: activeSopir,
       operatorName: getLoggedInOperatorName(),
@@ -9834,12 +10955,13 @@ export default function App() {
     setCurrentBatch(nextB);
 
     const vPerBatch = volumePerBatchRef.current || volumePerBatch || 1.0;
-    const tgtP1 = Math.round((selectedRecipe?.jobMixDetails?.pasir1 ?? ((selectedRecipe?.targets.pasir ?? 400) * 0.7)) * vPerBatch);
-    const tgtP2 = Math.round((selectedRecipe?.jobMixDetails?.pasir2 ?? ((selectedRecipe?.targets.pasir ?? 400) * 0.3)) * vPerBatch);
-    const tgtB1 = Math.round((selectedRecipe?.jobMixDetails?.batu1 ?? ((selectedRecipe?.targets.batu ?? 400) * 0.7)) * vPerBatch);
-    const tgtB2 = Math.round((selectedRecipe?.jobMixDetails?.batu2 ?? ((selectedRecipe?.targets.batu ?? 400) * 0.3)) * vPerBatch);
-    const tgtS = Math.round((selectedRecipe?.targets.semen ?? 300) * vPerBatch);
-    const tgtA = Math.round((selectedRecipe?.targets.air ?? 150) * vPerBatch);
+    const cycleFullSemi = selectedRecipe ? computeFullTargetsForCycle(selectedRecipe, vPerBatch) : null;
+    const tgtP1 = cycleFullSemi ? Math.round(cycleFullSemi.pasir1) : Math.round(400 * vPerBatch);
+    const tgtP2 = cycleFullSemi ? Math.round(cycleFullSemi.pasir2) : 0;
+    const tgtB1 = cycleFullSemi ? Math.round(cycleFullSemi.batu1) : Math.round(400 * vPerBatch);
+    const tgtB2 = cycleFullSemi ? Math.round(cycleFullSemi.batu2) : 0;
+    const tgtS = cycleFullSemi ? Math.round(cycleFullSemi.semen) : Math.round(300 * vPerBatch);
+    const tgtA = cycleFullSemi ? Math.round(cycleFullSemi.air) : Math.round(150 * vPerBatch);
 
     // Grab actual values from accum*Ref + actual*Ref (live tracked weights), then live scalesRef, then manual accumulators
     let p1 = Math.round((accumPasir1Ref.current + actualPasir1Ref.current) * 10) / 10;
@@ -9853,22 +10975,37 @@ export default function App() {
     const curB = Math.round(scalesRef.current.batu.actual);
     const curScaleS = Math.round(scalesRef.current.semen.actual);
     const curScaleA = Math.round(scalesRef.current.air.actual);
+    const jmfAggSemiComp = resolveRecipeAggregateTargets(selectedRecipe);
 
     if (p1 + p2 === 0 && curP > 0) {
-      const recP1 = (selectedRecipe as any)?.jobMixDetails?.pasir1 ?? (selectedRecipe as any)?.pasir1 ?? Math.round((selectedRecipe?.targets.pasir ?? 400) * 0.7);
-      const totRecP = (selectedRecipe?.targets.pasir ?? 450);
-      p1 = totRecP > 0 ? Math.round(curP * (recP1 / totRecP)) : Math.round(curP * 0.7);
-      p2 = Math.max(0, curP - p1);
+      if (jmfAggSemiComp.pasir2 <= 0) {
+        p1 = curP;
+        p2 = 0;
+      } else if (jmfAggSemiComp.pasir1 <= 0) {
+        p1 = 0;
+        p2 = curP;
+      } else {
+        const totRecP = jmfAggSemiComp.pasir1 + jmfAggSemiComp.pasir2;
+        p1 = totRecP > 0 ? Math.round(curP * (jmfAggSemiComp.pasir1 / totRecP)) : curP;
+        p2 = Math.max(0, curP - p1);
+      }
     } else if (p1 + p2 === 0 && (manualPasir1Ref.current + manualPasir2Ref.current) > 0) {
       p1 = Math.round(manualPasir1Ref.current * 10) / 10;
       p2 = Math.round(manualPasir2Ref.current * 10) / 10;
     }
 
     if (b1 + b2 === 0 && curB > 0) {
-      const recB1 = (selectedRecipe as any)?.jobMixDetails?.batu1 ?? (selectedRecipe as any)?.batu1 ?? Math.round((selectedRecipe?.targets.batu ?? 400) * 0.7);
-      const totRecB = (selectedRecipe?.targets.batu ?? 450);
-      b1 = totRecB > 0 ? Math.round(curB * (recB1 / totRecB)) : Math.round(curB * 0.7);
-      b2 = Math.max(0, curB - b1);
+      if (jmfAggSemiComp.batu2 <= 0) {
+        b1 = curB;
+        b2 = 0;
+      } else if (jmfAggSemiComp.batu1 <= 0) {
+        b1 = 0;
+        b2 = curB;
+      } else {
+        const totRecB = jmfAggSemiComp.batu1 + jmfAggSemiComp.batu2;
+        b1 = totRecB > 0 ? Math.round(curB * (jmfAggSemiComp.batu1 / totRecB)) : curB;
+        b2 = Math.max(0, curB - b1);
+      }
     } else if (b1 + b2 === 0 && (manualBatu1Ref.current + manualBatu2Ref.current) > 0) {
       b1 = Math.round(manualBatu1Ref.current * 10) / 10;
       b2 = Math.round(manualBatu2Ref.current * 10) / 10;
@@ -10053,8 +11190,10 @@ export default function App() {
       setGateBatuHopperOpenSync(false, true);
       setGateBatu2HopperOpenSync(false, true);
       setGateSemenHopperOpenSync(false, true);
+      setGateSemen2HopperOpenSync(false, true);
       setGateWaterHopperOpenSync(false, true);
       setVibratorActiveSync(false, true);
+      manualDoorHoldDirRef.current = 'idle';
       setConveyorUpperActiveSync(false, true);
       forceStopBottomConveyor();
       setSemiAutoDosing({
@@ -10099,7 +11238,7 @@ export default function App() {
       manualLogSavedRef.current = true;
 
       const consolidatedLog: BatchLog = {
-        id: batchId || `BP-${new Date().getFullYear()}${String(new Date().getMonth()+1).padStart(2,'0')}-${Math.round(Math.random()*8999 + 1000)}`,
+        id: batchIdRef.current || batchId || `BP-${new Date().getFullYear()}${String(new Date().getMonth()+1).padStart(2,'0')}-${Math.round(Math.random()*8999 + 1000)}`,
         timestamp: new Date(),
         recipeName: normalizeMutuName(selectedRecipe?.name) || "K300",
         data: {
@@ -10130,8 +11269,8 @@ export default function App() {
         slump: activeSlump,
         siloSemen: activeSiloSemen,
         mixingTime: activeMixingTime,
-        pelanggan: activePelanggan,
-        lokasi: activeLokasi,
+        pelanggan: activePelangganRef.current,
+        lokasi: activeLokasiRef.current,
         noKendaraan: activeNoKendaraan,
         sopir: activeSopir,
         productionMode: 'SEMI_AUTO',
@@ -10145,7 +11284,7 @@ export default function App() {
       };
 
       setLogs(prev => [consolidatedLog, ...prev].slice(0, 200));
-      setActivePrintLog(consolidatedLog);
+      triggerBatchPrintout(consolidatedLog);
 
       setRelayLogs(prev => [
         {
@@ -10335,16 +11474,54 @@ export default function App() {
   };
 
   const handleManualProductionTick = () => {
-    stepManualMixerDoorSequence();
+    if (isAutoRef.current) {
+      stepManualMixerDoorSequence();
+    } else if (manualDoorHoldDirRef.current === 'open') {
+      const nextPct = Math.min(100, mixerDoorPercentRef.current + 5);
+      mixerDoorPercentRef.current = nextPct;
+      setMixerDoorPercent(nextPct);
+      const nextTxt = nextPct >= 100 ? 'OPENED' : `BUKA (${Math.round(nextPct)}%)`;
+      mixerDoorStateTextRef.current = nextTxt;
+      setMixerDoorStateText(nextTxt);
+      setConcreteDischargeActive(true);
+      setMixerStatusText(nextPct >= 100 ? 'MIXER DOOR OPENED (100%)' : 'DOOR OPENING (MANUAL HOLD)');
+    } else if (manualDoorHoldDirRef.current === 'close') {
+      const nextPct = Math.max(0, mixerDoorPercentRef.current - 5);
+      mixerDoorPercentRef.current = nextPct;
+      setMixerDoorPercent(nextPct);
+      const nextTxt = nextPct <= 0 ? 'CLOSED' : `TUTUP (${Math.round(nextPct)}%)`;
+      mixerDoorStateTextRef.current = nextTxt;
+      setMixerDoorStateText(nextTxt);
+      setConcreteDischargeActive(nextPct > 0);
+      setMixerStatusText(nextPct <= 0 ? 'MIXER DOOR CLOSED' : 'DOOR CLOSING (MANUAL HOLD)');
+    }
 
-    // 1B. KONVEYOR BAWAH POSTRUN 10 DETIK SETELAH TIMBANGAN AGGREGATE "0" (MANUAL & SEMI_AUTO)
+    // 1B. KONVEYOR BAWAH POSTRUN SETELAH TIMBANGAN AGGREGATE "0" (SYSTEM_2: 2 DETIK; SYSTEM_1/3: 10 DETIK)
     if (!isAutoRef.current && conveyorBottomActiveRef.current) {
       const pasirVal = scalesRef.current.pasir.actual;
       const batuVal = scalesRef.current.batu.actual;
+      if (batchingPlantModeRef.current === 'SYSTEM_2' && batchingModeRef.current === 'SEMI_AUTO') {
+        const isSemiAggGateOpen = gatePasirHopperOpenRef.current || gateBatuHopperOpenRef.current;
+        const semiSys2Rem = (gatePasirHopperOpenRef.current ? pasirVal : 0) + (gateBatuHopperOpenRef.current ? batuVal : 0);
+        if (isSemiAggGateOpen && semiSys2Rem > EMPTY_THRESHOLD_PASIR) {
+          const vibOn = stepSystem2Vibrator(true, semiSys2Rem);
+          setVibratorActiveSync(vibOn, true);
+          flushRelaysToSerialRef.current(false);
+        } else if (system2VibStateRef.current.active) {
+          stepSystem2Vibrator(false, 0);
+          setVibratorActiveSync(false, true);
+          flushRelaysToSerialRef.current(false);
+        }
+      }
       if (pasirVal > EMPTY_THRESHOLD_PASIR || batuVal > EMPTY_THRESHOLD_BATU) {
         manualConveyorHadMaterialRef.current = true;
         manualConveyorZeroTimerRef.current = 0;
       } else if (manualConveyorHadMaterialRef.current) {
+        if (batchingPlantModeRef.current === 'SYSTEM_2' && system2VibStateRef.current.active) {
+          stepSystem2Vibrator(false, 0);
+          setVibratorActiveSync(false, true);
+          flushRelaysToSerialRef.current(false);
+        }
         if (pasirVal > 0 || batuVal > 0) {
           setScalesSync(prev => ({
             ...prev,
@@ -10356,14 +11533,18 @@ export default function App() {
         if (gatePasir2HopperOpenRef.current) setGatePasir2HopperOpenSync(false);
         if (gateBatuHopperOpenRef.current) setGateBatuHopperOpenSync(false);
         if (gateBatu2HopperOpenRef.current) setGateBatu2HopperOpenSync(false);
+        const postrunLimitMs = batchingPlantModeRef.current === 'SYSTEM_2' ? 2000 : 10000;
         manualConveyorZeroTimerRef.current += 100;
-        if (manualConveyorZeroTimerRef.current >= 10000) {
+        if (manualConveyorZeroTimerRef.current >= postrunLimitMs) {
+          const isSys2Mode = batchingPlantModeRef.current === 'SYSTEM_2';
           forceStopBottomConveyor();
           setRelayLogs(prev => [
             {
-              id: 'MANUAL-CONV-OFF-' + Math.random().toString(36).substring(7).toUpperCase(),
+              id: (isSys2Mode ? 'MANUAL-CONV-OFF-S2-' : 'MANUAL-CONV-OFF-') + Math.random().toString(36).substring(7).toUpperCase(),
               timestamp: new Date(),
-              message: `[KONVEYOR BAWAH] 10 detik setelah indikator timbangan "0" -> Belt Konveyor Bawah OFF.`,
+              message: isSys2Mode
+                ? `[KONVEYOR BAWAH SYSTEM 2] 2 detik setelah indikator timbangan "0" -> Belt Konveyor Bawah OFF.`
+                : `[KONVEYOR BAWAH] 10 detik setelah indikator timbangan "0" -> Belt Konveyor Bawah OFF.`,
               type: 'done'
             },
             ...prev.slice(0, 48)
@@ -10458,12 +11639,32 @@ export default function App() {
           const peakS = Math.round(manualPeakSemenRef.current);
           const peakA = Math.round(manualPeakAirRef.current);
           if (actP1 + actP2 < peakP) {
-            actP1 = Math.round(peakP * 0.7);
-            actP2 = peakP - actP1;
+            const jmfAggMan = resolveRecipeAggregateTargets(selectedRecipe);
+            if (jmfAggMan.pasir2 <= 0) {
+              actP1 = peakP;
+              actP2 = 0;
+            } else if (jmfAggMan.pasir1 <= 0) {
+              actP1 = 0;
+              actP2 = peakP;
+            } else {
+              const totP = jmfAggMan.pasir1 + jmfAggMan.pasir2;
+              actP1 = totP > 0 ? Math.round(peakP * (jmfAggMan.pasir1 / totP)) : peakP;
+              actP2 = Math.max(0, peakP - actP1);
+            }
           }
           if (actB1 + actB2 < peakB) {
-            actB1 = Math.round(peakB * 0.7);
-            actB2 = peakB - actB1;
+            const jmfAggMan = resolveRecipeAggregateTargets(selectedRecipe);
+            if (jmfAggMan.batu2 <= 0) {
+              actB1 = peakB;
+              actB2 = 0;
+            } else if (jmfAggMan.batu1 <= 0) {
+              actB1 = 0;
+              actB2 = peakB;
+            } else {
+              const totB = jmfAggMan.batu1 + jmfAggMan.batu2;
+              actB1 = totB > 0 ? Math.round(peakB * (jmfAggMan.batu1 / totB)) : peakB;
+              actB2 = Math.max(0, peakB - actB1);
+            }
           }
           if (actSemen < peakS) actSemen = peakS;
           if (actAir < peakA) actAir = peakA;
@@ -10527,7 +11728,7 @@ export default function App() {
             setScalesSync(prev => {
               const next = { ...prev };
               (Object.keys(next) as MaterialType[]).forEach(k => {
-                let tWeight = Math.round((selectedRecipe?.targets[k] || 400) * vPerBatch);
+                let tWeight = Math.round((selectedRecipe?.targets[k] ?? 0) * vPerBatch);
                 next[k] = { ...next[k], actual: 0, target: tWeight, isActive: false, isComplete: false };
               });
               return next;
@@ -10649,7 +11850,7 @@ export default function App() {
         }
 
         // 3. Cement (Semen) - Interlock: tidak boleh dosing saat Discharge Semen ON
-        const isSemenDosing = !isSemenAuto && !gateSemenHopperOpenRef.current && (screwSemenActive || joggingSemenRef.current);
+        const isSemenDosing = !isSemenAuto && !(gateSemenHopperOpenRef.current || gateSemen2HopperOpenRef.current) && (screwSemenActive || joggingSemenRef.current);
         if (isSemenDosing) {
           const inc = (9 + Math.random() * 4.5) * 0.1; // 0.9 - 1.35 kg per tick (+50% simulasi)
           const limit = next.semen.target > 0 ? next.semen.target : (scaleCapacities.semen || 2000);
@@ -10680,8 +11881,8 @@ export default function App() {
           }
         }
 
-        // 5. Semen discharge (<= 5 kg dianggap kosong / zero)
-        if (!isSemenAuto && gateSemenHopperOpen) {
+        // 5. Semen discharge (<= 5 kg dianggap kosong / zero; mendukung Dump Semen 1 & 2)
+        if (!isSemenAuto && (gateSemenHopperOpen || gateSemen2HopperOpen)) {
           const dec = (22.5 + Math.random() * 12) * 0.1;
           const nextSemenVal = parseFloat(Math.max(0, next.semen.actual - dec).toFixed(1));
           next.semen.actual = nextSemenVal <= EMPTY_THRESHOLD_SEMEN ? 0 : nextSemenVal;
@@ -10775,6 +11976,7 @@ export default function App() {
     screwSemenActive,
     valveWaterActive,
     gateSemenHopperOpen,
+    gateSemen2HopperOpen,
     gateWaterHopperOpen,
     conveyorBottomActive,
     gatePasirHopperOpen,
@@ -10849,7 +12051,7 @@ export default function App() {
       if (diffBatu < 0 && (gateBatuHopperOpenRef.current || gateBatu2HopperOpenRef.current)) {
         aggregateInMixerRef.current += Math.abs(diffBatu);
       }
-      if (diffSemen < 0 && gateSemenHopperOpenRef.current) {
+      if (diffSemen < 0 && (gateSemenHopperOpenRef.current || gateSemen2HopperOpenRef.current)) {
         semenInMixerRef.current += Math.abs(diffSemen);
       }
       if (diffAir < 0 && gateWaterHopperOpenRef.current) {
@@ -10894,7 +12096,7 @@ export default function App() {
       const diffSemen = scales.semen.actual - prev.semen.actual;
       if (diffSemen > 0) {
         actualSemenRef.current = Math.max(actualSemenRef.current, scales.semen.actual);
-      } else if (diffSemen < -0.5 || (diffSemen < 0 && gateSemenHopperOpenRef.current)) {
+      } else if (diffSemen < -0.5 || (diffSemen < 0 && (gateSemenHopperOpenRef.current || gateSemen2HopperOpenRef.current))) {
         act.dumpedSemen = true;
         act.drainedSemen += Math.abs(diffSemen);
         semenInMixerRef.current += Math.abs(diffSemen);
@@ -10920,7 +12122,7 @@ export default function App() {
     prevSemenForSiloRef.current = currVal;
 
     const incSemen = currVal - prevVal;
-    if (incSemen > 0 && !gateSemenHopperOpenRef.current && (isRunningRef.current || screwSemenActive || joggingSemenRef.current)) {
+    if (incSemen > 0 && !(gateSemenHopperOpenRef.current || gateSemen2HopperOpenRef.current) && (isRunningRef.current || screwSemenActive || joggingSemenRef.current)) {
       const match = activeSiloSemenRef.current.match(/Silo\s*(\d+)/i) || activeSiloSemenRef.current.match(/(\d+)/);
       const siloIdx = match ? parseInt(match[1], 10) - 1 : 2;
       setSiloWeights(prevSilos => {
@@ -10977,7 +12179,7 @@ export default function App() {
             if (aggregateInMixerRef.current > 0) aggregateInMixerRef.current = Math.max(0, aggregateInMixerRef.current - aggregateInMixerRef.current * drainRate);
             if (semenInMixerRef.current > 0) semenInMixerRef.current = Math.max(0, semenInMixerRef.current - semenInMixerRef.current * drainRate);
             if (waterInMixerRef.current > 0) waterInMixerRef.current = Math.max(0, waterInMixerRef.current - waterInMixerRef.current * drainRate);
-          } else if (gatePasirHopperOpenRef.current || gatePasir2HopperOpenRef.current || gateBatuHopperOpenRef.current || gateBatu2HopperOpenRef.current || gateSemenHopperOpenRef.current || gateWaterHopperOpenRef.current) {
+          } else if (gatePasirHopperOpenRef.current || gatePasir2HopperOpenRef.current || gateBatuHopperOpenRef.current || gateBatu2HopperOpenRef.current || gateSemenHopperOpenRef.current || gateSemen2HopperOpenRef.current || gateWaterHopperOpenRef.current) {
             if (mixerStateRef.current !== 'discharging_hoppers') setMixerStateSync('discharging_hoppers');
           } else if (aggregateInMixerRef.current > 5 || semenInMixerRef.current > 5 || waterInMixerRef.current > 5) {
             if (mixerStateRef.current !== 'mixing') setMixerStateSync('mixing');
@@ -11056,18 +12258,24 @@ export default function App() {
               joggingSemenRef.current || 
               joggingAirRef.current;
 
+            // Interlock khusus SYSTEM 2: setiap proses penimbangan aggregate WAJIB konveyor bawah OFF (STANDBY)
+            const isSys2ConveyorOff =
+              batchingPlantMode !== 'SYSTEM_2' ||
+              (!conveyorBottomActiveRef.current && conveyorBottomPhaseRef.current === 'STANDBY');
+
             // 1. Sand (Pasir)
             const pasir1Config = joggingSettings.find((r: any) => r.material === "Pasir 1") || joggingSettings.find((r: any) => r.material === "Pasir") || { targetPercent: 90, jeda: 1.5, onTime: 0.5, offTime: 1.2, tolerance: 10 };
             const pasir2Config = joggingSettings.find((r: any) => r.material === "Pasir 2") || joggingSettings.find((r: any) => r.material === "Pasir") || { targetPercent: 90, jeda: 1.5, onTime: 0.5, offTime: 1.2, tolerance: 10 };
             const pasirTarget = updated.pasir.target;
             const tFactor = parseFloat((activeVolume / totalCyclesRef.current).toFixed(2));
-            const recP1 = (selectedRecipe as any).pasir1 !== undefined ? (selectedRecipe as any).pasir1 : Math.round((selectedRecipe?.targets.pasir ?? 400) * 0.7);
+            const jmfAggWeigh = resolveRecipeAggregateTargets(selectedRecipe);
+            const recP1 = jmfAggWeigh.pasir1;
             const pasir1Target = multiStageRef.current
               ? multiStageRef.current.pasir.stageSub1Target
-              : Math.min(pasirTarget, Math.round(recP1 * tFactor));
+              : (jmfAggWeigh.pasir2 <= 0 ? pasirTarget : Math.min(pasirTarget, Math.round(recP1 * tFactor)));
             const pasir2Target = multiStageRef.current
               ? multiStageRef.current.pasir.stageSub2Target
-              : Math.max(0, pasirTarget - pasir1Target);
+              : (jmfAggWeigh.pasir2 <= 0 ? 0 : Math.max(0, pasirTarget - pasir1Target));
 
             const fastLimit_pasir1 = (pasir1Config.targetPercent / 100) * pasir1Target;
             const fastLimit_pasir2 = pasir1Target + (pasir2Config.targetPercent / 100) * pasir2Target;
@@ -11119,7 +12327,14 @@ export default function App() {
                 }
                 // Else, automatic batching:
                 else if ((isAutoRef.current && isRunningRef.current) || (batchingModeRef.current === 'SEMI_AUTO' && isRunningRef.current && (semiAutoDosingRef.current.pasir1 || semiAutoDosingRef.current.pasir2))) {
-                  if (jogState_pasir1.phase !== 'done') {
+                  if (!isSys2ConveyorOff) {
+                    // SYSTEM 2 interlock: konveyor bawah belum OFF -> tahan penimbangan pasir
+                    allComplete = false;
+                    updated.pasir.isActive = false;
+                    setGatePasirSiloOpen(false);
+                    setGatePasir1SiloOpen(false);
+                    setGatePasir2SiloOpen(false);
+                  } else if (jogState_pasir1.phase !== 'done') {
                     allComplete = false;
                     updated.pasir.isActive = true;
 
@@ -11130,7 +12345,8 @@ export default function App() {
 
                       const isPasirJogActive = isJoggingActive(pasir1Config);
                       const pasir1Tol = Math.max(0, parseFloat(pasir1Config.tolerance) || 0);
-                      const pasir1Cutoff = !isPasirJogActive ? Math.max(0, pasir1Target - pasir1Tol) : pasir1Target;
+                      const predP1 = stepFastFeedPrediction('pasir1', updated.pasir.actual, 0, pasir1Target, fastLimit_pasir1, pasir1Tol, isPasirJogActive);
+                      const pasir1Cutoff = !isPasirJogActive ? predP1.effectiveNoJogCutoff : pasir1Target;
                       const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (18 + Math.random() * 9) * 0.1;
                       updated.pasir.actual = Math.min(pasir1Cutoff, updated.pasir.actual + inc);
 
@@ -11139,6 +12355,9 @@ export default function App() {
                           setGatePasirSiloOpen(false);
                           setGatePasir1SiloOpen(false);
                           setGatePasir2SiloOpen(false);
+                          predP1.tracker.cutoffTriggered = true;
+                          predP1.tracker.cutoffWeight = updated.pasir.actual;
+                          recordFastFeedSettledSample('pasir1', updated.pasir.actual);
                           jogState_pasir1.phase = 'done';
                           if (pasir2Target <= 0) {
                             updated.pasir.isComplete = true;
@@ -11158,17 +12377,22 @@ export default function App() {
                           }, ...l]);
                         }
                       } else {
-                        if (updated.pasir.actual >= fastLimit_pasir1) {
+                        if (updated.pasir.actual >= predP1.effectiveFastLimit) {
                           setGatePasirSiloOpen(false);
                           setGatePasir1SiloOpen(false);
                           setGatePasir2SiloOpen(false);
+                          predP1.tracker.cutoffTriggered = true;
+                          predP1.tracker.cutoffWeight = updated.pasir.actual;
                           jogState_pasir1.phase = 'jeda';
                           jogState_pasir1.timer = 0;
-                          
+
+                          const predInfo = predP1.liveRateKgPerSec > 0.2
+                            ? ` (Laju: ${predP1.liveRateKgPerSec.toFixed(1)} kg/dtk${predP1.preCutLead >= 0.5 ? `, Pre-Cut: -${predP1.preCutLead.toFixed(1)} kg` : ''})`
+                            : '';
                           setRelayLogs(l => [{
                             id: Math.random().toString(36).substring(7).toUpperCase(),
                             timestamp: new Date(),
-                            message: "[FAST FEED] Pasir 1 mencapai " + pasir1Config.targetPercent + "% (" + fastLimit_pasir1.toFixed(0) + " Kg). Pintu silo ditutup. Jeda...",
+                            message: "[FAST FEED] Pasir 1 mencapai " + predP1.effectiveFastLimit.toFixed(0) + " Kg" + predInfo + ". Pintu silo ditutup. Jeda...",
                             type: 'info'
                           }, ...l]);
                         }
@@ -11181,6 +12405,7 @@ export default function App() {
 
                       jogState_pasir1.timer += 100;
                       if (jogState_pasir1.timer >= pasir1Config.jeda * 1000) {
+                        recordFastFeedSettledSample('pasir1', updated.pasir.actual);
                         const remainingDeficit = pasir1Target - updated.pasir.actual;
                         if (remainingDeficit <= pasir1Config.tolerance) {
                           jogState_pasir1.phase = 'done';
@@ -11283,7 +12508,8 @@ export default function App() {
 
                       const isPasirJogActive = isJoggingActive(pasir2Config);
                       const pasir2Tol = Math.max(0, parseFloat(pasir2Config.tolerance) || 0);
-                      const pasir2Cutoff = !isPasirJogActive ? Math.max(0, pasirTarget - pasir2Tol) : pasirTarget;
+                      const predP2 = stepFastFeedPrediction('pasir2', updated.pasir.actual, pasir1Target, pasirTarget, fastLimit_pasir2, pasir2Tol, isPasirJogActive);
+                      const pasir2Cutoff = !isPasirJogActive ? predP2.effectiveNoJogCutoff : pasirTarget;
                       const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (18 + Math.random() * 9) * 0.1;
                       updated.pasir.actual = Math.min(pasir2Cutoff, updated.pasir.actual + inc);
 
@@ -11292,6 +12518,9 @@ export default function App() {
                           setGatePasirSiloOpen(false);
                           setGatePasir1SiloOpen(false);
                           setGatePasir2SiloOpen(false);
+                          predP2.tracker.cutoffTriggered = true;
+                          predP2.tracker.cutoffWeight = updated.pasir.actual;
+                          recordFastFeedSettledSample('pasir2', updated.pasir.actual);
                           jogState_pasir2.phase = 'done';
                           updated.pasir.isComplete = true;
                           updated.pasir.isActive = false;
@@ -11309,17 +12538,22 @@ export default function App() {
                           }, ...l]);
                         }
                       } else {
-                        if (updated.pasir.actual >= fastLimit_pasir2) {
+                        if (updated.pasir.actual >= predP2.effectiveFastLimit) {
                           setGatePasirSiloOpen(false);
                           setGatePasir1SiloOpen(false);
                           setGatePasir2SiloOpen(false);
+                          predP2.tracker.cutoffTriggered = true;
+                          predP2.tracker.cutoffWeight = updated.pasir.actual;
                           jogState_pasir2.phase = 'jeda';
                           jogState_pasir2.timer = 0;
-                          
+
+                          const predInfo = predP2.liveRateKgPerSec > 0.2
+                            ? ` (Laju: ${predP2.liveRateKgPerSec.toFixed(1)} kg/dtk${predP2.preCutLead >= 0.5 ? `, Pre-Cut: -${predP2.preCutLead.toFixed(1)} kg` : ''})`
+                            : '';
                           setRelayLogs(l => [{
                             id: Math.random().toString(36).substring(7).toUpperCase(),
                             timestamp: new Date(),
-                            message: "[FAST FEED] Pasir 2 mencapai " + pasir2Config.targetPercent + "% (" + fastLimit_pasir2.toFixed(0) + " Kg). Pintu silo ditutup. Jeda...",
+                            message: "[FAST FEED] Pasir 2 mencapai " + predP2.effectiveFastLimit.toFixed(0) + " Kg" + predInfo + ". Pintu silo ditutup. Jeda...",
                             type: 'info'
                           }, ...l]);
                         }
@@ -11332,6 +12566,7 @@ export default function App() {
 
                       jogState_pasir2.timer += 100;
                       if (jogState_pasir2.timer >= pasir2Config.jeda * 1000) {
+                        recordFastFeedSettledSample('pasir2', updated.pasir.actual);
                         const remainingDeficit = pasirTarget - updated.pasir.actual;
                         if (remainingDeficit <= pasir2Config.tolerance) {
                           jogState_pasir2.phase = 'done';
@@ -11446,13 +12681,13 @@ export default function App() {
             const batu1Config = joggingSettings.find((r: any) => r.material === "Batu 1") || joggingSettings.find((r: any) => r.material === "Batu") || { targetPercent: 92, jeda: 1.5, onTime: 0.4, offTime: 1.3, tolerance: 12 };
             const batu2Config = joggingSettings.find((r: any) => r.material === "Batu 2") || joggingSettings.find((r: any) => r.material === "Batu") || { targetPercent: 92, jeda: 1.5, onTime: 0.4, offTime: 1.3, tolerance: 12 };
             const batuTarget = updated.batu.target;
-            const recB1 = (selectedRecipe as any).batu1 !== undefined ? (selectedRecipe as any).batu1 : Math.round((selectedRecipe?.targets.batu ?? 400) * 0.7);
+            const recB1 = jmfAggWeigh.batu1;
             const batu1Target = multiStageRef.current
               ? multiStageRef.current.batu.stageSub1Target
-              : Math.min(batuTarget, Math.round(recB1 * tFactor));
+              : (jmfAggWeigh.batu2 <= 0 ? batuTarget : Math.min(batuTarget, Math.round(recB1 * tFactor)));
             const batu2Target = multiStageRef.current
               ? multiStageRef.current.batu.stageSub2Target
-              : Math.max(0, batuTarget - batu1Target);
+              : (jmfAggWeigh.batu2 <= 0 ? 0 : Math.max(0, batuTarget - batu1Target));
 
             const fastLimit_batu1 = (batu1Config.targetPercent / 100) * batu1Target;
             const fastLimit_batu2 = batu1Target + (batu2Config.targetPercent / 100) * batu2Target;
@@ -11508,7 +12743,7 @@ export default function App() {
                     batchingPlantMode === 'SYSTEM_2'
                       ? (autoMaterialCyclesRef.current.pasir.totalTarget <= 0 || autoMaterialCyclesRef.current.pasir.status === 'COMPLETED')
                       : (updated.pasir.target === 0 || (jogState_pasir1.phase === 'done' && jogState_pasir2.phase === 'done'));
-                  const shouldWeighStone = (batchingModeRef.current === 'SEMI_AUTO') || (batchingPlantMode !== 'SYSTEM_2') || isSandBatchFinished;
+                  const shouldWeighStone = isSys2ConveyorOff && ((batchingModeRef.current === 'SEMI_AUTO') || (batchingPlantMode !== 'SYSTEM_2') || isSandBatchFinished);
 
                   if (shouldWeighStone) {
                     if (jogState_batu1.phase !== 'done') {
@@ -11522,7 +12757,8 @@ export default function App() {
 
                         const isBatuJogActive = isJoggingActive(batu1Config);
                         const batu1Tol = Math.max(0, parseFloat(batu1Config.tolerance) || 0);
-                        const batu1Cutoff = !isBatuJogActive ? Math.max(0, batu1Target - batu1Tol) : batu1Target;
+                        const predB1 = stepFastFeedPrediction('batu1', updated.batu.actual, 0, batu1Target, fastLimit_batu1, batu1Tol, isBatuJogActive);
+                        const batu1Cutoff = !isBatuJogActive ? predB1.effectiveNoJogCutoff : batu1Target;
                         const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (22.5 + Math.random() * 12) * 0.1;
                         updated.batu.actual = Math.min(batu1Cutoff, updated.batu.actual + inc);
 
@@ -11531,6 +12767,9 @@ export default function App() {
                             setGateBatuSiloOpen(false);
                             setGateBatu1SiloOpen(false);
                             setGateBatu2SiloOpen(false);
+                            predB1.tracker.cutoffTriggered = true;
+                            predB1.tracker.cutoffWeight = updated.batu.actual;
+                            recordFastFeedSettledSample('batu1', updated.batu.actual);
                             jogState_batu1.phase = 'done';
                             if (batu2Target <= 0) {
                               updated.batu.isComplete = true;
@@ -11550,17 +12789,22 @@ export default function App() {
                             }, ...l]);
                           }
                         } else {
-                          if (updated.batu.actual >= fastLimit_batu1) {
+                          if (updated.batu.actual >= predB1.effectiveFastLimit) {
                             setGateBatuSiloOpen(false);
                             setGateBatu1SiloOpen(false);
                             setGateBatu2SiloOpen(false);
+                            predB1.tracker.cutoffTriggered = true;
+                            predB1.tracker.cutoffWeight = updated.batu.actual;
                             jogState_batu1.phase = 'jeda';
                             jogState_batu1.timer = 0;
-                            
+
+                            const predInfo = predB1.liveRateKgPerSec > 0.2
+                              ? ` (Laju: ${predB1.liveRateKgPerSec.toFixed(1)} kg/dtk${predB1.preCutLead >= 0.5 ? `, Pre-Cut: -${predB1.preCutLead.toFixed(1)} kg` : ''})`
+                              : '';
                             setRelayLogs(l => [{
                               id: Math.random().toString(36).substring(7).toUpperCase(),
                               timestamp: new Date(),
-                              message: "[FAST FEED] Batu 1 mencapai " + batu1Config.targetPercent + "% (" + fastLimit_batu1.toFixed(0) + " Kg). Pintu silo ditutup. Jeda...",
+                              message: "[FAST FEED] Batu 1 mencapai " + predB1.effectiveFastLimit.toFixed(0) + " Kg" + predInfo + ". Pintu silo ditutup. Jeda...",
                               type: 'info'
                             }, ...l]);
                           }
@@ -11573,6 +12817,7 @@ export default function App() {
 
                         jogState_batu1.timer += 100;
                         if (jogState_batu1.timer >= batu1Config.jeda * 1000) {
+                          recordFastFeedSettledSample('batu1', updated.batu.actual);
                           const remainingDeficit = batu1Target - updated.batu.actual;
                           if (remainingDeficit <= batu1Config.tolerance) {
                             jogState_batu1.phase = 'done';
@@ -11675,7 +12920,8 @@ export default function App() {
 
                         const isBatuJogActive = isJoggingActive(batu2Config);
                         const batu2Tol = Math.max(0, parseFloat(batu2Config.tolerance) || 0);
-                        const batu2Cutoff = !isBatuJogActive ? Math.max(0, batuTarget - batu2Tol) : batuTarget;
+                        const predB2 = stepFastFeedPrediction('batu2', updated.batu.actual, batu1Target, batuTarget, fastLimit_batu2, batu2Tol, isBatuJogActive);
+                        const batu2Cutoff = !isBatuJogActive ? predB2.effectiveNoJogCutoff : batuTarget;
                         const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (22.5 + Math.random() * 12) * 0.1;
                         updated.batu.actual = Math.min(batu2Cutoff, updated.batu.actual + inc);
 
@@ -11684,6 +12930,9 @@ export default function App() {
                             setGateBatuSiloOpen(false);
                             setGateBatu1SiloOpen(false);
                             setGateBatu2SiloOpen(false);
+                            predB2.tracker.cutoffTriggered = true;
+                            predB2.tracker.cutoffWeight = updated.batu.actual;
+                            recordFastFeedSettledSample('batu2', updated.batu.actual);
                             jogState_batu2.phase = 'done';
                             updated.batu.isComplete = true;
                             updated.batu.isActive = false;
@@ -11701,17 +12950,22 @@ export default function App() {
                             }, ...l]);
                           }
                         } else {
-                          if (updated.batu.actual >= fastLimit_batu2) {
+                          if (updated.batu.actual >= predB2.effectiveFastLimit) {
                             setGateBatuSiloOpen(false);
                             setGateBatu1SiloOpen(false);
                             setGateBatu2SiloOpen(false);
+                            predB2.tracker.cutoffTriggered = true;
+                            predB2.tracker.cutoffWeight = updated.batu.actual;
                             jogState_batu2.phase = 'jeda';
                             jogState_batu2.timer = 0;
-                            
+
+                            const predInfo = predB2.liveRateKgPerSec > 0.2
+                              ? ` (Laju: ${predB2.liveRateKgPerSec.toFixed(1)} kg/dtk${predB2.preCutLead >= 0.5 ? `, Pre-Cut: -${predB2.preCutLead.toFixed(1)} kg` : ''})`
+                              : '';
                             setRelayLogs(l => [{
                               id: Math.random().toString(36).substring(7).toUpperCase(),
                               timestamp: new Date(),
-                              message: "[FAST FEED] Batu 2 mencapai " + batu2Config.targetPercent + "% (" + fastLimit_batu2.toFixed(0) + " Kg). Pintu silo ditutup. Jeda...",
+                              message: "[FAST FEED] Batu 2 mencapai " + predB2.effectiveFastLimit.toFixed(0) + " Kg" + predInfo + ". Pintu silo ditutup. Jeda...",
                               type: 'info'
                             }, ...l]);
                           }
@@ -11724,6 +12978,7 @@ export default function App() {
 
                         jogState_batu2.timer += 100;
                         if (jogState_batu2.timer >= batu2Config.jeda * 1000) {
+                          recordFastFeedSettledSample('batu2', updated.batu.actual);
                           const remainingDeficit = batuTarget - updated.batu.actual;
                           if (remainingDeficit <= batu2Config.tolerance) {
                             jogState_batu2.phase = 'done';
@@ -11849,8 +13104,8 @@ export default function App() {
             const jogState_semen = weighingJogStatesRef.current.semen;
 
             if (semenTarget > 0) {
-              // Safety interlock: jika Discharge Timbangan Semen ON, Silo Semen wajib tetap OFF
-              if (gateSemenHopperOpenRef.current) {
+              // Safety interlock: jika Discharge Timbangan Semen ON (1 atau 2), Silo Semen wajib tetap OFF
+              if (gateSemenHopperOpenRef.current || gateSemen2HopperOpenRef.current) {
                 allComplete = false;
                 updated.semen.isActive = false;
                 setScrewSemenActive(false);
@@ -11897,13 +13152,17 @@ export default function App() {
 
                       const isSemenJogActive = isJoggingActive(semenConfig);
                       const semenTol = Math.max(0, parseFloat(semenConfig.tolerance) || 0);
-                      const semenCutoff = !isSemenJogActive ? Math.max(0, semenTarget - semenTol) : semenTarget;
+                      const predSem = stepFastFeedPrediction('semen', updated.semen.actual, 0, semenTarget, fastLimit_semen, semenTol, isSemenJogActive);
+                      const semenCutoff = !isSemenJogActive ? predSem.effectiveNoJogCutoff : semenTarget;
                       const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (12 + Math.random() * 6) * 0.1;
                       updated.semen.actual = Math.min(semenCutoff, updated.semen.actual + inc);
 
                       if (!isSemenJogActive) {
                         if (updated.semen.actual >= semenCutoff) {
                           setScrewSemenActive(false);
+                          predSem.tracker.cutoffTriggered = true;
+                          predSem.tracker.cutoffWeight = updated.semen.actual;
+                          recordFastFeedSettledSample('semen', updated.semen.actual);
                           jogState_semen.phase = 'done';
                           updated.semen.isComplete = true;
                           updated.semen.isActive = false;
@@ -11916,15 +13175,20 @@ export default function App() {
                           }, ...l]);
                         }
                       } else {
-                        if (updated.semen.actual >= fastLimit_semen) {
+                        if (updated.semen.actual >= predSem.effectiveFastLimit) {
                           setScrewSemenActive(false);
+                          predSem.tracker.cutoffTriggered = true;
+                          predSem.tracker.cutoffWeight = updated.semen.actual;
                           jogState_semen.phase = 'jeda';
                           jogState_semen.timer = 0;
-                          
+
+                          const predInfo = predSem.liveRateKgPerSec > 0.2
+                            ? ` (Laju: ${predSem.liveRateKgPerSec.toFixed(1)} kg/dtk${predSem.preCutLead >= 0.5 ? `, Pre-Cut: -${predSem.preCutLead.toFixed(1)} kg` : ''})`
+                            : '';
                           setRelayLogs(l => [{
                             id: Math.random().toString(36).substring(7).toUpperCase(),
                             timestamp: new Date(),
-                            message: "[FAST FEED] Semen mencapai " + semenConfig.targetPercent + "% (" + fastLimit_semen.toFixed(0) + " Kg). Screw Conveyor dimatikan. Jeda...",
+                            message: "[FAST FEED] Semen mencapai " + predSem.effectiveFastLimit.toFixed(0) + " Kg" + predInfo + ". Screw Conveyor dimatikan. Jeda...",
                             type: 'info'
                           }, ...l]);
                         }
@@ -11935,6 +13199,7 @@ export default function App() {
 
                       jogState_semen.timer += 100;
                       if (jogState_semen.timer >= semenConfig.jeda * 1000) {
+                        recordFastFeedSettledSample('semen', updated.semen.actual);
                         const remainingDeficit = semenTarget - updated.semen.actual;
                         if (remainingDeficit <= semenConfig.tolerance) {
                           jogState_semen.phase = 'done';
@@ -12087,13 +13352,17 @@ export default function App() {
 
                       const isAirJogActive = isJoggingActive(airConfig);
                       const airTol = Math.max(0, parseFloat(airConfig.tolerance) || 0);
-                      const airCutoff = !isAirJogActive ? Math.max(0, airTarget - airTol) : airTarget;
+                      const predAir = stepFastFeedPrediction('air', updated.air.actual, 0, airTarget, fastLimit_air, airTol, isAirJogActive);
+                      const airCutoff = !isAirJogActive ? predAir.effectiveNoJogCutoff : airTarget;
                       const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (7.5 + Math.random() * 3) * 0.1;
                       updated.air.actual = Math.min(airCutoff, updated.air.actual + inc);
 
                       if (!isAirJogActive) {
                         if (updated.air.actual >= airCutoff) {
                           setValveWaterActive(false);
+                          predAir.tracker.cutoffTriggered = true;
+                          predAir.tracker.cutoffWeight = updated.air.actual;
+                          recordFastFeedSettledSample('air', updated.air.actual);
                           jogState_air.phase = 'done';
                           updated.air.isComplete = true;
                           updated.air.isActive = false;
@@ -12106,15 +13375,20 @@ export default function App() {
                           }, ...l]);
                         }
                       } else {
-                        if (updated.air.actual >= fastLimit_air) {
+                        if (updated.air.actual >= predAir.effectiveFastLimit) {
                           setValveWaterActive(false);
+                          predAir.tracker.cutoffTriggered = true;
+                          predAir.tracker.cutoffWeight = updated.air.actual;
                           jogState_air.phase = 'jeda';
                           jogState_air.timer = 0;
-                          
+
+                          const predInfo = predAir.liveRateKgPerSec > 0.2
+                            ? ` (Laju: ${predAir.liveRateKgPerSec.toFixed(1)} kg/dtk${predAir.preCutLead >= 0.5 ? `, Pre-Cut: -${predAir.preCutLead.toFixed(1)} kg` : ''})`
+                            : '';
                           setRelayLogs(l => [{
                             id: Math.random().toString(36).substring(7).toUpperCase(),
                             timestamp: new Date(),
-                            message: "[FAST FEED] Air mencapai " + airConfig.targetPercent + "% (" + fastLimit_air.toFixed(0) + " Kg). Valve utama ditutup. Jeda...",
+                            message: "[FAST FEED] Air mencapai " + predAir.effectiveFastLimit.toFixed(0) + " Kg" + predInfo + ". Valve utama ditutup. Jeda...",
                             type: 'info'
                           }, ...l]);
                         }
@@ -12125,6 +13399,7 @@ export default function App() {
 
                       jogState_air.timer += 100;
                       if (jogState_air.timer >= airConfig.jeda * 1000) {
+                        recordFastFeedSettledSample('air', updated.air.actual);
                         const remainingDeficit = airTarget - updated.air.actual;
                         if (remainingDeficit <= airConfig.tolerance) {
                           jogState_air.phase = 'done';
@@ -12363,7 +13638,7 @@ export default function App() {
               }
             }
 
-            const semenDischargingNow = gateSemenHopperOpenRef.current || passDumpedRef.current.semen;
+            const semenDischargingNow = gateSemenHopperOpenRef.current || gateSemen2HopperOpenRef.current || passDumpedRef.current.semen;
             if (updated.semen.target === 0) {
               actualSemenRef.current = 0;
               jStateSemen.phase = 'done';
@@ -13056,14 +14331,26 @@ export default function App() {
                   setGateBatuHopperOpenSync(false);
                   setGateBatu2HopperOpenSync(false);
                 }
+
+                // Khusus SYSTEM 2: saat sisa material <= 300 kg -> Vibrator ON 3s / OFF 1s berulang sampai 0 kg
+                if (whMode === 'SYSTEM_2') {
+                  const isSys2WhDumping = pStateWh.phase === 'draining' || bStateWh.phase === 'draining';
+                  const sys2WhRemainingKg =
+                    (pStateWh.phase === 'draining' ? scalesRef.current.pasir.actual : 0) +
+                    (bStateWh.phase === 'draining' ? scalesRef.current.batu.actual : 0);
+                  const sys2WhVibOn = stepSystem2Vibrator(isSys2WhDumping, sys2WhRemainingKg);
+                  setVibratorActiveSync(sys2WhVibOn, true);
+                  flushRelaysToSerialRef.current(false);
+                }
               }
 
               const sys1WaitingDone = batchingPlantMode !== 'SYSTEM_1' || system1WaitingSeqRef.current === 'done';
-              if (sys1WaitingDone && pStateWh.phase === 'done' && bStateWh.phase === 'done') {
+              if (conveyorBottomPhaseRef.current !== 'POSTRUN' && sys1WaitingDone && pStateWh.phase === 'done' && bStateWh.phase === 'done') {
                 setGatePasirHopperOpenSync(false);
                 setGatePasir2HopperOpenSync(false);
                 setGateBatuHopperOpenSync(false);
                 setGateBatu2HopperOpenSync(false);
+                resetSystem2Vibrator();
                 setVibratorActiveSync(false);
 
                 const pCycleAfterWh = autoMaterialCyclesRef.current.pasir;
@@ -13100,7 +14387,7 @@ export default function App() {
                         ...next.pasir,
                         actual: isProd ? prev.pasir.actual : 0,
                         target: nextPlan.pasir.stageTarget,
-                        isActive: true,
+                        isActive: whMode !== 'SYSTEM_2',
                         isComplete: false
                       };
                       pasirWeighedRef.current = false;
@@ -13117,7 +14404,7 @@ export default function App() {
                         ...next.batu,
                         actual: isProd ? prev.batu.actual : 0,
                         target: nextPlan.batu.stageTarget,
-                        isActive: true,
+                        isActive: whMode !== 'SYSTEM_2',
                         isComplete: false
                       };
                       batuWeighedRef.current = false;
@@ -13134,28 +14421,55 @@ export default function App() {
 
                   hopperDischargeStatesRef.current.pasir = { phase: 'waiting', timer: 0 };
                   hopperDischargeStatesRef.current.batu = { phase: 'waiting', timer: 0 };
-                  forceStopBottomConveyor();
-                  setWaitingHopperGateOpenSync(false);
-                  setWaitingHopperStateSync('WAITING_HOPPER_IDLE');
-                  weighingActiveRef.current = true;
-                  setIsWeighingActive(true);
-                  aggregateReadyLoggedRef.current = false;
 
-                  setRelayLogs(l => [
-                    {
-                      id: 'WH-MS-' + Math.random().toString(36).substring(7).toUpperCase(),
-                      timestamp: new Date(),
-                      message: `[MULTI-TIMBANG WAITING HOPPER] Pintu tertutup & timbangan nol terkonfirmasi. Menimbang ulang kekurangan (Pasir: ${nextPlan.pasir.stageTarget} kg, Batu: ${nextPlan.batu.stageTarget} kg)...`,
-                      type: 'info'
-                    },
-                    ...l
-                  ]);
+                  if (whMode === 'SYSTEM_2') {
+                    // System 2: Tunggu konveyor bawah POSTRUN 2 detik setelah timbangan 0 sebelum OFF & mulai penimbangan berikutnya
+                    pendingWhSys2ReweighRef.current = true;
+                    weighingActiveRef.current = false;
+                    setConveyorBottomPhaseSync('POSTRUN');
+                    conveyorBottomTimerRef.current = 0;
+                    setConveyorBottomActiveSync(true);
+                    setRelayLogs(l => [
+                      {
+                        id: 'SCALE-EMPTY-' + Math.random().toString(36).substring(7).toUpperCase(),
+                        timestamp: new Date(),
+                        message: "AGGREGATE SCALE EMPTY (VERIFIED ZERO)",
+                        type: 'done'
+                      },
+                      {
+                        id: 'POST-WH-' + Math.random().toString(36).substring(7).toUpperCase(),
+                        timestamp: new Date(),
+                        message: "BOTTOM CONVEYOR POSTRUN 2s (SYSTEM 2)",
+                        type: 'info'
+                      },
+                      ...l
+                    ]);
+                  } else {
+                    forceStopBottomConveyor();
+                    setWaitingHopperGateOpenSync(false);
+                    setWaitingHopperStateSync('WAITING_HOPPER_IDLE');
+                    weighingActiveRef.current = true;
+                    setIsWeighingActive(true);
+                    aggregateReadyLoggedRef.current = false;
+
+                    setRelayLogs(l => [
+                      {
+                        id: 'WH-MS-' + Math.random().toString(36).substring(7).toUpperCase(),
+                        timestamp: new Date(),
+                        message: `[MULTI-TIMBANG WAITING HOPPER] Pintu tertutup & timbangan nol terkonfirmasi. Menimbang ulang kekurangan (Pasir: ${nextPlan.pasir.stageTarget} kg, Batu: ${nextPlan.batu.stageTarget} kg)...`,
+                        type: 'info'
+                      },
+                      ...l
+                    ]);
+                  }
                 } else {
                   passDumpedRef.current = { ...passDumpedRef.current, pasir: false, batu: false };
                   hopperDischargeStatesRef.current.pasir = { phase: 'waiting', timer: 0 };
                   hopperDischargeStatesRef.current.batu = { phase: 'waiting', timer: 0 };
+                  pendingWhSys2ReweighRef.current = false;
                   setConveyorBottomPhaseSync('POSTRUN');
                   conveyorBottomTimerRef.current = 0;
+                  setConveyorBottomActiveSync(true);
                   setRelayLogs(l => [
                     {
                       id: 'SCALE-EMPTY-' + Math.random().toString(36).substring(7).toUpperCase(),
@@ -13166,7 +14480,7 @@ export default function App() {
                     {
                       id: 'POST-' + Math.random().toString(36).substring(7).toUpperCase(),
                       timestamp: new Date(),
-                      message: "BOTTOM CONVEYOR POSTRUN 10s",
+                      message: whMode === 'SYSTEM_2' ? "BOTTOM CONVEYOR POSTRUN 2s (SYSTEM 2)" : "BOTTOM CONVEYOR POSTRUN 10s",
                       type: 'info'
                     },
                     ...l
@@ -13182,58 +14496,85 @@ export default function App() {
               setGateBatuHopperOpenSync(false);
               setGateBatu2HopperOpenSync(false);
               setVibratorActiveSync(false);
+              setConveyorBottomActiveSync(true);
 
               conveyorBottomTimerRef.current += 100;
-              const maxPostrunLimit = 10000; // 10 detik setelah indikator timbangan "0"
+              const maxPostrunLimit = batchingPlantModeRef.current === 'SYSTEM_2' ? 2000 : 10000; // SYSTEM_2: 2 detik setelah timbangan 0; lainnya: 10 detik POSTRUN
               if (conveyorBottomTimerRef.current >= maxPostrunLimit) {
                 // Turn off bottom conveyor cleanly (gates closed + STANDBY first)
                 forceStopBottomConveyor();
 
-                const sandTarget = multiStageRef.current ? multiStageRef.current.pasir.fullTotal : scalesRef.current.pasir.target;
-                const stoneTarget = multiStageRef.current ? multiStageRef.current.batu.fullTotal : scalesRef.current.batu.target;
-                const totalAggWeight = sandTarget + stoneTarget;
+                if (pendingWhSys2ReweighRef.current) {
+                  pendingWhSys2ReweighRef.current = false;
+                  setWaitingHopperGateOpenSync(false);
+                  setWaitingHopperStateSync('WAITING_HOPPER_IDLE');
+                  weighingActiveRef.current = true;
+                  setIsWeighingActive(true);
+                  aggregateReadyLoggedRef.current = false;
+                  const nextPTarget = multiStageRef.current?.pasir.stageTarget ?? scalesRef.current.pasir.target;
+                  const nextBTarget = multiStageRef.current?.batu.stageTarget ?? scalesRef.current.batu.target;
+                  setRelayLogs(l => [
+                    {
+                      id: 'CONV-OFF-' + Math.random().toString(36).substring(7).toUpperCase(),
+                      timestamp: new Date(),
+                      message: "BOTTOM CONVEYOR OFF (SYSTEM 2: 2s SETELAH 0 KG)",
+                      type: 'done'
+                    },
+                    {
+                      id: 'WH-MS-' + Math.random().toString(36).substring(7).toUpperCase(),
+                      timestamp: new Date(),
+                      message: `[MULTI-TIMBANG WAITING HOPPER] Konveyor bawah OFF (2s). Menimbang ulang kekurangan (Pasir: ${nextPTarget} kg, Batu: ${nextBTarget} kg)...`,
+                      type: 'info'
+                    },
+                    ...l
+                  ]);
+                } else {
+                  const sandTarget = multiStageRef.current ? multiStageRef.current.pasir.fullTotal : scalesRef.current.pasir.target;
+                  const stoneTarget = multiStageRef.current ? multiStageRef.current.batu.fullTotal : scalesRef.current.batu.target;
+                  const totalAggWeight = sandTarget + stoneTarget;
 
-                // Lock/Ready the waiting hopper
-                setWaitingHopperGateOpenSync(false);
-                setWaitingHopperStateSync('WAITING_HOPPER_READY');
-                setWaitingHopperWeightSync(totalAggWeight);
+                  // Lock/Ready the waiting hopper
+                  setWaitingHopperGateOpenSync(false);
+                  setWaitingHopperStateSync('WAITING_HOPPER_READY');
+                  setWaitingHopperWeightSync(totalAggWeight);
 
-                const logsToAdd = [
-                  {
-                    id: 'CONV-OFF-' + Math.random().toString(36).substring(7).toUpperCase(),
-                    timestamp: new Date(),
-                    message: "BOTTOM CONVEYOR OFF",
-                    type: 'done'
-                  },
-                  {
-                    id: 'WH-RDY-' + Math.random().toString(36).substring(7).toUpperCase(),
-                    timestamp: new Date(),
-                    message: "WAITING HOPPER READY",
-                    type: 'done'
+                  const logsToAdd = [
+                    {
+                      id: 'CONV-OFF-' + Math.random().toString(36).substring(7).toUpperCase(),
+                      timestamp: new Date(),
+                      message: batchingPlantModeRef.current === 'SYSTEM_2' ? "BOTTOM CONVEYOR OFF (SYSTEM 2: 2s SETELAH 0 KG)" : "BOTTOM CONVEYOR OFF",
+                      type: 'done'
+                    },
+                    {
+                      id: 'WH-RDY-' + Math.random().toString(36).substring(7).toUpperCase(),
+                      timestamp: new Date(),
+                      message: "WAITING HOPPER READY",
+                      type: 'done'
+                    }
+                  ];
+
+                  if (!conveyorTransferCompleteLoggedRef.current) {
+                    conveyorTransferCompleteLoggedRef.current = true;
+                    setProductionState('WAITING_HOPPER');
+                    logsToAdd.push({
+                      id: 'CONV-TRSF-CP-' + Math.random().toString(36).substring(7).toUpperCase(),
+                      timestamp: new Date(),
+                      message: "CONVEYOR_TRANSFER_COMPLETE",
+                      type: 'done'
+                    });
                   }
-                ];
 
-                if (!conveyorTransferCompleteLoggedRef.current) {
-                  conveyorTransferCompleteLoggedRef.current = true;
-                  setProductionState('WAITING_HOPPER');
-                  logsToAdd.push({
-                    id: 'CONV-TRSF-CP-' + Math.random().toString(36).substring(7).toUpperCase(),
-                    timestamp: new Date(),
-                    message: "CONVEYOR_TRANSFER_COMPLETE",
-                    type: 'done'
-                  });
+                  setRelayLogs(l => [
+                    ...logsToAdd,
+                    {
+                      id: Math.random().toString(36).substring(7).toUpperCase(),
+                      timestamp: new Date(),
+                      message: `[WAITING HOPPER] Transfer aggregate selesai. Sump/Chute terkunci (Gate CLOSED, Ready: ${Math.round(totalAggWeight)} Kg).`,
+                      type: 'info'
+                    },
+                    ...l
+                  ]);
                 }
-
-                setRelayLogs(l => [
-                  ...logsToAdd,
-                  {
-                    id: Math.random().toString(36).substring(7).toUpperCase(),
-                    timestamp: new Date(),
-                    message: `[WAITING HOPPER] Transfer aggregate selesai. Sump/Chute terkunci (Gate CLOSED, Ready: ${Math.round(totalAggWeight)} Kg).`,
-                    type: 'info'
-                  },
-                  ...l
-                ]);
               }
             }
           }
@@ -13314,14 +14655,16 @@ export default function App() {
             }
           } else if (conveyorBottomPhaseRef.current === 'POSTRUN') {
             conveyorBottomTimerRef.current += 100;
-            setConveyorBottomActiveSync(true); // force it to stay on during 10s POSTRUN
-            const maxPostrunLimit = 10000; // 10 detik setelah indikator timbangan "0"
+            const maxPostrunLimit = batchingPlantModeRef.current === 'SYSTEM_2' ? 2000 : 10000; // SYSTEM_2: 2 detik setelah timbangan 0; lainnya: 10 detik POSTRUN
+            if (maxPostrunLimit > 0) {
+              setConveyorBottomActiveSync(true); // force it to stay on during POSTRUN delay
+            }
             if (conveyorBottomTimerRef.current >= maxPostrunLimit) {
               forceStopBottomConveyor();
               setRelayLogs(l => [{
                 id: 'CONV-OFF-' + Math.random().toString(36).substring(7).toUpperCase(),
                 timestamp: new Date(),
-                message: "BOTTOM CONVEYOR OFF (10s SETELAH 0 KG)",
+                message: batchingPlantModeRef.current === 'SYSTEM_2' ? "BOTTOM CONVEYOR OFF (SYSTEM 2: 2s SETELAH 0 KG)" : "BOTTOM CONVEYOR OFF (10s SETELAH 0 KG)",
                 type: 'done'
               }, ...l]);
             }
@@ -13657,6 +15000,7 @@ export default function App() {
                   };
                   if (mat === 'pasir') {
                     pasirWeighedRef.current = false;
+                    resetFastFeedTrackers(['pasir1', 'pasir2']);
                     weighingJogStatesRef.current.pasir1 = {
                       phase: nextC.currentStageSub1Target <= 0 ? 'done' : 'fast',
                       timer: 0,
@@ -13679,6 +15023,7 @@ export default function App() {
                     };
                   } else {
                     batuWeighedRef.current = false;
+                    resetFastFeedTrackers(['batu1', 'batu2']);
                     weighingJogStatesRef.current.batu1 = {
                       phase: nextC.currentStageSub1Target <= 0 ? 'done' : 'fast',
                       timer: 0,
@@ -13979,7 +15324,7 @@ export default function App() {
               }
             }
             if (cState.phase === 'opening') {
-              setGateSemenHopperOpenSync(true);
+              setActiveDumpSemenGateOpenSync(true);
               cState.timer += 100;
               if (cState.timer >= 1000) {
                 cState.phase = 'draining';
@@ -13987,7 +15332,7 @@ export default function App() {
               }
             } else if (cState.phase === 'draining') {
               passDumpedRef.current.semen = true;
-              setGateSemenHopperOpenSync(true);
+              setActiveDumpSemenGateOpenSync(true);
               const drain = (7.5 + Math.random() * 4.5) * 0.1; // 0.75 - 1.2 kg/tick (+50% simulasi)
               const prevSemenActual = nextScales.semen.actual;
               if (operationModeRef.current !== 'PRODUKSI') {
@@ -14005,12 +15350,12 @@ export default function App() {
                 if (operationModeRef.current !== 'PRODUKSI') {
                   nextScales.semen.actual = 0;
                 }
-                setGateSemenHopperOpenSync(false);
+                setActiveDumpSemenGateOpenSync(false);
                 cState.phase = 'done';
                 cState.timer = 0;
               }
             } else if (cState.phase === 'clearing' || cState.phase === 'closing') {
-              setGateSemenHopperOpenSync(false);
+              setActiveDumpSemenGateOpenSync(false);
               cState.phase = 'done';
               cState.timer = 0;
             }
@@ -14147,23 +15492,43 @@ export default function App() {
             if (batchingPlantMode === 'SYSTEM_1') {
               setVibratorActiveSync(system1SandVib || system1StoneVib, true);
               flushRelaysToSerialRef.current(false);
+            } else if (batchingPlantMode === 'SYSTEM_2') {
+              const isSys2Dumping = pState.phase === 'draining' || bState.phase === 'draining';
+              const sys2RemainingKg =
+                (pState.phase === 'draining' ? nextScales.pasir.actual : 0) +
+                (bState.phase === 'draining' ? nextScales.batu.actual : 0);
+              const sys2VibOn = stepSystem2Vibrator(isSys2Dumping, sys2RemainingKg);
+              setVibratorActiveSync(sys2VibOn, true);
+              flushRelaysToSerialRef.current(false);
             }
 
             if (conveyorBottomPhaseRef.current === 'TRANSFER') {
-              const isPasirDone = !allowPasirDischarge || nextScales.pasir.target === 0 || pState.phase === 'done';
-              const isBatuDone = !allowBatuDischarge || nextScales.batu.target === 0 || bState.phase === 'done';
+              const pCycleLatest = autoMaterialCyclesRef.current.pasir;
+              const bCycleLatest = autoMaterialCyclesRef.current.batu;
+              const isPasirDone =
+                !allowPasirDischarge ||
+                nextScales.pasir.target === 0 ||
+                pState.phase === 'done' ||
+                (batchingPlantMode === 'SYSTEM_2' && pCycleLatest.status === 'WEIGHING' && !passDumpedRef.current.pasir);
+              const isBatuDone =
+                !allowBatuDischarge ||
+                nextScales.batu.target === 0 ||
+                bState.phase === 'done' ||
+                (batchingPlantMode === 'SYSTEM_2' && bCycleLatest.status === 'WEIGHING' && !passDumpedRef.current.batu);
               
               if (isPasirDone && isBatuDone) {
                 setGatePasirHopperOpenSync(false, true);
                 setGatePasir2HopperOpenSync(false, true);
                 setGateBatuHopperOpenSync(false, true);
                 setGateBatu2HopperOpenSync(false, true);
-                if (batchingPlantMode === 'SYSTEM_1') {
+                if (batchingPlantMode === 'SYSTEM_1' || batchingPlantMode === 'SYSTEM_2') {
+                  resetSystem2Vibrator();
                   setVibratorActiveSync(false, true);
                   flushRelaysToSerialRef.current(false);
                 }
                 setConveyorBottomPhaseSync('POSTRUN');
                 conveyorBottomTimerRef.current = 0;
+                setConveyorBottomActiveSync(true);
                 setRelayLogs(l => [
                   {
                     id: 'SCALE-EMPTY-' + Math.random().toString(36).substring(7).toUpperCase(),
@@ -14174,7 +15539,7 @@ export default function App() {
                   {
                     id: 'POST-' + Math.random().toString(36).substring(7).toUpperCase(),
                     timestamp: new Date(),
-                    message: "BOTTOM CONVEYOR POSTRUN 10s",
+                    message: batchingPlantMode === 'SYSTEM_2' ? "BOTTOM CONVEYOR POSTRUN 2s (SYSTEM 2)" : "BOTTOM CONVEYOR POSTRUN 10s",
                     type: 'info'
                   },
                   ...l
@@ -14223,6 +15588,7 @@ export default function App() {
               setGateBatuHopperOpenSync(false);
               setGateBatu2HopperOpenSync(false);
               setGateSemenHopperOpenSync(false);
+              setGateSemen2HopperOpenSync(false);
               setGateWaterHopperOpenSync(false);
               setVibratorActiveSync(false);
               resetSystem1DoorTrackers();
@@ -14272,6 +15638,7 @@ export default function App() {
                       isComplete: false
                     };
                     pasirWeighedRef.current = false;
+                    resetFastFeedTrackers(['pasir1', 'pasir2']);
                     weighingJogStatesRef.current.pasir1 = { phase: nextPlan.pasir.stageSub1Target <= 0 ? 'done' : 'fast', timer: 0, pulseCount: 0 };
                     weighingJogStatesRef.current.pasir2 = { phase: nextPlan.pasir.stageSub2Target <= 0 ? 'done' : 'fast', timer: 0, pulseCount: 0 };
                   }
@@ -14299,6 +15666,7 @@ export default function App() {
                       isComplete: false
                     };
                     batuWeighedRef.current = false;
+                    resetFastFeedTrackers(['batu1', 'batu2']);
                     weighingJogStatesRef.current.batu1 = { phase: nextPlan.batu.stageSub1Target <= 0 ? 'done' : 'fast', timer: 0, pulseCount: 0 };
                     weighingJogStatesRef.current.batu2 = { phase: nextPlan.batu.stageSub2Target <= 0 ? 'done' : 'fast', timer: 0, pulseCount: 0 };
                   }
@@ -14318,6 +15686,7 @@ export default function App() {
                 if (materialsToReweigh.includes('semen')) {
                   nextScales.semen = { ...nextScales.semen, actual: isProd ? nextScales.semen.actual : 0, target: nextPlan.semen.stageTarget, isActive: true, isComplete: false };
                   semenWeighedRef.current = false;
+                  resetFastFeedTrackers(['semen']);
                   weighingJogStatesRef.current.semen = { phase: nextPlan.semen.stageTarget <= 0 ? 'done' : 'fast', timer: 0, pulseCount: 0 };
                 } else if (dischargedMask.semen) {
                   nextScales.semen = { ...nextScales.semen, actual: isProd ? nextScales.semen.actual : 0, target: 0, isActive: false, isComplete: true };
@@ -14328,6 +15697,7 @@ export default function App() {
                 if (materialsToReweigh.includes('air')) {
                   nextScales.air = { ...nextScales.air, actual: isProd ? nextScales.air.actual : 0, target: nextPlan.air.stageTarget, isActive: true, isComplete: false };
                   airWeighedRef.current = false;
+                  resetFastFeedTrackers(['air']);
                   weighingJogStatesRef.current.air = { phase: nextPlan.air.stageTarget <= 0 ? 'done' : 'fast', timer: 0, pulseCount: 0 };
                 } else if (dischargedMask.air) {
                   nextScales.air = { ...nextScales.air, actual: isProd ? nextScales.air.actual : 0, target: 0, isActive: false, isComplete: true };
@@ -14399,9 +15769,84 @@ export default function App() {
                   const nextW = weighingCycleRef.current;
                   setWeighingCycle(nextW);
 
-                  // Initialize fresh multi-stage plan & cycle state machines for upcoming batch nextW
+                  // Initialize fresh multi-stage plan & cycle state machines for upcoming batch nextW with Multi-Batch Auto Correction
                   const tFactor = parseFloat((activeVolume / totalCyclesRef.current).toFixed(2));
-                  const nextFullTargets = computeFullTargetsForCycle(selectedRecipe, tFactor);
+                  const prevPlanned = currentCyclePlannedTargetsRef.current || computeFullTargetsForCycle(selectedRecipe, tFactor);
+                  plannedAccumTargetsRef.current = {
+                    pasir1: plannedAccumTargetsRef.current.pasir1 + prevPlanned.pasir1,
+                    pasir2: plannedAccumTargetsRef.current.pasir2 + prevPlanned.pasir2,
+                    batu1: plannedAccumTargetsRef.current.batu1 + prevPlanned.batu1,
+                    batu2: plannedAccumTargetsRef.current.batu2 + prevPlanned.batu2,
+                    semen: plannedAccumTargetsRef.current.semen + prevPlanned.semen,
+                    air: plannedAccumTargetsRef.current.air + prevPlanned.air,
+                  };
+
+                  const baseFull = nominalCycleTargetsRef.current || computeFullTargetsForCycle(selectedRecipe, tFactor);
+                  const orderTot = orderTotalTargetsRef.current || computeFullTargetsForCycle(selectedRecipe, activeVolume);
+                  const isFinalCycle = nextW >= targetBatchRef.current;
+
+                  const calcCorrected = (
+                    nom: number,
+                    orderTotal: number,
+                    accumActual: number,
+                    plannedAccum: number
+                  ): number => {
+                    if (nom <= 0) return 0; // JMF 0 tetap 0
+                    const rawTarget = isFinalCycle
+                      ? (orderTotal - accumActual)
+                      : (nom - (accumActual - plannedAccum));
+                    const minAllowed = Math.max(5, Math.round(nom * 0.5));
+                    const maxAllowed = Math.round(nom * 1.35);
+                    return Math.max(minAllowed, Math.min(maxAllowed, Math.round(rawTarget)));
+                  };
+
+                  const corrP1 = calcCorrected(baseFull.pasir1, orderTot.pasir1, accumPasir1Ref.current, plannedAccumTargetsRef.current.pasir1);
+                  const corrP2 = calcCorrected(baseFull.pasir2, orderTot.pasir2, accumPasir2Ref.current, plannedAccumTargetsRef.current.pasir2);
+                  const corrB1 = calcCorrected(baseFull.batu1, orderTot.batu1, accumBatu1Ref.current, plannedAccumTargetsRef.current.batu1);
+                  const corrB2 = calcCorrected(baseFull.batu2, orderTot.batu2, accumBatu2Ref.current, plannedAccumTargetsRef.current.batu2);
+                  const corrS = calcCorrected(baseFull.semen, orderTot.semen, accumSemenRef.current, plannedAccumTargetsRef.current.semen);
+                  const corrA = calcCorrected(baseFull.air, orderTot.air, accumAirRef.current, plannedAccumTargetsRef.current.air);
+
+                  const nextFullTargets = {
+                    pasir: corrP1 + corrP2,
+                    batu: corrB1 + corrB2,
+                    semen: corrS,
+                    air: corrA,
+                    pasir1: corrP1,
+                    pasir2: corrP2,
+                    batu1: corrB1,
+                    batu2: corrB2,
+                  };
+                  currentCyclePlannedTargetsRef.current = nextFullTargets;
+                  resetFastFeedTrackers();
+
+                  const corrDiffs: string[] = [];
+                  if (baseFull.pasir > 0 && Math.abs(nextFullTargets.pasir - baseFull.pasir) >= 1) {
+                    corrDiffs.push(`Pasir ${baseFull.pasir}→${nextFullTargets.pasir}kg`);
+                  }
+                  if (baseFull.batu > 0 && Math.abs(nextFullTargets.batu - baseFull.batu) >= 1) {
+                    corrDiffs.push(`Batu ${baseFull.batu}→${nextFullTargets.batu}kg`);
+                  }
+                  if (baseFull.semen > 0 && Math.abs(nextFullTargets.semen - baseFull.semen) >= 1) {
+                    corrDiffs.push(`Semen ${baseFull.semen}→${nextFullTargets.semen}kg`);
+                  }
+                  if (baseFull.air > 0 && Math.abs(nextFullTargets.air - baseFull.air) >= 1) {
+                    corrDiffs.push(`Air ${baseFull.air}→${nextFullTargets.air}kg`);
+                  }
+
+                  batchQueueRef.current = batchQueueRef.current.map(b =>
+                    b.batchNo === nextW
+                      ? {
+                          ...b,
+                          pasirTarget: nextFullTargets.pasir,
+                          batuTarget: nextFullTargets.batu,
+                          semenTarget: nextFullTargets.semen,
+                          airTarget: nextFullTargets.air,
+                        }
+                      : b
+                  );
+                  setBatchQueue([...batchQueueRef.current]);
+
                   const nextBatchPlan = createMultiStagePlan(nextFullTargets, scaleCapacitiesRef.current, batchingPlantModeRef.current);
                   setMultiStageSync(nextBatchPlan);
                   autoMaterialCyclesRef.current = initAutoMaterialCycles(
@@ -14450,12 +15895,21 @@ export default function App() {
                     };
                   });
 
-                  setRelayLogs(l => [{
-                    id: Math.random().toString(36).substring(7).toUpperCase(),
-                    timestamp: new Date(),
-                    message: `[BUFFER ADVANCE] Hopper kosong. Memulai penimbangan Batch ${nextW} secara paralel!`,
-                    type: 'info'
-                  }, ...l]);
+                  setRelayLogs(l => [
+                    ...(corrDiffs.length > 0 ? [{
+                      id: 'CORR-' + Math.random().toString(36).substring(7).toUpperCase(),
+                      timestamp: new Date(),
+                      message: `[AUTO KOREKSI BATCH ${nextW}] Penyesuaian target terhadap deviasi akumulasi: ${corrDiffs.join(', ')}.`,
+                      type: 'info' as const
+                    }] : []),
+                    {
+                      id: Math.random().toString(36).substring(7).toUpperCase(),
+                      timestamp: new Date(),
+                      message: `[BUFFER ADVANCE] Hopper kosong. Memulai penimbangan Batch ${nextW} secara paralel!`,
+                      type: 'info' as const
+                    },
+                    ...l
+                  ]);
                 }
 
                 // Slide into mixing countdown timer
@@ -14733,6 +16187,7 @@ export default function App() {
               // Stop simulation
               setIsRunning(false);
               setIsDone(true);
+              setMultiStageSync(null);
               
               // Hentikan auto weighing, next batch, refill, auto discharge
               setIsWeighingActive(false);
@@ -14838,6 +16293,56 @@ export default function App() {
     }
   }, [isRunning, isAuto, batchingMode, activeMixingTime, selectedRecipe, activeVolume, activeMixingCount]);
 
+  const triggerBatchPrintout = (logEntry: BatchLog) => {
+    if (isPrintRef.current) {
+      const electronApi = (window as any).electronAPI;
+      if (electronApi && typeof electronApi.printTicketSilent === 'function') {
+        const ticketHtml = buildPrintTicketHtml(logEntry, {
+          companyLogo,
+          companyName,
+          companyTagline,
+          batchingPlantCode,
+          activeOperatorName: getLoggedInOperatorName(),
+        });
+        electronApi
+          .printTicketSilent(ticketHtml)
+          .then((res: any) => {
+            if (res?.ok) {
+              setRelayLogs(prev => [
+                {
+                  id: 'SILENT-PRT-' + Math.random().toString(36).substring(7).toUpperCase(),
+                  timestamp: new Date(),
+                  message: `[PRINT OTOMATIS] Tiket ${logEntry.id} langsung dicetak ke Default Printer.`,
+                  type: 'done'
+                },
+                ...prev
+              ]);
+            } else {
+              setRelayLogs(prev => [
+                {
+                  id: 'SILENT-PRT-ERR-' + Math.random().toString(36).substring(7).toUpperCase(),
+                  timestamp: new Date(),
+                  message: `[PRINT OTOMATIS GAGAL] ${res?.error || 'Printer default tidak merespons'}. Membuka preview cetak...`,
+                  type: 'info'
+                },
+                ...prev
+              ]);
+              setActivePrintLog(logEntry);
+            }
+          })
+          .catch(() => {
+            setActivePrintLog(logEntry);
+          });
+        return;
+      }
+      // Fallback di mode browser web biasa: buka preview cetak
+      setActivePrintLog(logEntry);
+    } else {
+      // Jika tombol Print tidak dicentang -> tampilkan preview agar operator bisa memilih cetak/tutup
+      setActivePrintLog(logEntry);
+    }
+  };
+
   const saveManualLog = () => {
     // Prevent duplicate entries of the same manual batch
     if (manualLogSavedRef.current) return;
@@ -14860,15 +16365,22 @@ export default function App() {
       const curScaleS = Math.round(scalesRef.current.semen.actual * 10) / 10;
       const curScaleA = Math.round(scalesRef.current.air.actual * 10) / 10;
 
-      const savedJmfSemi = selectedRecipe?.jobMixDetails;
-      const recP1Semi = savedJmfSemi?.pasir1 ?? (selectedRecipe as any)?.pasir1 ?? Math.round((selectedRecipe?.targets.pasir ?? 400) * 0.7);
-      const recB1Semi = savedJmfSemi?.batu1 ?? (selectedRecipe as any)?.batu1 ?? Math.round((selectedRecipe?.targets.batu ?? 400) * 0.7);
+      const jmfAggSemiLog = resolveRecipeAggregateTargets(selectedRecipe);
+      const recP1Semi = jmfAggSemiLog.pasir1;
+      const recP2Semi = jmfAggSemiLog.pasir2;
+      const recB1Semi = jmfAggSemiLog.batu1;
+      const recB2Semi = jmfAggSemiLog.batu2;
 
       if (curP1 + curP2 === 0) {
         if (curScaleP > 0) {
-          const totRecP = selectedRecipe?.targets.pasir ?? 450;
-          curP1 = totRecP > 0 ? Math.round((curScaleP * (recP1Semi / totRecP)) * 10) / 10 : Math.round((curScaleP * 0.7) * 10) / 10;
-          curP2 = Math.round(Math.max(0, curScaleP - curP1) * 10) / 10;
+          if (recP2Semi <= 0) {
+            curP1 = curScaleP;
+            curP2 = 0;
+          } else {
+            const totRecP = recP1Semi + recP2Semi;
+            curP1 = totRecP > 0 ? Math.round((curScaleP * (recP1Semi / totRecP)) * 10) / 10 : curScaleP;
+            curP2 = Math.round(Math.max(0, curScaleP - curP1) * 10) / 10;
+          }
         } else if (manualPasir1Ref.current + manualPasir2Ref.current > 0) {
           curP1 = Math.round(manualPasir1Ref.current * 10) / 10;
           curP2 = Math.round(manualPasir2Ref.current * 10) / 10;
@@ -14877,9 +16389,14 @@ export default function App() {
 
       if (curB1 + curB2 === 0) {
         if (curScaleB > 0) {
-          const totRecB = selectedRecipe?.targets.batu ?? 450;
-          curB1 = totRecB > 0 ? Math.round((curScaleB * (recB1Semi / totRecB)) * 10) / 10 : Math.round((curScaleB * 0.7) * 10) / 10;
-          curB2 = Math.round(Math.max(0, curScaleB - curB1) * 10) / 10;
+          if (recB2Semi <= 0) {
+            curB1 = curScaleB;
+            curB2 = 0;
+          } else {
+            const totRecB = recB1Semi + recB2Semi;
+            curB1 = totRecB > 0 ? Math.round((curScaleB * (recB1Semi / totRecB)) * 10) / 10 : curScaleB;
+            curB2 = Math.round(Math.max(0, curScaleB - curB1) * 10) / 10;
+          }
         } else if (manualBatu1Ref.current + manualBatu2Ref.current > 0) {
           curB1 = Math.round(manualBatu1Ref.current * 10) / 10;
           curB2 = Math.round(manualBatu2Ref.current * 10) / 10;
@@ -14922,7 +16439,7 @@ export default function App() {
           };
 
       const semiLog: BatchLog = {
-        id: batchId || Math.random().toString(36).substring(7).toUpperCase(),
+        id: batchIdRef.current || batchId || Math.random().toString(36).substring(7).toUpperCase(),
         timestamp: new Date(),
         recipeName: normalizeMutuName(selectedRecipe?.name) || "K300",
         data: {
@@ -14953,8 +16470,8 @@ export default function App() {
         slump: activeSlump,
         siloSemen: activeSiloSemen,
         mixingTime: activeMixingTime,
-        pelanggan: activePelanggan,
-        lokasi: activeLokasi,
+        pelanggan: activePelangganRef.current,
+        lokasi: activeLokasiRef.current,
         noKendaraan: activeNoKendaraan,
         sopir: activeSopir,
         productionMode: 'SEMI_AUTO',
@@ -14968,9 +16485,7 @@ export default function App() {
       };
 
       setLogs(prev => [semiLog, ...prev].slice(0, 200));
-      if (isPrint) {
-        setActivePrintLog(semiLog);
-      }
+      triggerBatchPrintout(semiLog);
 
       setRelayLogs(prev => [
         {
@@ -15004,27 +16519,27 @@ export default function App() {
     const volPerMix = volumePerBatchRef.current || volumePerBatch || 0.1;
     const totalVolumeProduksi = parseFloat((completedBatch * volPerMix).toFixed(2));
 
-    const savedJmf = selectedRecipe?.jobMixDetails;
-    const recP1 = savedJmf?.pasir1 ?? (selectedRecipe as any).pasir1 ?? Math.round((selectedRecipe?.targets.pasir ?? 400) * 0.7);
-    const recP2 = savedJmf?.pasir2 ?? (selectedRecipe as any).pasir2 ?? Math.round((selectedRecipe?.targets.pasir ?? 400) * 0.3);
-    const recB1 = savedJmf?.batu1 ?? (selectedRecipe as any).batu1 ?? Math.round((selectedRecipe?.targets.batu ?? 400) * 0.7);
-    const recB2 = savedJmf?.batu2 ?? (selectedRecipe as any).batu2 ?? Math.round((selectedRecipe?.targets.batu ?? 400) * 0.3);
+    const jmfAggManualLog = resolveRecipeAggregateTargets(selectedRecipe);
+    const recP1 = jmfAggManualLog.pasir1;
+    const recP2 = jmfAggManualLog.pasir2;
+    const recB1 = jmfAggManualLog.batu1;
+    const recB2 = jmfAggManualLog.batu2;
 
     const hasUsedPasir1 = wasPasir1EverOpenedRef.current || (actP1 > 0);
     const hasUsedPasir2 = wasPasir2EverOpenedRef.current || (actP2 > 0);
     const hasUsedBatu1 = wasBatu1EverOpenedRef.current || (actB1 > 0);
     const hasUsedBatu2 = wasBatu2EverOpenedRef.current || (actB2 > 0);
 
-    // Calculate actual aggregate values, respecting operator usage
+    // Calculate actual aggregate values, respecting operator usage & JMF
     if (actP1 + actP2 < peakPasir) {
       if (hasUsedPasir1 && hasUsedPasir2) {
-        const totalP = (selectedRecipe?.targets.pasir ?? (recP1 + recP2));
+        const totalP = recP1 + recP2;
         if (totalP > 0) {
           actP1 = Math.round(peakPasir * (recP1 / totalP));
           actP2 = Math.max(0, peakPasir - actP1);
         } else {
-          actP1 = Math.round(peakPasir * 0.7);
-          actP2 = Math.max(0, peakPasir - actP1);
+          actP1 = peakPasir;
+          actP2 = 0;
         }
       } else if (hasUsedPasir2) {
         actP2 = peakPasir;
@@ -15047,13 +16562,13 @@ export default function App() {
 
     if (actB1 + actB2 < peakBatu) {
       if (hasUsedBatu1 && hasUsedBatu2) {
-        const totalB = (selectedRecipe?.targets.batu ?? (recB1 + recB2));
+        const totalB = recB1 + recB2;
         if (totalB > 0) {
           actB1 = Math.round(peakBatu * (recB1 / totalB));
           actB2 = Math.max(0, peakBatu - actB1);
         } else {
-          actB1 = Math.round(peakBatu * 0.7);
-          actB2 = Math.max(0, peakBatu - actB1);
+          actB1 = peakBatu;
+          actB2 = 0;
         }
       } else if (hasUsedBatu2) {
         actB2 = peakBatu;
@@ -15082,40 +16597,52 @@ export default function App() {
       actAir = peakAir;
     }
 
-    const targetPasir = Math.round((selectedRecipe?.targets.pasir ?? (recP1 + recP2)) * totalVolumeProduksi * 10) / 10;
-    const targetBatu = Math.round((selectedRecipe?.targets.batu ?? (recB1 + recB2)) * totalVolumeProduksi * 10) / 10;
-    const targetSemen = Math.round((selectedRecipe?.targets.semen ?? 400) * totalVolumeProduksi * 10) / 10;
-    const targetAir = Math.round((selectedRecipe?.targets.air ?? 180) * totalVolumeProduksi * 10) / 10;
+    const manualOrderTargets = selectedRecipe
+      ? computeFullTargetsForCycle(selectedRecipe, totalVolumeProduksi)
+      : {
+          pasir: Math.round(450 * totalVolumeProduksi * 10) / 10,
+          batu: Math.round(450 * totalVolumeProduksi * 10) / 10,
+          semen: Math.round(400 * totalVolumeProduksi * 10) / 10,
+          air: Math.round(180 * totalVolumeProduksi * 10) / 10,
+          pasir1: Math.round(recP1 * totalVolumeProduksi * 10) / 10,
+          pasir2: Math.round(recP2 * totalVolumeProduksi * 10) / 10,
+          batu1: Math.round(recB1 * totalVolumeProduksi * 10) / 10,
+          batu2: Math.round(recB2 * totalVolumeProduksi * 10) / 10,
+        };
+    const targetPasir = manualOrderTargets.pasir;
+    const targetBatu = manualOrderTargets.batu;
+    const targetSemen = manualOrderTargets.semen;
+    const targetAir = manualOrderTargets.air;
 
     // Calculate targets based on operator usage (unused bins default to zero target)
     let targetPasir1 = 0;
     let targetPasir2 = 0;
     if (hasUsedPasir1 && hasUsedPasir2) {
-      targetPasir1 = Math.round(recP1 * totalVolumeProduksi * 10) / 10;
-      targetPasir2 = Math.round((savedJmf?.pasir2 !== undefined ? (savedJmf.pasir2 * totalVolumeProduksi) : (targetPasir - targetPasir1)) * 10) / 10;
-    } else if (hasUsedPasir2) {
+      targetPasir1 = manualOrderTargets.pasir1;
+      targetPasir2 = manualOrderTargets.pasir2;
+    } else if (hasUsedPasir2 && manualOrderTargets.pasir2 > 0) {
       targetPasir2 = targetPasir;
       targetPasir1 = 0;
     } else {
-      targetPasir1 = targetPasir;
-      targetPasir2 = 0;
+      targetPasir1 = manualOrderTargets.pasir1;
+      targetPasir2 = manualOrderTargets.pasir2;
     }
 
     let targetBatu1 = 0;
     let targetBatu2 = 0;
     if (hasUsedBatu1 && hasUsedBatu2) {
-      targetBatu1 = Math.round(recB1 * totalVolumeProduksi * 10) / 10;
-      targetBatu2 = Math.round((savedJmf?.batu2 !== undefined ? (savedJmf.batu2 * totalVolumeProduksi) : (targetBatu - targetBatu1)) * 10) / 10;
-    } else if (hasUsedBatu2) {
+      targetBatu1 = manualOrderTargets.batu1;
+      targetBatu2 = manualOrderTargets.batu2;
+    } else if (hasUsedBatu2 && manualOrderTargets.batu2 > 0) {
       targetBatu2 = targetBatu;
       targetBatu1 = 0;
     } else {
-      targetBatu1 = targetBatu;
-      targetBatu2 = 0;
+      targetBatu1 = manualOrderTargets.batu1;
+      targetBatu2 = manualOrderTargets.batu2;
     }
 
     const manualLog: BatchLog = {
-      id: batchId || Math.random().toString(36).substring(7).toUpperCase(),
+      id: batchIdRef.current || batchId || Math.random().toString(36).substring(7).toUpperCase(),
       timestamp: new Date(),
       recipeName: normalizeMutuName(selectedRecipe?.name) || "K300",
       data: {
@@ -15146,8 +16673,8 @@ export default function App() {
       slump: activeSlump,
       siloSemen: activeSiloSemen,
       mixingTime: activeMixingTime,
-      pelanggan: activePelanggan,
-      lokasi: activeLokasi,
+      pelanggan: activePelangganRef.current,
+      lokasi: activeLokasiRef.current,
       noKendaraan: activeNoKendaraan,
       sopir: activeSopir,
       productionMode: (batchingModeRef.current as any) || 'MANUAL',
@@ -15161,9 +16688,7 @@ export default function App() {
     };
 
     setLogs(prev => [manualLog, ...prev].slice(0, 200));
-    if (isPrint) {
-      setActivePrintLog(manualLog);
-    }
+    triggerBatchPrintout(manualLog);
 
     setRelayLogs(prev => [
       {
@@ -15194,33 +16719,45 @@ export default function App() {
     actualAirRef.current = 0;
 
     const v = activeVolume;
-    const savedJmf = selectedRecipe?.jobMixDetails;
-    const recP1 = savedJmf?.pasir1 ?? (selectedRecipe as any)?.pasir1 ?? Math.round((selectedRecipe?.targets.pasir ?? 400) * 0.7);
-    const recP2 = savedJmf?.pasir2 ?? (selectedRecipe as any)?.pasir2 ?? Math.round((selectedRecipe?.targets.pasir ?? 400) * 0.3);
-    const recB1 = savedJmf?.batu1 ?? (selectedRecipe as any)?.batu1 ?? Math.round((selectedRecipe?.targets.batu ?? 400) * 0.7);
-    const recB2 = savedJmf?.batu2 ?? (selectedRecipe as any)?.batu2 ?? Math.round((selectedRecipe?.targets.batu ?? 400) * 0.3);
+    const jmfAggSaveLog = resolveRecipeAggregateTargets(selectedRecipe);
+    const recP1 = jmfAggSaveLog.pasir1;
+    const recP2 = jmfAggSaveLog.pasir2;
+    const recB1 = jmfAggSaveLog.batu1;
+    const recB2 = jmfAggSaveLog.batu2;
 
-    // Calculate overall batch targets proportional to activeVolume
-    const targetPasir = Math.round((selectedRecipe?.targets.pasir ?? (recP1 + recP2)) * v * 10) / 10;
-    let targetPasir1 = Math.round(recP1 * v * 10) / 10;
-    let targetPasir2 = Math.round((savedJmf?.pasir2 !== undefined ? (savedJmf.pasir2 * v) : (targetPasir - targetPasir1)) * 10) / 10;
+    const orderTargets = orderTotalTargetsRef.current || (
+      selectedRecipe
+        ? computeFullTargetsForCycle(selectedRecipe, v)
+        : {
+            pasir: Math.round((recP1 + recP2) * v * 10) / 10,
+            batu: Math.round((recB1 + recB2) * v * 10) / 10,
+            semen: Math.round(400 * v * 10) / 10,
+            air: Math.round(180 * v * 10) / 10,
+            pasir1: Math.round(recP1 * v * 10) / 10,
+            pasir2: Math.round(recP2 * v * 10) / 10,
+            batu1: Math.round(recB1 * v * 10) / 10,
+            batu2: Math.round(recB2 * v * 10) / 10,
+          }
+    );
 
-    const targetBatu = Math.round((selectedRecipe?.targets.batu ?? (recB1 + recB2)) * v * 10) / 10;
-    let targetBatu1 = Math.round(recB1 * v * 10) / 10;
-    let targetBatu2 = Math.round((savedJmf?.batu2 !== undefined ? (savedJmf.batu2 * v) : (targetBatu - targetBatu1)) * 10) / 10;
+    const targetPasir = orderTargets.pasir;
+    const targetPasir1 = orderTargets.pasir1;
+    const targetPasir2 = orderTargets.pasir2;
+    const targetBatu = orderTargets.batu;
+    const targetBatu1 = orderTargets.batu1;
+    const targetBatu2 = orderTargets.batu2;
+    const targetSemen = orderTargets.semen;
+    const targetAir = orderTargets.air;
 
-    const targetSemen = Math.round((selectedRecipe?.targets.semen ?? 400) * v * 10) / 10;
-    const targetAir = Math.round((selectedRecipe?.targets.air ?? 180) * v * 10) / 10;
-
-    const actP1 = Math.round((accumPasir1Ref.current || targetPasir1) * 10) / 10;
-    const actP2 = Math.round((accumPasir2Ref.current || targetPasir2) * 10) / 10;
-    const actB1 = Math.round((accumBatu1Ref.current || targetBatu1) * 10) / 10;
-    const actB2 = Math.round((accumBatu2Ref.current || targetBatu2) * 10) / 10;
+    const actP1 = targetPasir1 <= 0 && accumPasir1Ref.current <= 0 ? 0 : Math.round((accumPasir1Ref.current || targetPasir1) * 10) / 10;
+    const actP2 = targetPasir2 <= 0 && accumPasir2Ref.current <= 0 ? 0 : Math.round((accumPasir2Ref.current || targetPasir2) * 10) / 10;
+    const actB1 = targetBatu1 <= 0 && accumBatu1Ref.current <= 0 ? 0 : Math.round((accumBatu1Ref.current || targetBatu1) * 10) / 10;
+    const actB2 = targetBatu2 <= 0 && accumBatu2Ref.current <= 0 ? 0 : Math.round((accumBatu2Ref.current || targetBatu2) * 10) / 10;
     const actS = Math.round((accumSemenRef.current || targetSemen) * 10) / 10;
     const actA = Math.round((accumAirRef.current || targetAir) * 10) / 10;
 
     const newLog: BatchLog = {
-      id: batchId || Math.random().toString(36).substring(7).toUpperCase(),
+      id: batchIdRef.current || batchId || Math.random().toString(36).substring(7).toUpperCase(),
       timestamp: new Date(),
       recipeName: normalizeMutuName(selectedRecipe?.name) || "K300",
       data: {
@@ -15251,8 +16788,8 @@ export default function App() {
       slump: activeSlump,
       siloSemen: activeSiloSemen,
       mixingTime: activeMixingTime,
-      pelanggan: activePelanggan,
-      lokasi: activeLokasi,
+      pelanggan: activePelangganRef.current,
+      lokasi: activeLokasiRef.current,
       noKendaraan: activeNoKendaraan,
       sopir: activeSopir,
       productionMode: 'AUTO',
@@ -15266,9 +16803,7 @@ export default function App() {
     };
 
     setLogs(prev => [newLog, ...prev].slice(0, 200));
-    if (isPrint) {
-      setActivePrintLog(newLog);
-    }
+    triggerBatchPrintout(newLog);
   };
 
 
@@ -15291,6 +16826,8 @@ export default function App() {
       activeSiloSemen,
       screwSemenActive,
       gateSemenHopperOpen,
+      gateSemen2HopperOpen,
+      selectedDumpSemen,
       valveWaterActive,
       gateWaterHopperOpen,
       conveyorBottomActive,
@@ -15311,6 +16848,14 @@ export default function App() {
       isAuto,
       isRunning,
       isPaused,
+      isDone,
+      isPowerOn,
+      batchId: batchIdRef.current || batchId,
+      batchingPlantCode,
+      batchingPlantName,
+      activePelanggan: activePelangganRef.current,
+      activeLokasi: activeLokasiRef.current,
+      autoStartTime,
       activeRecipeId: selectedRecipe ? selectedRecipe.id : (recipesList[0]?.id || ""),
       activeRecipeName: selectedRecipe ? normalizeMutuName(selectedRecipe.name) : normalizeMutuName(recipesList[0]?.name),
       activeVolume,
@@ -15340,7 +16885,7 @@ export default function App() {
 
     const msg = JSON.stringify({ type: 'STATE_UPDATE', states: currentState });
     
-    // Kirim via Electron IPC ke Main Process -> Window 2 (Mimic Panel)
+    // Kirim via Electron IPC ke Main Process -> Window 2 (Mimic Panel) & Admin Sticky Note
     try {
       const api = (window as any).electronAPI;
       if (api?.syncHmiState) {
@@ -15355,7 +16900,7 @@ export default function App() {
       }
     } catch (e) {}
 
-    // Transmit via persistent WebSocket to operator tablet over local LAN
+    // Transmit via persistent WebSocket to operator tablet & sticky note over local LAN
     try {
       if (tabletWsRef.current && tabletWsRef.current.readyState === WebSocket.OPEN) {
         tabletWsRef.current.send(msg);
@@ -15368,8 +16913,8 @@ export default function App() {
 
   // Keep incoming message handler updated on every render to ensure it has the latest React scope
   incomingMessageHandlerRef.current = (rawMsg: string) => {
-    // Only the main HMI view acts as state authority; tablet/mimic views never attach this listener.
-    if (currentView === 'tablet' || currentView === 'mimic') {
+    // Only the main HMI view acts as state authority; tablet/mimic/admin-note views never attach this listener.
+    if (currentView === 'tablet' || currentView === 'mimic' || currentView === 'admin-note') {
       return;
     }
 
@@ -15459,6 +17004,44 @@ export default function App() {
           const m = Math.round(Number(mixingCycles));
           if (Number.isFinite(m) && m >= 1) setActiveMixingCount(m);
         }
+      } else if (data.type === 'UPDATE_BATCH_CUSTOMER') {
+        const nextPelanggan = typeof data.pelanggan === 'string' ? data.pelanggan.trim() : '';
+        const nextLokasi = typeof data.lokasi === 'string' ? data.lokasi.trim() : '';
+        const targetBatchId = typeof data.batchId === 'string' ? data.batchId.trim() : '';
+        const isCurrentBatch = !targetBatchId || !batchIdRef.current || targetBatchId === batchIdRef.current;
+
+        if (isCurrentBatch) {
+          activePelangganRef.current = nextPelanggan;
+          activeLokasiRef.current = nextLokasi;
+          setActivePelanggan(nextPelanggan);
+          setActiveLokasi(nextLokasi);
+          localStorage.setItem('active_pelanggan', nextPelanggan);
+          localStorage.setItem('active_lokasi', nextLokasi);
+        }
+
+        if (targetBatchId) {
+          setLogs(prev => prev.map(l =>
+            l.id === targetBatchId
+              ? { ...l, pelanggan: nextPelanggan, lokasi: nextLokasi }
+              : l
+          ));
+          setActivePrintLog(prev =>
+            prev && prev.id === targetBatchId
+              ? { ...prev, pelanggan: nextPelanggan, lokasi: nextLokasi }
+              : prev
+          );
+        }
+
+        setRelayLogs(prev => [
+          {
+            id: 'ADM-CUST-' + Math.random().toString(36).substring(7).toUpperCase(),
+            timestamp: new Date(),
+            message: `[ADMIN PRODUKSI] Pelanggan: "${nextPelanggan || '-'}" | Lokasi: "${nextLokasi || '-'}"${targetBatchId ? ` (${targetBatchId})` : ''}`,
+            type: 'info'
+          },
+          ...prev.slice(0, 99)
+        ]);
+        setTimeout(() => sendRealtimeStateSyncRef.current(), 0);
       }
     } catch (err) {
       console.error("Error processing sync message:", err);
@@ -15467,7 +17050,7 @@ export default function App() {
 
   // 1. Connection Manager (Setup once on mount, keep persistently alive)
   useEffect(() => {
-    if (currentView === 'tablet' || currentView === 'mimic') return;
+    if (currentView === 'tablet' || currentView === 'mimic' || currentView === 'admin-note') return;
     const channel = new BroadcastChannel('remote_tablet_sync');
     tabletChannelRef.current = channel;
 
@@ -15552,7 +17135,7 @@ export default function App() {
 
   // 2. Realtime Broadcaster (Fires lightweight transmissions on device/sensor status updates)
   useEffect(() => {
-    if (currentView === 'tablet' || currentView === 'mimic') return;
+    if (currentView === 'tablet' || currentView === 'mimic' || currentView === 'admin-note') return;
     sendRealtimeStateSync();
   }, [
     gatePasir1SiloOpen,
@@ -15566,6 +17149,8 @@ export default function App() {
     activeSiloSemen,
     screwSemenActive,
     gateSemenHopperOpen,
+    gateSemen2HopperOpen,
+    selectedDumpSemen,
     valveWaterActive,
     gateWaterHopperOpen,
     conveyorBottomActive,
@@ -15586,6 +17171,13 @@ export default function App() {
     isAuto,
     isRunning,
     isPaused,
+    isDone,
+    isPowerOn,
+    batchId,
+    batchingPlantCode,
+    batchingPlantName,
+    activePelanggan,
+    activeLokasi,
     selectedRecipe,
     activeVolume,
     activeMixingCount,
@@ -15615,9 +17207,9 @@ export default function App() {
     }
   }, [isAuto, isRunning, productionState, isDone, conveyorBottomActive, conveyorBottomPhase, conveyorUpperActive]);
 
-  // Safety guard: Silo Semen wajib OFF selama Discharge Timbangan Semen (gateSemenHopperOpen) sedang ON
+  // Safety guard: Silo Semen wajib OFF selama Discharge Timbangan Semen (Dump 1 / Dump 2) sedang ON
   useEffect(() => {
-    if (gateSemenHopperOpen) {
+    if (gateSemenHopperOpen || gateSemen2HopperOpen) {
       if (screwSemenActive) setScrewSemenActive(false);
       if (joggingSemen) {
         joggingSemenRef.current = false;
@@ -15633,7 +17225,7 @@ export default function App() {
         weighingJogStatesRef.current.semen.phase = 'done';
       }
     }
-  }, [gateSemenHopperOpen, screwSemenActive, joggingSemen]);
+  }, [gateSemenHopperOpen, gateSemen2HopperOpen, screwSemenActive, joggingSemen]);
 
   // Interlock: Selama Dinamo Mixer ON, Kompresor wajib ikut ON
   useEffect(() => {
@@ -15663,6 +17255,7 @@ export default function App() {
     gateBatuHopperOpen,
     gateBatu2HopperOpen,
     gateSemenHopperOpen,
+    gateSemen2HopperOpen,
     gateWaterHopperOpen,
     waitingHopperGateOpen,
     valveWaterActive,
@@ -15750,6 +17343,15 @@ export default function App() {
     );
   };
 
+  const handleOpenStickyNote = (options?: { minimizeMainWindow?: boolean }) => {
+    const api = (window as any).electronAPI;
+    if (api?.openAdminStickyWindow) {
+      api.openAdminStickyWindow(options || {});
+    } else {
+      setIsStickyNoteOpen((prev) => !prev);
+    }
+  };
+
   if (currentView === 'admin-dashboard') {
     return (
       <>
@@ -15806,6 +17408,7 @@ export default function App() {
           driverBtnPressed={driverBtnPressed}
           setDriverBtnPressed={setDriverBtnPressed}
           airPressure={airPressure}
+          onOpenStickyNote={() => handleOpenStickyNote()}
           onLogout={() => {
             localStorage.removeItem('admin_session');
             localStorage.removeItem('batching_plant_active_user');
@@ -15813,6 +17416,12 @@ export default function App() {
             setCurrentView('portal');
           }}
         />
+        {isStickyNoteOpen && (
+          <AdminProduksiStickyNote
+            isStandaloneWindow={false}
+            onClose={() => setIsStickyNoteOpen(false)}
+          />
+        )}
         {activePrintLog && (
           <PrintTicketModal
             log={activePrintLog}
@@ -15826,6 +17435,29 @@ export default function App() {
         )}
         {renderElectronSerialModal()}
       </>
+    );
+  }
+
+  if (currentView === 'admin-note') {
+    const isDedicatedQueryWindow =
+      window.location.pathname.includes('/admin-note') ||
+      window.location.hash.includes('admin-note') ||
+      window.location.search.includes('view=admin-note');
+
+    return (
+      <AdminProduksiStickyNote
+        isStandaloneWindow={true}
+        onLogout={
+          isDedicatedQueryWindow
+            ? undefined
+            : () => {
+                localStorage.removeItem('admin_session');
+                localStorage.removeItem('batching_plant_active_user');
+                window.dispatchEvent(new Event("active_user_session_sync"));
+                setCurrentView('portal');
+              }
+        }
+      />
     );
   }
 
@@ -15847,6 +17479,12 @@ export default function App() {
           const role = matchedUser.jabatan?.toUpperCase() || "";
           if (role === "OPERATOR") {
             setCurrentView('hmi');
+          } else if (role === "ADMIN PRODUKSI") {
+            setCurrentView('admin-note');
+            const api = (window as any).electronAPI;
+            if (api?.openAdminStickyWindow) {
+              api.openAdminStickyWindow({ minimizeMainWindow: true });
+            }
           } else {
             setCurrentView('admin-dashboard');
           }
@@ -16088,24 +17726,43 @@ export default function App() {
     if (data.btn !== undefined && typeof data.btn === 'object') {
       const btn = data.btn as Record<string, any>;
       const prevBtn = prevHwButtonsRef.current;
-      const canManualPanelControl = !isAutoRef.current || (isAutoRef.current && isRunningRef.current && isPausedRef.current);
+      const hasEdge = (key: string) => btn[key] !== undefined && !!btn[key] !== !!prevBtn[key];
+
+      // Tombol fisik POWER ON bersifat independen (tidak memicu start/stop maupun relay aktuator)
+      if (hasEdge('power')) {
+        handleManualDeviceToggle('powerToggle', !!btn.power);
+      }
+
+      const canManualPanelControl = isPowerOnRef.current && (!isAutoRef.current || (isAutoRef.current && isRunningRef.current && isPausedRef.current));
 
       if (canManualPanelControl) {
-        const hasEdge = (key: string) => btn[key] !== undefined && !!btn[key] !== !!prevBtn[key];
 
         if (hasEdge('pasir1')) setGatePasir1SiloOpen(!!btn.pasir1);
         if (hasEdge('pasir2')) setGatePasir2SiloOpen(!!btn.pasir2);
         if (hasEdge('batu1')) setGateBatu1SiloOpen(!!btn.batu1);
         if (hasEdge('batu2')) setGateBatu2SiloOpen(!!btn.batu2);
 
-        if (hasEdge('dump_semen') || hasEdge('dump_semen_2')) {
-          const hwDumpSemen = !!(btn.dump_semen || btn.dump_semen_2);
-          setGateSemenHopperOpenSync(hwDumpSemen);
-          if (hwDumpSemen) setScrewSemenActive(false);
+        if (hasEdge('dump_semen')) {
+          const hwDump1 = !!btn.dump_semen;
+          if (hwDump1) {
+            setGateSemen2HopperOpenSync(false);
+            setSelectedDumpSemenSync(1);
+            setScrewSemenActive(false);
+          }
+          setGateSemenHopperOpenSync(hwDump1);
+        }
+        if (hasEdge('dump_semen_2')) {
+          const hwDump2 = !!btn.dump_semen_2;
+          if (hwDump2) {
+            setGateSemenHopperOpenSync(false);
+            setSelectedDumpSemenSync(2);
+            setScrewSemenActive(false);
+          }
+          setGateSemen2HopperOpenSync(hwDump2);
         }
 
         if (hasEdge('semen')) {
-          const hwDumpNow = !!(btn.dump_semen || btn.dump_semen_2) || gateSemenHopperOpenRef.current;
+          const hwDumpNow = !!(btn.dump_semen || btn.dump_semen_2) || gateSemenHopperOpenRef.current || gateSemen2HopperOpenRef.current;
           setScrewSemenActive(!!btn.semen && !hwDumpNow);
         }
         for (let s = 1; s <= 6; s++) {
@@ -16115,7 +17772,7 @@ export default function App() {
               const siloLabel = `Silo ${s}`;
               activeSiloSemenRef.current = siloLabel;
               setActiveSiloSemen(siloLabel);
-              setScrewSemenActive(!gateSemenHopperOpenRef.current);
+              setScrewSemenActive(!(gateSemenHopperOpenRef.current || gateSemen2HopperOpenRef.current));
             } else {
               setScrewSemenActive(false);
             }
@@ -16156,24 +17813,39 @@ export default function App() {
         }
         if (hasEdge('admix_out')) setAdmixOutActive(!!btn.admix_out);
 
-        // Interlock Pintu Mixer Buka vs Tutup: edge-triggered dan buka bertahap sesuai timer
+        // Interlock Pintu Mixer Buka vs Tutup:
+        // Mode MANUAL & SEMI_AUTO: tekan tahan = ON, lepas = OFF (tanpa timer bertahap)
+        // Mode AUTO (+ PAUSE): tetap edge-triggered sesuai timer bertahap
         const hwWantsClose = !!btn.mixer_tutup;
         const hwWantsOpen = !!btn.mixer_buka && !hwWantsClose;
         const prevHwOpen = prevHwMixerOpenRef.current;
 
-        if (hasEdge('mixer_tutup') && hwWantsClose) {
-          prevHwMixerOpenRef.current = false;
-          if (isAutoRef.current && isRunningRef.current && isPausedRef.current) {
-            pausedActivityRef.current.closedMixerDoor = true;
+        if (!isAutoRef.current) {
+          if (hasEdge('mixer_tutup')) {
+            handleManualDeviceToggle('mixerDoorClose', hwWantsClose);
           }
-          handleManualDeviceToggle(batchingModeRef.current === 'SEMI_AUTO' ? 'mixerDischargeGate' : 'mixerDoorClose', batchingModeRef.current === 'SEMI_AUTO' ? false : true);
-        } else if (hasEdge('mixer_buka')) {
-          prevHwMixerOpenRef.current = hwWantsOpen;
-          if (hwWantsOpen && !prevHwOpen) {
+          if (hasEdge('mixer_buka')) {
+            prevHwMixerOpenRef.current = hwWantsOpen;
+            handleManualDeviceToggle('mixerDoorOpen', hwWantsOpen);
+          } else if (hasEdge('mixer_tutup') && !hwWantsClose && !!btn.mixer_buka) {
+            prevHwMixerOpenRef.current = true;
+            handleManualDeviceToggle('mixerDoorOpen', true);
+          }
+        } else {
+          if (hasEdge('mixer_tutup') && hwWantsClose) {
+            prevHwMixerOpenRef.current = false;
             if (isAutoRef.current && isRunningRef.current && isPausedRef.current) {
-              pausedActivityRef.current.openedMixerDoor = true;
+              pausedActivityRef.current.closedMixerDoor = true;
             }
-            handleManualDeviceToggle(batchingModeRef.current === 'SEMI_AUTO' ? 'mixerDischargeGate' : 'mixerDoorOpen', true);
+            handleManualDeviceToggle('mixerDoorClose', true);
+          } else if (hasEdge('mixer_buka')) {
+            prevHwMixerOpenRef.current = hwWantsOpen;
+            if (hwWantsOpen && !prevHwOpen) {
+              if (isAutoRef.current && isRunningRef.current && isPausedRef.current) {
+                pausedActivityRef.current.openedMixerDoor = true;
+              }
+              handleManualDeviceToggle('mixerDoorOpen', true);
+            }
           }
         }
       }
@@ -16186,6 +17858,12 @@ export default function App() {
       prevHwButtonsRef.current = nextSnapshot;
     }
   };
+
+  const activeRoleUpper = String(activeOperator?.jabatan || '').trim().toUpperCase();
+  const isPlantOperator =
+    activeRoleUpper === 'OPERATOR' ||
+    activeRoleUpper.includes('OPERATOR') ||
+    !activeRoleUpper;
 
   return (
     <div className="h-screen max-h-screen w-screen max-w-full overflow-hidden bg-[#070b13] text-slate-100 font-sans flex flex-col p-2">
@@ -16200,6 +17878,7 @@ export default function App() {
         serialStatus={serialStatus}
         activeOperator={activeOperator}
         time={time}
+        localIp={localIpAddress}
         onLogoutClick={() => setShowLogoutConfirm(true)}
         onFillSiloClick={() => {
           setIsConfirmingResetSilo(false);
@@ -16213,6 +17892,7 @@ export default function App() {
             setIsMimicOverlayOpen(true);
           }
         }}
+        onStickyNoteClick={isPlantOperator ? undefined : () => handleOpenStickyNote()}
         onAdminClick={() => setIsHmiAdminOpen(true)}
       />
 
@@ -17137,20 +18817,26 @@ export default function App() {
                 item = scales[key as MaterialType];
               }
 
-              // Calculate individual component targets for System 2 Accumulative Scale
+              // Calculate individual component targets strictly from Job Mix Formula (no fake 30% fallback)
               const tFactor = parseFloat((activeVolume / (totalCycles || 1)).toFixed(2)) || 1.0;
-              const savedJmf = selectedRecipe?.jobMixDetails;
-              const targetValuePasir1 = savedJmf?.pasir1 || Math.round((selectedRecipe?.targets?.pasir || 400) * 0.7);
-              const targetValuePasir2 = savedJmf?.pasir2 || Math.round((selectedRecipe?.targets?.pasir || 400) * 0.3);
-              const targetValueBatu1 = savedJmf?.batu1 || Math.round((selectedRecipe?.targets?.batu || 400) * 0.7);
-              const targetValueBatu2 = savedJmf?.batu2 || Math.round((selectedRecipe?.targets?.batu || 400) * 0.3);
+              const jmfAggCard = resolveRecipeAggregateTargets(selectedRecipe);
+              const targetValuePasir1 = jmfAggCard.pasir1;
+              const targetValuePasir2 = jmfAggCard.pasir2;
+              const targetValueBatu1 = jmfAggCard.batu1;
+              const targetValueBatu2 = jmfAggCard.batu2;
 
               const pasirMFactor = moistureControl ? (1 + pasirMoisture / 100) : 1;
               const batuMFactor = moistureControl ? (1 + batuMoisture / 100) : 1;
-              const adjustedTargetPasir1 = Math.round(targetValuePasir1 * tFactor * pasirMFactor);
-              const adjustedTargetPasir2 = Math.round(targetValuePasir2 * tFactor * pasirMFactor);
-              const adjustedTargetBatu1 = Math.round(targetValueBatu1 * tFactor * batuMFactor);
-              const adjustedTargetBatu2 = Math.round(targetValueBatu2 * tFactor * batuMFactor);
+              const adjustedTargetPasir1 = targetValuePasir1 <= 0 ? 0 : Math.round(targetValuePasir1 * tFactor * pasirMFactor);
+              const adjustedTargetPasir2 = targetValuePasir2 <= 0 ? 0 : Math.round(targetValuePasir2 * tFactor * pasirMFactor);
+              const adjustedTargetBatu1 = targetValueBatu1 <= 0 ? 0 : Math.round(targetValueBatu1 * tFactor * batuMFactor);
+              const adjustedTargetBatu2 = targetValueBatu2 <= 0 ? 0 : Math.round(targetValueBatu2 * tFactor * batuMFactor);
+
+              const activeMultiStageCard = isRunning ? multiStageInfo : null;
+              const cardPs1Target = targetValuePasir1 <= 0 ? 0 : (activeMultiStageCard ? Math.round(activeMultiStageCard.pasir.fullSub1) : adjustedTargetPasir1);
+              const cardPs2Target = targetValuePasir2 <= 0 ? 0 : (activeMultiStageCard ? Math.round(activeMultiStageCard.pasir.fullSub2) : adjustedTargetPasir2);
+              const cardBt1Target = targetValueBatu1 <= 0 ? 0 : (activeMultiStageCard ? Math.round(activeMultiStageCard.batu.fullSub1) : adjustedTargetBatu1);
+              const cardBt2Target = targetValueBatu2 <= 0 ? 0 : (activeMultiStageCard ? Math.round(activeMultiStageCard.batu.fullSub2) : adjustedTargetBatu2);
               
               return (
                 <div key={key} className="bg-[#121c32]/50 border border-slate-800 rounded-[5px] p-3 shadow-md flex flex-col justify-between overflow-hidden relative min-h-[148px] transition-all duration-250">
@@ -17545,72 +19231,100 @@ export default function App() {
                           </div>
                         </div>
                       ) : (
-                        batchingMode === 'SEMI_AUTO' ? (
-                          <button
-                            onClick={() => {
-                              if (isRunning && !item.isComplete) {
-                                if (key === 'semen') {
-                                  // Click semen semi-auto is toggled using handleManualDeviceToggle('siloX')
-                                  const activeSiloNumMatch = activeSiloSemen.match(/\d+/);
-                                  const activeSiloIdx = activeSiloNumMatch ? parseInt(activeSiloNumMatch[0], 10) : 1;
-                                  handleManualDeviceToggle('silo' + activeSiloIdx);
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {key === 'semen' && (batchingPlantMode === 'SYSTEM_1' || batchingPlantMode === 'SYSTEM_2') && (
+                            <div
+                              title="Pilih Dump Semen yang dipakai (Dump 1 atau Dump 2)"
+                              className="inline-flex items-center bg-[#070b13] border border-slate-700 rounded p-0.5 gap-0.5 h-5"
+                            >
+                              {([1, 2] as const).map((dumpNum) => {
+                                const isChosen = selectedDumpSemen === dumpNum;
+                                const isDumpingNow = gateSemenHopperOpen || gateSemen2HopperOpen;
+                                return (
+                                  <button
+                                    key={dumpNum}
+                                    type="button"
+                                    disabled={isDumpingNow}
+                                    onClick={() => setSelectedDumpSemenSync(dumpNum)}
+                                    className={`px-1.5 h-4 rounded-[3px] text-[7.5px] font-mono font-black leading-none transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                                      isChosen
+                                        ? 'bg-amber-500 text-slate-950 shadow-[0_0_6px_rgba(245,158,11,0.55)]'
+                                        : 'text-slate-400 hover:text-white hover:bg-slate-800/80'
+                                    }`}
+                                  >
+                                    D{dumpNum}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+                          {batchingMode === 'SEMI_AUTO' ? (
+                            <button
+                              onClick={() => {
+                                if (isRunning && !item.isComplete) {
+                                  if (key === 'semen') {
+                                    // Click semen semi-auto is toggled using handleManualDeviceToggle('siloX')
+                                    const activeSiloNumMatch = activeSiloSemen.match(/\d+/);
+                                    const activeSiloIdx = activeSiloNumMatch ? parseInt(activeSiloNumMatch[0], 10) : 1;
+                                    handleManualDeviceToggle('silo' + activeSiloIdx);
+                                  }
+                                  if (key === 'air') {
+                                    handleManualDeviceToggle('valveIsiAir');
+                                  }
                                 }
-                                if (key === 'air') {
-                                  handleManualDeviceToggle('valveIsiAir');
+                              }}
+                              disabled={!isRunning || item.isComplete}
+                              className={`py-1 px-2 text-[8px] font-sans font-black tracking-widest rounded transition-all duration-150 leading-none select-none uppercase shrink-0 border text-center cursor-pointer h-5 min-w-[55px]
+                                ${(key === 'semen' ? semiAutoDosing.semen : semiAutoDosing.air)
+                                  ? ((key === 'semen' ? screwSemenActive : valveWaterActive)
+                                      ? 'bg-emerald-500 text-slate-950 border-emerald-450 font-black animate-pulse'
+                                      : 'bg-amber-950/70 text-amber-300 border-amber-500/60 font-black')
+                                  : item.isComplete || !isRunning
+                                    ? 'bg-slate-900 border-slate-950 text-slate-600 cursor-not-allowed font-medium'
+                                    : 'bg-[#121c32] text-emerald-400 border-emerald-550/25 cursor-pointer hover:bg-emerald-500/10 hover:border-emerald-500/50'
+                                }`}
+                            >
+                              {(key === 'semen' ? semiAutoDosing.semen : semiAutoDosing.air) && !(key === 'semen' ? screwSemenActive : valveWaterActive) ? 'JOG' : 'SEMI'}
+                            </button>
+                          ) : (
+                            <button
+                              onMouseDown={() => {
+                                if (isRunning && !item.isComplete) {
+                                  if (key === 'semen') setJoggingSemen(true);
+                                  if (key === 'air') setJoggingAir(true);
                                 }
-                              }
-                            }}
-                            disabled={!isRunning || item.isComplete}
-                            className={`py-1 px-2 text-[8px] font-sans font-black tracking-widest rounded transition-all duration-150 leading-none select-none uppercase shrink-0 border text-center cursor-pointer h-5 min-w-[55px]
-                              ${(key === 'semen' ? semiAutoDosing.semen : semiAutoDosing.air)
-                                ? ((key === 'semen' ? screwSemenActive : valveWaterActive)
-                                    ? 'bg-emerald-500 text-slate-950 border-emerald-450 font-black animate-pulse'
-                                    : 'bg-amber-950/70 text-amber-300 border-amber-500/60 font-black')
-                                : item.isComplete || !isRunning
-                                  ? 'bg-slate-900 border-slate-950 text-slate-600 cursor-not-allowed font-medium'
-                                  : 'bg-[#121c32] text-emerald-400 border-emerald-550/25 cursor-pointer hover:bg-emerald-500/10 hover:border-emerald-500/50'
-                              }`}
-                          >
-                            {(key === 'semen' ? semiAutoDosing.semen : semiAutoDosing.air) && !(key === 'semen' ? screwSemenActive : valveWaterActive) ? 'JOG' : 'SEMI'}
-                          </button>
-                        ) : (
-                          <button
-                            onMouseDown={() => {
-                              if (isRunning && !item.isComplete) {
-                                if (key === 'semen') setJoggingSemen(true);
-                                if (key === 'air') setJoggingAir(true);
-                              }
-                            }}
-                            onMouseUp={() => {
-                              if (key === 'semen') setJoggingSemen(false);
-                              if (key === 'air') setJoggingAir(false);
-                            }}
-                            onMouseLeave={() => {
-                              if (key === 'semen') setJoggingSemen(false);
-                              if (key === 'air') setJoggingAir(false);
-                            }}
-                            onTouchStart={() => {
-                              if (isRunning && !item.isComplete) {
-                                if (key === 'semen') setJoggingSemen(true);
-                                if (key === 'air') setJoggingAir(true);
-                              }
-                            }}
-                            onTouchEnd={() => {
-                              if (key === 'semen') setJoggingSemen(false);
-                              if (key === 'air') setJoggingAir(false);
-                            }}
-                            disabled={!isRunning || item.isComplete}
-                            className={`py-1 px-2 text-[8px] font-sans font-black tracking-widest rounded transition-all duration-150 leading-none select-none uppercase shrink-0 border text-center cursor-pointer h-5 min-w-[55px]
-                              ${(key === 'semen' ? joggingSemen : joggingAir)
-                                ? 'bg-amber-500 text-black border-[#fb923c] font-extrabold animate-pulse'
-                                : item.isComplete || !isRunning
-                                  ? 'bg-slate-900 border-slate-950 text-slate-600 cursor-not-allowed font-medium'
-                                  : 'bg-[#121c32] text-[#f59e0b] border-amber-550/25 cursor-pointer hover:bg-[#a87c16]/10 hover:border-amber-500/50'
-                              }`}
-                          >
-                            {(key === 'semen' ? joggingSemen : joggingAir) ? 'JOG' : 'JOG'}
-                          </button>
-                        )
+                              }}
+                              onMouseUp={() => {
+                                if (key === 'semen') setJoggingSemen(false);
+                                if (key === 'air') setJoggingAir(false);
+                              }}
+                              onMouseLeave={() => {
+                                if (key === 'semen') setJoggingSemen(false);
+                                if (key === 'air') setJoggingAir(false);
+                              }}
+                              onTouchStart={() => {
+                                if (isRunning && !item.isComplete) {
+                                  if (key === 'semen') setJoggingSemen(true);
+                                  if (key === 'air') setJoggingAir(true);
+                                }
+                              }}
+                              onTouchEnd={() => {
+                                if (key === 'semen') setJoggingSemen(false);
+                                if (key === 'air') setJoggingAir(false);
+                              }}
+                              disabled={!isRunning || item.isComplete}
+                              className={`py-1 px-2 text-[8px] font-sans font-black tracking-widest rounded transition-all duration-150 leading-none select-none uppercase shrink-0 border text-center cursor-pointer h-5 min-w-[55px]
+                                ${(key === 'semen' ? joggingSemen : joggingAir)
+                                  ? 'bg-amber-500 text-black border-[#fb923c] font-extrabold animate-pulse'
+                                  : item.isComplete || !isRunning
+                                    ? 'bg-slate-900 border-slate-950 text-slate-600 cursor-not-allowed font-medium'
+                                    : 'bg-[#121c32] text-[#f59e0b] border-amber-550/25 cursor-pointer hover:bg-[#a87c16]/10 hover:border-amber-500/50'
+                                }`}
+                            >
+                              {(key === 'semen' ? joggingSemen : joggingAir) ? 'JOG' : 'JOG'}
+                            </button>
+                          )}
+                        </div>
                       )}
                     </div>
                   </div>
@@ -17620,19 +19334,61 @@ export default function App() {
                     <div className="mt-2 text-[10px] grid grid-cols-4 gap-1 select-none shrink-0">
                       <div className="flex flex-col bg-[#0b1329]/40 border border-slate-800/80 p-1 rounded text-center">
                         <span className="text-[7.2px] font-sans font-black text-[#00e5ff] uppercase leading-none mb-0.5">PS1 TGT</span>
-                        <span className="text-[10px] font-mono font-black text-amber-500 leading-none">{adjustedTargetPasir1} <span className="text-[6.5px] text-slate-500 font-bold">KG</span></span>
+                        <span className={`text-[10px] font-mono font-black leading-none ${cardPs1Target > 0 ? 'text-amber-500' : 'text-slate-600'}`}>
+                          {cardPs1Target > 0 ? <>{cardPs1Target} <span className="text-[6.5px] text-slate-500 font-bold">KG</span></> : '-'}
+                        </span>
                       </div>
                       <div className="flex flex-col bg-[#0b1329]/40 border border-slate-800/80 p-1 rounded text-center">
                         <span className="text-[7.2px] font-sans font-black text-[#00e5ff] uppercase leading-none mb-0.5">PS2 TGT</span>
-                        <span className="text-[10px] font-mono font-black text-amber-500 leading-none">{adjustedTargetPasir2} <span className="text-[6.5px] text-slate-500 font-bold">KG</span></span>
+                        <span className={`text-[10px] font-mono font-black leading-none ${cardPs2Target > 0 ? 'text-amber-500' : 'text-slate-600'}`}>
+                          {cardPs2Target > 0 ? <>{cardPs2Target} <span className="text-[6.5px] text-slate-500 font-bold">KG</span></> : '-'}
+                        </span>
                       </div>
                       <div className="flex flex-col bg-[#0b1329]/40 border border-slate-800/80 p-1 rounded text-center">
                         <span className="text-[7.2px] font-sans font-black text-[#00e5ff] uppercase leading-none mb-0.5">BT1 TGT</span>
-                        <span className="text-[10px] font-mono font-black text-amber-500 leading-none">{adjustedTargetBatu1} <span className="text-[6.5px] text-slate-500 font-bold">KG</span></span>
+                        <span className={`text-[10px] font-mono font-black leading-none ${cardBt1Target > 0 ? 'text-amber-500' : 'text-slate-600'}`}>
+                          {cardBt1Target > 0 ? <>{cardBt1Target} <span className="text-[6.5px] text-slate-500 font-bold">KG</span></> : '-'}
+                        </span>
                       </div>
                       <div className="flex flex-col bg-[#0b1329]/40 border border-slate-800/80 p-1 rounded text-center">
                         <span className="text-[7.2px] font-sans font-black text-[#00e5ff] uppercase leading-none mb-0.5">BT2 TGT</span>
-                        <span className="text-[10px] font-mono font-black text-amber-500 leading-none">{adjustedTargetBatu2} <span className="text-[6.5px] text-slate-500 font-bold">KG</span></span>
+                        <span className={`text-[10px] font-mono font-black leading-none ${cardBt2Target > 0 ? 'text-amber-500' : 'text-slate-600'}`}>
+                          {cardBt2Target > 0 ? <>{cardBt2Target} <span className="text-[6.5px] text-slate-500 font-bold">KG</span></> : '-'}
+                        </span>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Individual targets detail strictly from JMF for System 1 */}
+                  {!itemConf.isCombined && batchingPlantMode === 'SYSTEM_1' && key === 'pasir' && (
+                    <div className="mt-2 text-[10px] grid grid-cols-2 gap-1 select-none shrink-0">
+                      <div className="flex flex-col bg-[#0b1329]/40 border border-slate-800/80 p-1 rounded text-center">
+                        <span className="text-[7.2px] font-sans font-black text-[#00e5ff] uppercase leading-none mb-0.5">PS1 TGT</span>
+                        <span className={`text-[10px] font-mono font-black leading-none ${cardPs1Target > 0 ? 'text-amber-500' : 'text-slate-600'}`}>
+                          {cardPs1Target > 0 ? <>{cardPs1Target} <span className="text-[6.5px] text-slate-500 font-bold">KG</span></> : '-'}
+                        </span>
+                      </div>
+                      <div className="flex flex-col bg-[#0b1329]/40 border border-slate-800/80 p-1 rounded text-center">
+                        <span className="text-[7.2px] font-sans font-black text-[#00e5ff] uppercase leading-none mb-0.5">PS2 TGT</span>
+                        <span className={`text-[10px] font-mono font-black leading-none ${cardPs2Target > 0 ? 'text-amber-500' : 'text-slate-600'}`}>
+                          {cardPs2Target > 0 ? <>{cardPs2Target} <span className="text-[6.5px] text-slate-500 font-bold">KG</span></> : '-'}
+                        </span>
+                      </div>
+                    </div>
+                  )}
+                  {!itemConf.isCombined && batchingPlantMode === 'SYSTEM_1' && key === 'batu' && (
+                    <div className="mt-2 text-[10px] grid grid-cols-2 gap-1 select-none shrink-0">
+                      <div className="flex flex-col bg-[#0b1329]/40 border border-slate-800/80 p-1 rounded text-center">
+                        <span className="text-[7.2px] font-sans font-black text-[#00e5ff] uppercase leading-none mb-0.5">BT1 TGT</span>
+                        <span className={`text-[10px] font-mono font-black leading-none ${cardBt1Target > 0 ? 'text-amber-500' : 'text-slate-600'}`}>
+                          {cardBt1Target > 0 ? <>{cardBt1Target} <span className="text-[6.5px] text-slate-500 font-bold">KG</span></> : '-'}
+                        </span>
+                      </div>
+                      <div className="flex flex-col bg-[#0b1329]/40 border border-slate-800/80 p-1 rounded text-center">
+                        <span className="text-[7.2px] font-sans font-black text-[#00e5ff] uppercase leading-none mb-0.5">BT2 TGT</span>
+                        <span className={`text-[10px] font-mono font-black leading-none ${cardBt2Target > 0 ? 'text-amber-500' : 'text-slate-600'}`}>
+                          {cardBt2Target > 0 ? <>{cardBt2Target} <span className="text-[6.5px] text-slate-500 font-bold">KG</span></> : '-'}
+                        </span>
                       </div>
                     </div>
                   )}
@@ -17676,6 +19432,8 @@ export default function App() {
                   }}
                   moistureControl={moistureControl}
                   setMoistureControl={setMoistureControl}
+                  pasirMoisture={pasirMoisture}
+                  batuMoisture={batuMoisture}
                   onMoistureClick={() => setIsMoistureOpen(true)}
                   quarryAggregate={quarryAggregate}
                   setQuarryAggregate={setQuarryAggregate}
@@ -17708,6 +19466,8 @@ export default function App() {
                   gateBatuHopperOpen={gateBatuHopperOpen}
                   gateBatu2HopperOpen={gateBatu2HopperOpen}
                   gateSemenHopperOpen={gateSemenHopperOpen}
+                  gateSemen2HopperOpen={gateSemen2HopperOpen}
+                  selectedDumpSemen={selectedDumpSemen}
                   gateWaterHopperOpen={gateWaterHopperOpen}
                   conveyorBottomActive={conveyorBottomActive}
                   conveyorUpperActive={conveyorUpperActive}
@@ -17724,6 +19484,7 @@ export default function App() {
                   slump={slump}
                   relayLogs={relayLogs}
                   isPaused={isPaused}
+                  isPowerOn={isPowerOn}
                   activeSiloSemen={activeSiloSemen}
                   activePins={activePins}
                   batchingPlantMode={batchingPlantMode}
@@ -18056,6 +19817,8 @@ export default function App() {
               activeSiloSemen,
               screwSemenActive,
               gateSemenHopperOpen,
+              gateSemen2HopperOpen,
+              selectedDumpSemen,
               valveWaterActive,
               gateWaterHopperOpen,
               conveyorBottomActive,
@@ -18076,6 +19839,7 @@ export default function App() {
               isAuto,
               isRunning,
               isPaused,
+              isPowerOn,
               batchingMode,
               operationMode,
               productionState,
@@ -18106,6 +19870,13 @@ export default function App() {
         accept="image/*" 
         className="hidden" 
       />
+
+      {isStickyNoteOpen && (
+        <AdminProduksiStickyNote
+          isStandaloneWindow={false}
+          onClose={() => setIsStickyNoteOpen(false)}
+        />
+      )}
 
       {renderElectronSerialModal()}
     </div>

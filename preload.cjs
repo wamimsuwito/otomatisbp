@@ -20,10 +20,18 @@ contextBridge.exposeInMainWorld('electronAPI', {
   restartApp: () => ipcRenderer.send('restart-app'),
   shutdownApp: () => ipcRenderer.send('shutdown-app'),
   getDisplays: () => ipcRenderer.invoke('get-displays'),
+  getLocalIp: () => ipcRenderer.invoke('network:get-local-ip'),
   openMimicWindow: () => ipcRenderer.send('open-mimic-window'),
   closeMimicWindow: () => ipcRenderer.send('close-mimic-window'),
   moveMimicToDisplay: (displayId) => ipcRenderer.send('move-mimic-to-display', displayId),
   toggleMimicFullscreen: () => ipcRenderer.send('toggle-mimic-fullscreen'),
+  openAdminStickyWindow: (options) => ipcRenderer.send('open-admin-sticky-window', options),
+  closeAdminStickyWindow: () => ipcRenderer.send('close-admin-sticky-window'),
+  restoreMainWindow: () => ipcRenderer.send('restore-main-window'),
+  setStickyAlwaysOnTop: (flag) => ipcRenderer.send('sticky:set-always-on-top', flag),
+  setStickyCompact: (collapsed, expandedHeight) => ipcRenderer.send('sticky:set-compact', { collapsed, expandedHeight }),
+  minimizeStickyWindow: () => ipcRenderer.send('sticky:minimize'),
+  printTicketSilent: (htmlContent) => ipcRenderer.invoke('print:silent-ticket', htmlContent),
 
   // Sinkronisasi State Real-Time (Window 1 -> Main -> Window 2)
   syncHmiState: (state) => ipcRenderer.send('hmi:sync-state', state),

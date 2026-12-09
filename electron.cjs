@@ -1,8 +1,13 @@
 const { app, BrowserWindow, Menu, ipcMain, screen, session } = require('electron');
 const path = require('path');
+const os = require('os');
 const express = require('express');
 const http = require('http');
 const WebSocket = require('ws');
+
+if (process.platform === 'win32' && typeof app.setAppUserModelId === 'function') {
+  app.setAppUserModelId('com.farikariauperkasa.lisabatchingplant');
+}
 
 // ============================================================================
 // 1. LOCAL EXPRESS & WEBSOCKET HUB SERVER (PORT 3001)
@@ -23,9 +28,20 @@ const localWss = new WebSocket.Server({ server: localServer });
 let localClients = [];
 let mainWindow = null;
 let mimicWindow = null;
+let adminStickyWindow = null;
 
-// Cache state terbaru di Main Process agar Window 2 selalu mendapat sinkronisasi instan saat dibuka
+// Cache state terbaru di Main Process agar Window 2 & Admin Sticky Note selalu mendapat sinkronisasi instan
 let latestPlantState = {
+  batchId: '',
+  batchingPlantCode: 'PKU-BP#1',
+  batchingPlantName: 'BATCHING PLANT BP-01 PKU',
+  activeRecipeName: '',
+  activeVolume: 0,
+  activeMixingCount: 1,
+  activePelanggan: '',
+  activeLokasi: '',
+  autoStartTime: '',
+  isDone: false,
   gatePasir1SiloOpen: false,
   gatePasir2SiloOpen: false,
   gatePasirHopperOpen: false,
@@ -61,9 +77,38 @@ let latestPlantState = {
   hardwareButtons: {}
 };
 
-// Helper: Kirim pesan IPC ke kedua window secara bersamaan tanpa delay
+function resolvePlantSlot(code) {
+  const raw = String(code || '').toUpperCase();
+  if (/BP\s*[-_#]?\s*3\b|BP0?3\b|\b3$/.test(raw)) return 'BP3';
+  if (/BP\s*[-_#]?\s*2\b|BP0?2\b|\b2$/.test(raw)) return 'BP2';
+  return 'BP1';
+}
+
+function buildAdminNoteStatusSnapshot() {
+  const s = latestPlantState || {};
+  return {
+    ok: true,
+    plantSlot: resolvePlantSlot(s.batchingPlantCode),
+    batchingPlantCode: s.batchingPlantCode || 'PKU-BP#1',
+    batchingPlantName: s.batchingPlantName || 'BATCHING PLANT',
+    batchId: s.batchId || '',
+    recipeName: s.activeRecipeName || '',
+    volume: Number(s.activeVolume) || 0,
+    mixingCycles: Number(s.activeMixingCount) || 1,
+    productionState: s.productionState || 'IDLE',
+    isRunning: Boolean(s.isRunning),
+    isPaused: Boolean(s.isPaused),
+    isDone: Boolean(s.isDone),
+    pelanggan: s.activePelanggan || '',
+    lokasi: s.activeLokasi || '',
+    startTime: s.autoStartTime || '',
+    updatedAt: Date.now()
+  };
+}
+
+// Helper: Kirim pesan IPC ke semua window aktif secara bersamaan tanpa delay
 function broadcastToAllWindows(channel, payload) {
-  const targets = [mainWindow, mimicWindow];
+  const targets = [mainWindow, mimicWindow, adminStickyWindow];
   for (const win of targets) {
     if (win && !win.isDestroyed() && win.webContents && !win.webContents.isDestroyed()) {
       win.webContents.send(channel, payload);
@@ -137,6 +182,7 @@ localWss.on('connection', (ws) => {
       if (data.type === 'STATE_UPDATE' && data.states && typeof data.states === 'object') {
         ws._isHmiHost = true;
         latestPlantState = { ...latestPlantState, ...data.states };
+        sendToWindow(adminStickyWindow, 'hmi:state-updated', latestPlantState);
       }
 
       // Deteksi input hardware / tombol panel via bridge WebSocket lokal
@@ -144,7 +190,7 @@ localWss.on('connection', (ws) => {
         handleHardwareInputSignal(data, 'arduino-usb');
       }
 
-      // Relay ke klien WebSocket lainnya (Android / Tablet / browser preview)
+      // Relay ke klien WebSocket lainnya (Android / Tablet / Sticky Note / browser preview)
       localClients.forEach((c) => {
         if (c !== ws && c.readyState === WebSocket.OPEN) {
           c.send(JSON.stringify(data));
@@ -160,7 +206,8 @@ localWss.on('connection', (ws) => {
         'RESUME_BATCH',
         'SET_BATCHING_MODE',
         'TOGGLE_DEVICE',
-        'UPDATE_BATCH_CONFIG'
+        'UPDATE_BATCH_CONFIG',
+        'UPDATE_BATCH_CUSTOMER'
       ].includes(data.type);
       if (isRemoteControlMsg && !hasActiveHmiWsHost()) {
         sendToWindow(mainWindow, 'hmi:remote-action', data);
@@ -197,29 +244,84 @@ localApp.get('/api/state', (_req, res) => {
   res.json({ ok: true, states: latestPlantState });
 });
 
+// Endpoint HTTP LAN untuk Sticky Note Admin Produksi (BP1, BP2, BP3)
+localApp.get('/api/admin-note/status', (_req, res) => {
+  res.json(buildAdminNoteStatusSnapshot());
+});
+
+localApp.post('/api/admin-note/customer', (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const pelanggan = typeof body.pelanggan === 'string' ? body.pelanggan.trim() : '';
+  const lokasi = typeof body.lokasi === 'string' ? body.lokasi.trim() : '';
+  const batchId = typeof body.batchId === 'string' ? body.batchId.trim() : '';
+  const updatedBy = typeof body.updatedBy === 'string' ? body.updatedBy.trim() : 'Admin Produksi';
+
+  if (!pelanggan && !lokasi) {
+    return res.status(400).json({ ok: false, error: 'Pelanggan atau lokasi harus diisi.' });
+  }
+
+  latestPlantState = {
+    ...latestPlantState,
+    activePelanggan: pelanggan,
+    activeLokasi: lokasi
+  };
+
+  const actionPayload = {
+    type: 'UPDATE_BATCH_CUSTOMER',
+    batchId,
+    pelanggan,
+    lokasi,
+    updatedBy
+  };
+
+  sendToWindow(mainWindow, 'hmi:remote-action', actionPayload);
+  const wsMsg = JSON.stringify(actionPayload);
+  localClients.forEach((c) => {
+    if (c.readyState === WebSocket.OPEN) {
+      c.send(wsMsg);
+    }
+  });
+  sendToWindow(adminStickyWindow, 'hmi:state-updated', latestPlantState);
+
+  res.json({
+    ok: true,
+    status: buildAdminNoteStatusSnapshot()
+  });
+});
+
 // Endpoint HTTP opsional bagi bridge serial lokal jika mengirim sinyal via HTTP POST
 localApp.post('/api/hardware/input', (req, res) => {
   handleHardwareInputSignal(req.body, 'hardware-http');
   res.json({ ok: true, deliveredTo: [!!mainWindow, !!mimicWindow] });
 });
 
-localApp.get('/api/local-ip', (req, res) => {
-  const os = require('os');
-  const interfaces = os.networkInterfaces();
+function getLocalIpv4Addresses() {
   const addresses = [];
   try {
+    const interfaces = os.networkInterfaces();
     for (const k in interfaces) {
-      for (const k2 in interfaces[k]) {
-        const address = interfaces[k][k2];
-        if (address.family === 'IPv4' && !address.internal) {
-          addresses.push(address.address);
+      for (const addr of interfaces[k] || []) {
+        const isV4 = addr && (addr.family === 'IPv4' || addr.family === 4);
+        if (isV4 && !addr.internal && addr.address) {
+          addresses.push(addr.address);
         }
       }
     }
   } catch (e) {
     console.error('Failed to get local IPs:', e);
   }
-  res.json({ ips: addresses });
+  const priority = (ip) => {
+    if (ip.startsWith('192.168.')) return 0;
+    if (ip.startsWith('10.')) return 1;
+    if (/^172\.(1[6-9]|2\d|3[0-1])\./.test(ip)) return 2;
+    if (ip.startsWith('169.254.')) return 4;
+    return 3;
+  };
+  return Array.from(new Set(addresses)).sort((a, b) => priority(a) - priority(b));
+}
+
+localApp.get('/api/local-ip', (req, res) => {
+  res.json({ ips: getLocalIpv4Addresses() });
 });
 
 localApp.get('/tablet', (req, res) => {
@@ -227,6 +329,10 @@ localApp.get('/tablet', (req, res) => {
 });
 
 localApp.get('/mimic', (req, res) => {
+  res.sendFile(path.join(builtDistPath, 'index.html'));
+});
+
+localApp.get('/admin-note', (req, res) => {
   res.sendFile(path.join(builtDistPath, 'index.html'));
 });
 
@@ -301,9 +407,12 @@ function createMainWindow() {
 
   mainWindow.on('closed', () => {
     mainWindow = null;
-    // Tutup Window 2 otomatis saat Window 1 ditutup agar tidak ada proses yatim
+    // Tutup Window 2 & Admin Sticky Note otomatis saat Window 1 ditutup agar tidak ada proses yatim
     if (mimicWindow && !mimicWindow.isDestroyed()) {
       mimicWindow.close();
+    }
+    if (adminStickyWindow && !adminStickyWindow.isDestroyed()) {
+      adminStickyWindow.close();
     }
   });
 }
@@ -373,15 +482,83 @@ function createMimicWindow() {
   return mimicWindow;
 }
 
+function createAdminStickyWindow(options = {}) {
+  if (adminStickyWindow && !adminStickyWindow.isDestroyed()) {
+    if (adminStickyWindow.isMinimized()) adminStickyWindow.restore();
+    adminStickyWindow.setAlwaysOnTop(true, 'floating');
+    adminStickyWindow.show();
+    adminStickyWindow.focus();
+  } else {
+    const { primaryDisplay } = getDisplayLayout();
+    const workArea = primaryDisplay.workArea;
+    const winWidth = 370;
+    const winHeight = 510;
+    const posX = workArea.x + Math.max(12, workArea.width - winWidth - 20);
+    const posY = workArea.y + 20;
+
+    adminStickyWindow = new BrowserWindow({
+      x: posX,
+      y: posY,
+      width: winWidth,
+      height: winHeight,
+      minWidth: 320,
+      minHeight: 54,
+      maxWidth: 520,
+      fullscreen: false,
+      maximizable: false,
+      frame: false,
+      alwaysOnTop: true,
+      movable: true,
+      resizable: true,
+      skipTaskbar: false,
+      title: 'Sticky Note Admin Produksi (BP1 · BP2 · BP3)',
+      icon: path.join(__dirname, process.platform === 'win32' ? 'build/icon.ico' : 'build/icon.png'),
+      webPreferences: {
+        nodeIntegration: false,
+        contextIsolation: true,
+        preload: path.join(__dirname, 'preload.cjs')
+      },
+      backgroundColor: '#0b1120',
+      show: false
+    });
+
+    try {
+      adminStickyWindow.setAlwaysOnTop(true, 'floating');
+      adminStickyWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+    } catch {}
+
+    loadRendererView(adminStickyWindow, 'admin-note');
+
+    adminStickyWindow.once('ready-to-show', () => {
+      if (!adminStickyWindow || adminStickyWindow.isDestroyed()) return;
+      adminStickyWindow.show();
+      sendToWindow(adminStickyWindow, 'hmi:state-updated', latestPlantState);
+      sendToWindow(mainWindow, 'hmi:request-state', {});
+    });
+
+    adminStickyWindow.on('closed', () => {
+      adminStickyWindow = null;
+    });
+  }
+
+  if (options && options.minimizeMainWindow && mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow.isFullScreen()) mainWindow.setFullScreen(false);
+    mainWindow.minimize();
+  }
+
+  return adminStickyWindow;
+}
+
 // ============================================================================
-// 3. REAL-TIME IPC CHANNELS (MAIN <-> WINDOW 1 <-> WINDOW 2)
+// 3. REAL-TIME IPC CHANNELS (MAIN <-> WINDOW 1 <-> WINDOW 2 <-> STICKY NOTE)
 // ============================================================================
 
-// Sinkronisasi state dari Layar 1 ke Main Process & diteruskan ke Layar 2 (+ fallback ke Android WS jika WS host belum aktif)
+// Sinkronisasi state dari Layar 1 ke Main Process & diteruskan ke Layar 2 + Admin Sticky Note (+ fallback ke Android WS jika WS host belum aktif)
 ipcMain.on('hmi:sync-state', (_event, statePayload) => {
   if (statePayload && typeof statePayload === 'object') {
     latestPlantState = { ...latestPlantState, ...statePayload };
     sendToWindow(mimicWindow, 'hmi:state-updated', latestPlantState);
+    sendToWindow(adminStickyWindow, 'hmi:state-updated', latestPlantState);
     if (!hasActiveHmiWsHost()) {
       broadcastStateToWsClients(latestPlantState);
     }
@@ -396,7 +573,7 @@ ipcMain.on('hmi:request-state', (event) => {
   sendToWindow(mainWindow, 'hmi:request-state', {});
 });
 
-// Aksi kontrol manual dari Layar 2 (Mimic Panel) -> diteruskan ke Layar 1 untuk eksekusi & relai
+// Aksi kontrol manual dari Layar 2 (Mimic Panel) atau Admin Sticky Note -> diteruskan ke Layar 1 untuk eksekusi & relai
 ipcMain.on('mimic:control-action', (_event, actionPayload) => {
   sendToWindow(mainWindow, 'hmi:remote-action', actionPayload);
 });
@@ -422,7 +599,7 @@ ipcMain.on('serial:select-port-response', (_event, portId) => {
   }
 });
 
-// Kontrol jendela Dual-Monitor dari Renderer
+// Kontrol jendela Dual-Monitor & Sticky Note dari Renderer
 ipcMain.on('open-mimic-window', () => {
   createMimicWindow();
 });
@@ -430,6 +607,52 @@ ipcMain.on('open-mimic-window', () => {
 ipcMain.on('close-mimic-window', () => {
   if (mimicWindow && !mimicWindow.isDestroyed()) {
     mimicWindow.close();
+  }
+});
+
+ipcMain.on('open-admin-sticky-window', (_event, options) => {
+  createAdminStickyWindow(options || {});
+});
+
+ipcMain.on('close-admin-sticky-window', () => {
+  if (adminStickyWindow && !adminStickyWindow.isDestroyed()) {
+    adminStickyWindow.close();
+  }
+});
+
+ipcMain.on('restore-main-window', () => {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+  }
+});
+
+ipcMain.on('sticky:set-always-on-top', (event, flag) => {
+  const targetWin = (adminStickyWindow && !adminStickyWindow.isDestroyed())
+    ? adminStickyWindow
+    : BrowserWindow.fromWebContents(event.sender);
+  if (targetWin && !targetWin.isDestroyed()) {
+    targetWin.setAlwaysOnTop(Boolean(flag), 'floating');
+  }
+});
+
+ipcMain.on('sticky:set-compact', (event, payload) => {
+  const { collapsed, expandedHeight } = payload || {};
+  const targetWin = (adminStickyWindow && !adminStickyWindow.isDestroyed())
+    ? adminStickyWindow
+    : BrowserWindow.fromWebContents(event.sender);
+  if (targetWin && !targetWin.isDestroyed() && targetWin !== mainWindow) {
+    const [curWidth] = targetWin.getSize();
+    const targetH = collapsed ? 56 : Math.max(360, Math.min(720, Number(expandedHeight) || 510));
+    targetWin.setSize(curWidth, targetH);
+  }
+});
+
+ipcMain.on('sticky:minimize', (event) => {
+  const targetWin = BrowserWindow.fromWebContents(event.sender);
+  if (targetWin && !targetWin.isDestroyed()) {
+    targetWin.minimize();
   }
 });
 
@@ -442,6 +665,10 @@ ipcMain.handle('get-displays', () => {
     bounds: d.bounds,
     workArea: d.workArea
   }));
+});
+
+ipcMain.handle('network:get-local-ip', () => {
+  return { ips: getLocalIpv4Addresses() };
 });
 
 ipcMain.on('move-mimic-to-display', (_event, displayId) => {
@@ -499,6 +726,59 @@ ipcMain.on('restart-app', () => {
 
 ipcMain.on('shutdown-app', () => {
   app.quit();
+});
+
+// Silent Printout langsung ke Default Printer komputer (tanpa dialog & tanpa preview)
+ipcMain.handle('print:silent-ticket', async (_event, htmlContent) => {
+  if (typeof htmlContent !== 'string' || !htmlContent.trim()) {
+    return { ok: false, error: 'Konten tiket cetak kosong.' };
+  }
+
+  let printWin = null;
+  try {
+    printWin = new BrowserWindow({
+      show: false,
+      width: 794,
+      height: 1123,
+      backgroundColor: '#ffffff',
+      webPreferences: {
+        nodeIntegration: false,
+        contextIsolation: true,
+        sandbox: true
+      }
+    });
+
+    await printWin.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(htmlContent)}`);
+    await new Promise((resolve) => setTimeout(resolve, 180));
+
+    const printResult = await new Promise((resolve) => {
+      if (!printWin || printWin.isDestroyed()) {
+        resolve({ ok: false, error: 'Jendela cetak tertutup sebelum selesai.' });
+        return;
+      }
+      printWin.webContents.print(
+        {
+          silent: true,
+          printBackground: true,
+          margins: { marginType: 'default' }
+        },
+        (success, failureReason) => {
+          resolve({
+            ok: Boolean(success),
+            error: success ? null : (failureReason || 'Gagal mengirim perintah cetak ke default printer.')
+          });
+        }
+      );
+    });
+
+    return printResult;
+  } catch (err) {
+    return { ok: false, error: err?.message || String(err) };
+  } finally {
+    if (printWin && !printWin.isDestroyed()) {
+      printWin.close();
+    }
+  }
 });
 
 // ============================================================================

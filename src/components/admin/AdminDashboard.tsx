@@ -38,7 +38,8 @@ import {
   Building2,
   Save,
   CheckCircle2,
-  Scale
+  Scale,
+  StickyNote
 } from "lucide-react";
 
 interface BatchLog {
@@ -139,6 +140,7 @@ interface AdminDashboardProps {
   airPressure?: number;
   system2WeighingMethod?: 'kumulatif' | 'independen';
   setSystem2WeighingMethod?: React.Dispatch<React.SetStateAction<'kumulatif' | 'independen'>>;
+  onOpenStickyNote?: () => void;
 }
 
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({
@@ -193,7 +195,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   setIsTruckPresent,
   driverBtnPressed = false,
   setDriverBtnPressed,
-  airPressure = 0.0
+  airPressure = 0.0,
+  onOpenStickyNote
 }) => {
   const [activeMenu, setActiveMenu] = useState(() => {
     const saved = localStorage.getItem("batching_plant_active_user");
@@ -312,6 +315,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     localStorage.setItem('waiting_hopper_water_precharge', draftWaitingHopperWaterPrecharge.toString());
     localStorage.setItem('operation_mode', draftOperationMode);
     localStorage.setItem('jumlah_silo', draftJumlahSilo.toString());
+    window.dispatchEvent(new Event('batching_plant_mode_updated'));
 
     const msg = "Pengaturan Tipe Sistem & Hopper berhasil disimpan!";
     setSystemSettingSavedMsg(msg);
@@ -1987,6 +1991,42 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           <RemoteTablet />
         );
 
+      case "Sticky Note Pelanggan":
+        return (
+          <div className="flex-1 bg-[#0b1329]/80 border border-[#1e293b]/70 rounded-[6px] p-6 flex flex-col justify-between overflow-y-auto scrollbar-thin">
+            <div className="space-y-5 max-w-2xl">
+              <div className="flex items-center gap-2.5 text-amber-300">
+                <StickyNote size={20} />
+                <h4 className="text-sm font-sans font-black tracking-widest uppercase">
+                  STICKY NOTE ADMIN PRODUKSI (BP1 · BP2 · BP3)
+                </h4>
+              </div>
+              <p className="text-[11px] font-sans text-slate-300 leading-relaxed">
+                Jendela kecil mengambang (Always-on-Top) khusus Admin Produksi untuk mengisi nama <strong>Pelanggan</strong> dan <strong>Lokasi</strong> pada batch yang sedang berjalan di BP1, BP2, maupun BP3 secara real-time, tanpa mengganggu pekerjaan di aplikasi lain.
+              </p>
+              <div className="bg-[#070b13] border border-slate-800 rounded-[6px] p-4 space-y-2 text-[11px] text-slate-300">
+                <div className="font-bold text-cyan-300 uppercase text-[10px]">Alur Kerja Otomatis:</div>
+                <ul className="list-disc pl-4 space-y-1 text-slate-400">
+                  <li>Setiap ada produksi aktif yang belum diisi Pelanggan &amp; Lokasi, kartu plant akan tampil otomatis dengan status <span className="text-amber-300 font-bold">BELUM LENGKAP</span>.</li>
+                  <li>Data yang disimpan sebelum mixing selesai langsung masuk ke database batch dan hasil printout tiket.</li>
+                  <li>Setelah diisi, status berubah menjadi <span className="text-emerald-300 font-bold">KOMPLIT</span> dan tetap tampil di layar sampai ada produksi baru di plant tersebut.</li>
+                  <li>Login khusus Admin Produksi tersedia melalui akun NIK <span className="font-mono text-white font-bold">12007</span> (PIN default <span className="font-mono text-white font-bold">prod</span>).</li>
+                </ul>
+              </div>
+              <div>
+                <button
+                  type="button"
+                  onClick={() => onOpenStickyNote?.()}
+                  className="px-4 py-2.5 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 font-sans font-black text-[11px] tracking-wider uppercase flex items-center gap-2 cursor-pointer transition-colors whitespace-nowrap"
+                >
+                  <StickyNote size={15} />
+                  <span>Buka Sticky Note Mengambang Sekarang</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+
       default:
         return (
           <div className="flex-1 bg-[#0b1329]/80 border border-[#1e293b]/70 rounded-[6px] p-6 flex flex-col items-center justify-center text-center overflow-hidden">
@@ -2022,12 +2062,25 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </span>
         </div>
 
-        {/* Current visual active menu breadcrumb */}
-        <div className="flex items-center gap-1.5 font-mono text-[9px] text-slate-400 uppercase font-black bg-slate-900/60 px-2 py-1 rounded-[4px] border border-slate-850">
-          <Compass size={10} className="text-cyan-400" />
-          <span>SYS</span>
-          <span className="text-slate-600 font-bold">&gt;</span>
-          <span className="text-[#00ffd0]">{activeMenu}</span>
+        <div className="flex items-center gap-2">
+          {onOpenStickyNote && (
+            <button
+              type="button"
+              onClick={onOpenStickyNote}
+              className="px-2.5 py-1 rounded-[4px] bg-amber-950/70 hover:bg-amber-900/80 border border-amber-500/40 text-amber-200 font-sans font-bold text-[10px] uppercase flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0"
+              title="Buka Sticky Note Admin Produksi Mengambang"
+            >
+              <StickyNote size={12} className="text-amber-400" />
+              <span>Sticky Note BP1-BP3</span>
+            </button>
+          )}
+          {/* Current visual active menu breadcrumb */}
+          <div className="flex items-center gap-1.5 font-mono text-[9px] text-slate-400 uppercase font-black bg-slate-900/60 px-2 py-1 rounded-[4px] border border-slate-850">
+            <Compass size={10} className="text-cyan-400" />
+            <span>SYS</span>
+            <span className="text-slate-600 font-bold">&gt;</span>
+            <span className="text-[#00ffd0]">{activeMenu}</span>
+          </div>
         </div>
       </div>
 

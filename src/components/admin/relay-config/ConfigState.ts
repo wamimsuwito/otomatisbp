@@ -26,7 +26,7 @@ export const DEFAULT_RELAY_DATA: RelayRow[] = [
   { name: "Dump Material Batu gate 2 (hanya pada system 1)", relay: 26, modbusCoil: "7", arduinoPin: "36", timer1: "3", timer2: "2", timer3: "", timer4: "", timer5: "", timer6: "" },
   { name: "Katup timbang air (tank -> timbangan)", relay: 13, modbusCoil: "8", arduinoPin: "38", timer1: "0", timer2: "", timer3: "", timer4: "", timer5: "", timer6: "" },
   { name: "Tuang Air Timbang Valve", relay: 12, modbusCoil: "9", arduinoPin: "40", timer1: "0", timer2: "", timer3: "", timer4: "", timer5: "", timer6: "" },
-  { name: "Dump semen", relay: 23, modbusCoil: "10", arduinoPin: "42", timer1: "0", timer2: "", timer3: "", timer4: "", timer5: "", timer6: "" },
+  { name: "Dump semen 1", relay: 23, modbusCoil: "10", arduinoPin: "42", timer1: "0", timer2: "", timer3: "", timer4: "", timer5: "", timer6: "" },
   { name: "Katup Silo Semen 1", relay: 17, modbusCoil: "11", arduinoPin: "44", timer1: "0", timer2: "", timer3: "", timer4: "", timer5: "", timer6: "" },
   { name: "Katup Silo Semen 2", relay: 18, modbusCoil: "12", arduinoPin: "31", timer1: "0", timer2: "", timer3: "", timer4: "", timer5: "", timer6: "" },
   { name: "Katup Silo Semen 3", relay: 19, modbusCoil: "13", arduinoPin: "33", timer1: "0", timer2: "", timer3: "", timer4: "", timer5: "", timer6: "" },
@@ -44,7 +44,7 @@ export const DEFAULT_RELAY_DATA: RelayRow[] = [
   { name: "Konveyor Bawah / Bottom Conveyor", relay: 3, modbusCoil: "23", arduinoPin: "45", timer1: "1", timer2: "", timer3: "", timer4: "", timer5: "", timer6: "" },
   { name: "Kompressor Angin", relay: 4, modbusCoil: "24", arduinoPin: "47", timer1: "0", timer2: "", timer3: "", timer4: "", timer5: "", timer6: "" },
   { name: "Pintu Waiting Hopper Gate", relay: 24, modbusCoil: "25", arduinoPin: "49", timer1: "0", timer2: "", timer3: "", timer4: "", timer5: "", timer6: "" },
-  { name: "Spare 5", relay: 27, modbusCoil: "26", arduinoPin: "51", timer1: "0", timer2: "", timer3: "", timer4: "", timer5: "", timer6: "" }
+  { name: "Dump semen 2", relay: 27, modbusCoil: "26", arduinoPin: "51", timer1: "0", timer2: "", timer3: "", timer4: "", timer5: "", timer6: "" }
 ];
 
 const convertLegacyMsValue = (raw: string | undefined): string => {

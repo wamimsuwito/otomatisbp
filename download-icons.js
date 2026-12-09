@@ -96,24 +96,36 @@ function compilePngToIco(srcPngPath, destIcoPath) {
 async function start() {
   console.log('HMI Packager: Initializing packaging assets...');
 
-  // 1. Check if custom batching plant icon.png already exists
-  let pngExists = fs.existsSync(pngPath);
+  // 1. Check if custom PT. Farika Riau Perkasa icon.png already exists and is valid (> 1KB)
+  const publicDir = path.join(process.cwd(), 'public');
+  const bundledLogoCandidates = [
+    path.join(publicDir, 'icon-512.png'),
+    path.join(publicDir, 'farika-logo.png'),
+  ];
+  let pngExists = fs.existsSync(pngPath) && fs.statSync(pngPath).size > 1000;
 
   if (pngExists) {
-    console.log('✓ Found custom batching plant icon.png in build folder.');
+    console.log('✓ Found custom PT. Farika Riau Perkasa icon.png in build folder.');
   } else {
-    console.log('No custom icon.png found. Attempting to download fallback icon...');
-    try {
-      await downloadFile(FALLBACK_PNG_URL, pngPath);
-      console.log('✓ Downloaded industrial template icon!');
+    const localLogo = bundledLogoCandidates.find((p) => fs.existsSync(p) && fs.statSync(p).size > 1000);
+    if (localLogo) {
+      fs.copyFileSync(localLogo, pngPath);
+      console.log(`✓ Copied bundled PT. Farika Riau Perkasa logo (${path.basename(localLogo)}) to build/icon.png.`);
       pngExists = true;
-    } catch (err) {
-      console.log(`Fallback download failed (${err.message}). Using synthetic launcher icon...`);
+    } else {
+      console.log('No custom icon.png found. Attempting to download fallback icon...');
       try {
-        fs.writeFileSync(pngPath, Buffer.from(BASE64_FALLBACK_PNG, 'base64'));
+        await downloadFile(FALLBACK_PNG_URL, pngPath);
+        console.log('✓ Downloaded industrial template icon!');
         pngExists = true;
-      } catch (writeErr) {
-        console.error('Failed to write fallback icon:', writeErr.message);
+      } catch (err) {
+        console.log(`Fallback download failed (${err.message}). Using synthetic launcher icon...`);
+        try {
+          fs.writeFileSync(pngPath, Buffer.from(BASE64_FALLBACK_PNG, 'base64'));
+          pngExists = true;
+        } catch (writeErr) {
+          console.error('Failed to write fallback icon:', writeErr.message);
+        }
       }
     }
   }

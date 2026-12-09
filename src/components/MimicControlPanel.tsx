@@ -13,6 +13,8 @@ export interface MimicPanelState {
   activeSiloSemen: string;
   screwSemenActive: boolean;
   gateSemenHopperOpen: boolean;
+  gateSemen2HopperOpen?: boolean;
+  selectedDumpSemen?: 1 | 2;
   valveWaterActive: boolean;
   gateWaterHopperOpen: boolean;
   conveyorBottomActive: boolean;
@@ -33,6 +35,7 @@ export interface MimicPanelState {
   isAuto: boolean;
   isRunning: boolean;
   isPaused?: boolean;
+  isPowerOn?: boolean;
   batchingMode?: "MANUAL" | "SEMI_AUTO" | "AUTO";
   operationMode?: "SIMULASI" | "PRODUKSI";
   productionState?: string;
@@ -60,6 +63,8 @@ const DEFAULT_MIMIC_STATE: MimicPanelState = {
   activeSiloSemen: "Silo 1",
   screwSemenActive: false,
   gateSemenHopperOpen: false,
+  gateSemen2HopperOpen: false,
+  selectedDumpSemen: 1,
   valveWaterActive: false,
   gateWaterHopperOpen: false,
   conveyorBottomActive: false,
@@ -80,6 +85,7 @@ const DEFAULT_MIMIC_STATE: MimicPanelState = {
   isAuto: false,
   isRunning: false,
   isPaused: false,
+  isPowerOn: false,
   batchingMode: "MANUAL",
   operationMode: "SIMULASI",
   productionState: "IDLE",
@@ -318,6 +324,9 @@ interface IndustrialRotarySwitchProps {
   hwActive?: boolean;
   disabled?: boolean;
   statusTag?: string;
+  momentary?: boolean;
+  onPressStart?: () => void;
+  onPressEnd?: () => void;
   onToggle: () => void;
 }
 
@@ -327,9 +336,36 @@ const IndustrialRotarySwitch: React.FC<IndustrialRotarySwitchProps> = ({
   hwActive = false,
   disabled = false,
   statusTag,
+  momentary = false,
+  onPressStart,
+  onPressEnd,
   onToggle,
 }) => {
   const isOn = active || hwActive;
+  const pressedRef = useRef(false);
+
+  const handleRelease = () => {
+    if (!pressedRef.current) return;
+    pressedRef.current = false;
+    onPressEnd?.();
+  };
+
+  useEffect(() => {
+    if (!momentary) return;
+    const onWindowUp = () => {
+      handleRelease();
+    };
+    window.addEventListener("pointerup", onWindowUp);
+    window.addEventListener("blur", onWindowUp);
+    return () => {
+      window.removeEventListener("pointerup", onWindowUp);
+      window.removeEventListener("blur", onWindowUp);
+      if (pressedRef.current) {
+        pressedRef.current = false;
+        onPressEnd?.();
+      }
+    };
+  }, [momentary]);
 
   return (
     <div
@@ -358,7 +394,18 @@ const IndustrialRotarySwitch: React.FC<IndustrialRotarySwitchProps> = ({
         <button
           type="button"
           disabled={disabled}
-          onClick={onToggle}
+          onPointerDown={() => {
+            if (disabled || !momentary) return;
+            pressedRef.current = true;
+            onPressStart?.();
+          }}
+          onPointerUp={handleRelease}
+          onPointerLeave={handleRelease}
+          onPointerCancel={handleRelease}
+          onClick={() => {
+            if (disabled) return;
+            if (!momentary) onToggle();
+          }}
           aria-pressed={isOn}
           className={`relative mt-1 w-[60px] h-[60px] sm:w-[66px] sm:h-[66px] rounded-full flex items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500 transition-transform duration-150 ${
             disabled ? "cursor-not-allowed opacity-85" : "cursor-pointer hover:scale-[1.03] active:scale-95"
@@ -598,6 +645,8 @@ export const MimicControlPanel: React.FC<MimicControlPanelProps> = ({
   };
 
   const dispatchDeviceAction = (deviceKey: string, valForce?: boolean, selectSiloIdx?: number) => {
+    // Tombol tidak berfungsi jika POWER ON belum aktif
+    if (!panelState.isPowerOn) return;
     // Kunci hanya saat mode AUTO sedang aktif produksi berjalan dan TIDAK sedang di-PAUSE
     if (panelState.isAuto && panelState.isRunning && !panelState.isPaused) return;
 
@@ -639,17 +688,17 @@ export const MimicControlPanel: React.FC<MimicControlPanelProps> = ({
   };
 
   const handlePowerToggle = () => {
+    // POWER ON adalah tombol independen: tidak memicu START/STOP maupun relay apa pun
     if (onAction) {
       onAction("powerToggle");
       return;
     }
     const api = (window as any).electronAPI;
-    const actionType = panelState.isRunning ? "STOP_BATCH" : "START_BATCH";
     if (api?.sendMimicAction) {
-      api.sendMimicAction({ type: actionType });
+      api.sendMimicAction({ type: "TOGGLE_DEVICE", deviceKey: "powerToggle" });
       return;
     }
-    const msg = JSON.stringify({ type: actionType });
+    const msg = JSON.stringify({ type: "TOGGLE_DEVICE", deviceKey: "powerToggle" });
     try {
       channelRef.current?.postMessage(msg);
     } catch {}
@@ -680,6 +729,8 @@ export const MimicControlPanel: React.FC<MimicControlPanelProps> = ({
     materialName: string,
     selectSiloIdx?: number
   ) => {
+    if (!panelState.isPowerOn) return;
+    if (panelState.isAuto && panelState.isRunning && !panelState.isPaused) return;
     const isSemi = !panelState.isAuto && panelState.batchingMode === "SEMI_AUTO";
     const isAutoPaused = panelState.isAuto && panelState.isRunning && panelState.isPaused;
     if (!manualJogMode || isSemi || isAutoPaused || (panelState.isAuto && !panelState.isRunning)) {
@@ -718,8 +769,9 @@ export const MimicControlPanel: React.FC<MimicControlPanelProps> = ({
   const activeSiloNum = activeSiloMatch ? parseInt(activeSiloMatch[1], 10) : 1;
 
   // Semua tombol push-button pada Layar 2 berfungsi click-to-toggle (ON/OFF) kecuali klakson yang berbunyi per klik/tekan.
-  // Saat mode AUTO sedang di-PAUSE, seluruh tombol Mimic diizinkan aktif untuk penyelesaian manual tanpa berpindah mode.
-  const isControlsLocked = panelState.isAuto && panelState.isRunning && !panelState.isPaused;
+  // Saat mode AUTO sedang di-PAUSE, seluruh tombol Mimic diizinkan aktif untuk penyelesaian manual tanpa berpindah mode (selama POWER ON aktif).
+  // Selama POWER ON mati (OFF), tombol panel tidak mendapat arus kontrol sehingga tidak dapat digunakan.
+  const isControlsLocked = (panelState.isAuto && panelState.isRunning && !panelState.isPaused) || !panelState.isPowerOn;
 
   // Interlock Pintu Mixer Buka vs Tutup: keduanya tidak boleh ON bersamaan, dan animasi buka mengikuti solenoid bertahap (OFF saat jeda/diam)
   const isAnyOpenSolenoidActive =
@@ -758,7 +810,7 @@ export const MimicControlPanel: React.FC<MimicControlPanelProps> = ({
 
   // Silo selector switch mengikuti status aktual screwSemenActive (berkedip ON-OFF saat jogging) dan wajib OFF saat Dump Semen ON
   const isDumpSemenActive =
-    !!panelState.gateSemenHopperOpen || !!hwButtons.dump_semen || !!hwButtons.dump_semen_2;
+    !!panelState.gateSemenHopperOpen || !!panelState.gateSemen2HopperOpen || !!hwButtons.dump_semen || !!hwButtons.dump_semen_2;
   const isSemenFlowing = !!panelState.screwSemenActive && !isDumpSemenActive;
 
   const isBottomConveyorLit =
@@ -979,10 +1031,10 @@ export const MimicControlPanel: React.FC<MimicControlPanelProps> = ({
             />
             <IndustrialRotarySwitch
               label="DUMP SEMEN 2"
-              active={panelState.gateSemenHopperOpen}
+              active={!!panelState.gateSemen2HopperOpen}
               hwActive={!!hwButtons.dump_semen_2}
               disabled={isControlsLocked}
-              onToggle={() => dispatchDeviceAction("dischargeSemen")}
+              onToggle={() => dispatchDeviceAction("dischargeSemen2")}
             />
           </div>
 
@@ -1058,6 +1110,9 @@ export const MimicControlPanel: React.FC<MimicControlPanelProps> = ({
               hwActive={!isDoorActivelyClosing && (isStagedOrOpened ? isAnyOpenSolenoidActive : (!!hwButtons.mixer_buka && (panelState.mixerDoorPercent || 0) < 100))}
               disabled={isControlsLocked}
               statusTag={doorOpenStatusTag}
+              momentary={!panelState.isAuto}
+              onPressStart={() => dispatchDeviceAction("mixerDoorOpen", true)}
+              onPressEnd={() => dispatchDeviceAction("mixerDoorOpen", false)}
               onToggle={() => dispatchDeviceAction("mixerDoorOpen")}
             />
             <IndustrialRotarySwitch
@@ -1066,6 +1121,9 @@ export const MimicControlPanel: React.FC<MimicControlPanelProps> = ({
               hwActive={!isMixerDoorOpening && !!hwButtons.mixer_tutup}
               disabled={isControlsLocked}
               statusTag={doorCloseStatusTag}
+              momentary={!panelState.isAuto}
+              onPressStart={() => dispatchDeviceAction("mixerDoorClose", true)}
+              onPressEnd={() => dispatchDeviceAction("mixerDoorClose", false)}
               onToggle={() => dispatchDeviceAction("mixerDoorClose", true)}
             />
           </div>
@@ -1181,7 +1239,7 @@ export const MimicControlPanel: React.FC<MimicControlPanelProps> = ({
               label="POWER ON"
               color="green"
               icon="power"
-              active={panelState.isRunning}
+              active={!!panelState.isPowerOn}
               hwActive={!!hwButtons.power}
               disabled={false}
               momentary={false}

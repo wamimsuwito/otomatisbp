@@ -85,9 +85,14 @@ export const SettingComPort: React.FC = () => {
   const [realLogs, setRealLogs] = useState<string[]>([]);
   const [isSupported, setIsSupported] = useState(false);
   const [isElectronScaleNative, setIsElectronScaleNative] = useState(false);
+  const [batchingPlantMode, setBatchingPlantMode] = useState<string>(
+    () => localStorage.getItem("batching_plant_mode") || "SYSTEM_1"
+  );
+  const isSystem2 = batchingPlantMode === "SYSTEM_2";
+
   const [consoleLogs, setConsoleLogs] = useState<string[]>([
     "INITIALIZING PCIe RS-232 DB9 & SERIAL PORT SUBSYSTEM...",
-    "READY FOR 4x GSC SGW-3015s INDICATORS + KONTROLER..."
+    `READY FOR ${localStorage.getItem("batching_plant_mode") === "SYSTEM_2" ? "3x" : "4x"} GSC SGW-3015s INDICATORS + KONTROLER...`
   ]);
 
   const isInIframe = typeof window !== "undefined" && window.self !== window.top;
@@ -153,11 +158,19 @@ export const SettingComPort: React.FC = () => {
       scanSystemComPorts();
     }
 
+    const handleModeSync = () => {
+      setBatchingPlantMode(localStorage.getItem("batching_plant_mode") || "SYSTEM_1");
+    };
+    window.addEventListener("storage", handleModeSync);
+    window.addEventListener("batching_plant_mode_updated", handleModeSync);
+
     return () => {
       webSerialService.unregisterStatusCallback(handleStatusChange);
       webSerialService.unregisterLogCallback(handleNewLog);
       unsubScaleStatus();
       unsubScaleLog();
+      window.removeEventListener("storage", handleModeSync);
+      window.removeEventListener("batching_plant_mode_updated", handleModeSync);
     };
   }, []);
 
@@ -165,25 +178,26 @@ export const SettingComPort: React.FC = () => {
     if (realLogs.length > 0) {
       setConsoleLogs(realLogs);
     } else {
-      const activePorts = [
-        settings.pasir.port,
-        settings.batu.port,
-        settings.semen.port,
-        settings.airAditif.port,
-        settings.arduino.port
-      ].filter((p) => p !== "DISCONNECTED");
+      const activePorts = (
+        isSystem2
+          ? [settings.pasir.port, settings.semen.port, settings.airAditif.port, settings.arduino.port]
+          : [settings.pasir.port, settings.batu.port, settings.semen.port, settings.airAditif.port, settings.arduino.port]
+      ).filter((p) => p !== "DISCONNECTED");
 
-      setConsoleLogs([
+      const baseLogs = [
         `[${new Date().toLocaleTimeString()}] MODEL INDIKATOR: GSC SGW-3015s (RS-232 DB9 via PCI Express)`,
         `[${new Date().toLocaleTimeString()}] KONFIGURASI PORT AKTIF: ${activePorts.join(", ")}`,
-        `[${new Date().toLocaleTimeString()}] PASIR -> ${settings.pasir.port} (${settings.pasir.baudRate} ${settings.pasir.dataBits}${settings.pasir.parity[0]}${settings.pasir.stopBits})`,
-        `[${new Date().toLocaleTimeString()}] BATU -> ${settings.batu.port} (${settings.batu.baudRate} ${settings.batu.dataBits}${settings.batu.parity[0]}${settings.batu.stopBits})`,
+        `[${new Date().toLocaleTimeString()}] ${isSystem2 ? "TIMBANGAN AGGREGATE" : "PASIR"} -> ${settings.pasir.port} (${settings.pasir.baudRate} ${settings.pasir.dataBits}${settings.pasir.parity[0]}${settings.pasir.stopBits})`,
+        ...(isSystem2
+          ? []
+          : [`[${new Date().toLocaleTimeString()}] BATU -> ${settings.batu.port} (${settings.batu.baudRate} ${settings.batu.dataBits}${settings.batu.parity[0]}${settings.batu.stopBits})`]),
         `[${new Date().toLocaleTimeString()}] SEMEN -> ${settings.semen.port} (${settings.semen.baudRate} ${settings.semen.dataBits}${settings.semen.parity[0]}${settings.semen.stopBits})`,
         `[${new Date().toLocaleTimeString()}] AIR -> ${settings.airAditif.port} (${settings.airAditif.baudRate} ${settings.airAditif.dataBits}${settings.airAditif.parity[0]}${settings.airAditif.stopBits})`,
         `[${new Date().toLocaleTimeString()}] KONTROLER -> ${settings.arduino.port} (${settings.arduino.baudRate} bps)`
-      ]);
+      ];
+      setConsoleLogs(baseLogs);
     }
-  }, [settings, serialStatus, realLogs]);
+  }, [settings, serialStatus, realLogs, isSystem2]);
 
   const handleChange = (
     key: keyof ComPortSettings,
@@ -199,6 +213,14 @@ export const SettingComPort: React.FC = () => {
     }));
   };
 
+  const buildEffectiveSettings = (): ComPortSettings =>
+    isSystem2
+      ? {
+          ...settings,
+          batu: { ...settings.batu, port: "DISCONNECTED" }
+        }
+      : settings;
+
   const handleSave = () => {
     setIsSaving(true);
     setTimeout(async () => {
@@ -206,14 +228,17 @@ export const SettingComPort: React.FC = () => {
       window.dispatchEvent(new Event("hmi_com_settings_updated"));
 
       if (scaleIndicatorService.isElectronNativeSupported()) {
-        await scaleIndicatorService.connectAll(settings);
+        if (isSystem2) {
+          await scaleIndicatorService.disconnectChannel("batu").catch(() => {});
+        }
+        await scaleIndicatorService.connectAll(buildEffectiveSettings());
       }
 
       setIsSaving(false);
       setSaveSuccess(true);
       setRealLogs((prev) => [
         ...prev.slice(-28),
-        `[${new Date().toLocaleTimeString()}] Konfigurasi COM PCIe DB9 (4x GSC SGW-3015s) & Kontroler berhasil disimpan.`
+        `[${new Date().toLocaleTimeString()}] Konfigurasi COM PCIe DB9 (${isSystem2 ? "3x" : "4x"} GSC SGW-3015s) & Kontroler berhasil disimpan.`
       ]);
 
       setTimeout(() => {
@@ -226,7 +251,10 @@ export const SettingComPort: React.FC = () => {
     setIsConnectingAllScales(true);
     try {
       localStorage.setItem("batching_plant_com_settings", JSON.stringify(settings));
-      await scaleIndicatorService.connectAll(settings);
+      if (isSystem2) {
+        await scaleIndicatorService.disconnectChannel("batu").catch(() => {});
+      }
+      await scaleIndicatorService.connectAll(buildEffectiveSettings());
     } finally {
       setIsConnectingAllScales(false);
     }
@@ -258,13 +286,13 @@ export const SettingComPort: React.FC = () => {
 
   const isPortEnabled = (port: string) => port !== "DISCONNECTED";
 
-  const anyScaleConnected = (["pasir", "batu", "semen", "air"] as ScaleChannel[]).some(
-    (ch) => scaleStates[ch]?.status === "CONNECTED"
-  );
+  const anyScaleConnected = (
+    isSystem2 ? (["pasir", "semen", "air"] as ScaleChannel[]) : (["pasir", "batu", "semen", "air"] as ScaleChannel[])
+  ).some((ch) => scaleStates[ch]?.status === "CONNECTED");
 
   const statusSummary = [
-    { label: "PASIR", port: settings.pasir.port, st: scaleStates.pasir },
-    { label: "BATU", port: settings.batu.port, st: scaleStates.batu },
+    { label: isSystem2 ? "AGGREGATE" : "PASIR", port: settings.pasir.port, st: scaleStates.pasir },
+    ...(isSystem2 ? [] : [{ label: "BATU", port: settings.batu.port, st: scaleStates.batu }]),
     { label: "SEMEN", port: settings.semen.port, st: scaleStates.semen },
     { label: "AIR", port: settings.airAditif.port, st: scaleStates.air },
     {
@@ -317,7 +345,7 @@ export const SettingComPort: React.FC = () => {
                 SETTING INTERFACE SERIAL COM &amp; PORT (PCIe DB9 + USB)
               </h4>
               <p className="text-[9.5px] font-mono text-cyan-400 uppercase tracking-wider mt-0.5">
-                4x Indikator Timbangan GSC SGW-3015s (RS-232 DB9 PCI Express) &amp; Kontroler (27 Relai)
+                {isSystem2 ? "3x" : "4x"} Indikator Timbangan GSC SGW-3015s (RS-232 DB9 PCI Express) &amp; Kontroler (27 Relai)
               </p>
             </div>
           </div>
@@ -353,7 +381,7 @@ export const SettingComPort: React.FC = () => {
                 <div className="flex items-center gap-2">
                   <Server size={14} />
                   <span className="text-[11px] font-sans font-black uppercase tracking-wider">
-                    SECTION 1: 4 INDIKATOR GSC SGW-3015s (PCI EXPRESS RS-232 DB9)
+                    SECTION 1: {isSystem2 ? "3" : "4"} INDIKATOR GSC SGW-3015s (PCI EXPRESS RS-232 DB9)
                   </span>
                 </div>
                 <div className="flex items-center gap-1.5">
@@ -375,7 +403,7 @@ export const SettingComPort: React.FC = () => {
                         className="px-2.5 py-1 bg-rose-950/70 hover:bg-rose-900 border border-rose-500/50 text-rose-300 font-mono text-[8.5px] font-bold uppercase rounded flex items-center gap-1 cursor-pointer"
                       >
                         <PowerOff size={10} />
-                        <span>Putus 4 Indikator</span>
+                        <span>Putus {isSystem2 ? "3" : "4"} Indikator</span>
                       </button>
                     ) : (
                       <button
@@ -385,7 +413,7 @@ export const SettingComPort: React.FC = () => {
                         className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 text-white font-mono text-[8.5px] font-bold uppercase rounded flex items-center gap-1 cursor-pointer"
                       >
                         <Cable size={10} />
-                        <span>{isConnectingAllScales ? "Menghubungkan..." : "Hubungkan 4 Indikator"}</span>
+                        <span>{isConnectingAllScales ? "Menghubungkan..." : `Hubungkan ${isSystem2 ? "3" : "4"} Indikator`}</span>
                       </button>
                     )
                   )}
@@ -394,7 +422,7 @@ export const SettingComPort: React.FC = () => {
 
               {!isElectronScaleNative && (
                 <div className="mb-2.5 p-2 bg-cyan-950/25 border border-cyan-800/40 rounded text-[8.5px] font-mono text-cyan-200 leading-relaxed">
-                  Info: Untuk membuka 4 port COM kartu PCI Express DB9 sekaligus secara otomatis tanpa dialog browser, jalankan melalui Aplikasi Desktop <b>Electron</b> (`npm run electron:start` / `.exe`). Di mode browser, klik <b>Konek</b> di masing-masing indikator untuk memilih port.
+                  Info: Untuk membuka {isSystem2 ? "3" : "4"} port COM kartu PCI Express DB9 sekaligus secara otomatis tanpa dialog browser, jalankan melalui Aplikasi Desktop <b>Electron</b> (`npm run electron:start` / `.exe`). Di mode browser, klik <b>Konek</b> di masing-masing indikator untuk memilih port.
                 </div>
               )}
 
@@ -409,14 +437,21 @@ export const SettingComPort: React.FC = () => {
                 </div>
               )}
 
-              {/* Rows for 4 GSC SGW-3015s Materials */}
+              {/* Rows for GSC SGW-3015s Materials */}
               <div className="space-y-2.5">
-                {[
-                  { key: "pasir", scaleKey: "pasir" as ScaleChannel, label: "PASIR (SAND)", subtitle: "GSC SGW-3015s · PCIe DB9 CH-1" },
-                  { key: "batu", scaleKey: "batu" as ScaleChannel, label: "BATU (STONE AGG)", subtitle: "GSC SGW-3015s · PCIe DB9 CH-2" },
-                  { key: "semen", scaleKey: "semen" as ScaleChannel, label: "SEMEN (CEMENT)", subtitle: "GSC SGW-3015s · PCIe DB9 CH-3" },
-                  { key: "airAditif", scaleKey: "air" as ScaleChannel, label: "AIR (WATER)", subtitle: "GSC SGW-3015s · PCIe DB9 CH-4" }
-                ].map((row) => {
+                {(isSystem2
+                  ? [
+                      { key: "pasir", scaleKey: "pasir" as ScaleChannel, label: "TIMBANGAN AGGREGATE (PASIR & BATU)", subtitle: "GSC SGW-3015s · PCIe DB9 CH-1" },
+                      { key: "semen", scaleKey: "semen" as ScaleChannel, label: "SEMEN (CEMENT)", subtitle: "GSC SGW-3015s · PCIe DB9 CH-2" },
+                      { key: "airAditif", scaleKey: "air" as ScaleChannel, label: "AIR (WATER)", subtitle: "GSC SGW-3015s · PCIe DB9 CH-3" }
+                    ]
+                  : [
+                      { key: "pasir", scaleKey: "pasir" as ScaleChannel, label: "PASIR (SAND)", subtitle: "GSC SGW-3015s · PCIe DB9 CH-1" },
+                      { key: "batu", scaleKey: "batu" as ScaleChannel, label: "BATU (STONE AGG)", subtitle: "GSC SGW-3015s · PCIe DB9 CH-2" },
+                      { key: "semen", scaleKey: "semen" as ScaleChannel, label: "SEMEN (CEMENT)", subtitle: "GSC SGW-3015s · PCIe DB9 CH-3" },
+                      { key: "airAditif", scaleKey: "air" as ScaleChannel, label: "AIR (WATER)", subtitle: "GSC SGW-3015s · PCIe DB9 CH-4" }
+                    ]
+                ).map((row) => {
                   const mKey = row.key as keyof ComPortSettings;
                   const rowConfig = settings[mKey];
                   const active = isPortEnabled(rowConfig.port);
@@ -842,7 +877,7 @@ export const SettingComPort: React.FC = () => {
           <div className="text-left">
             <h5 className="text-[10px] font-sans font-black text-white uppercase tracking-wider">BERHASIL DISIMPAN</h5>
             <p className="text-[8.5px] font-mono text-emerald-200 uppercase mt-0.2">
-              Konfigurasi 4 Indikator GSC SGW-3015s (PCIe DB9) &amp; Kontroler sukses disimpan dan disinkronkan.
+              Konfigurasi {isSystem2 ? "3" : "4"} Indikator GSC SGW-3015s (PCIe DB9) &amp; Kontroler sukses disimpan dan disinkronkan.
             </p>
           </div>
         </motion.div>
@@ -854,7 +889,7 @@ export const SettingComPort: React.FC = () => {
           <Clock size={15} className="shrink-0 animate-spin" />
           <div className="flex flex-col text-left">
             <span className="text-[9.5px] font-sans font-black text-emerald-400 uppercase">SYS CONNECTION TELEMETRY HEALTH</span>
-            <span className="text-[8px] font-mono text-slate-500 uppercase">Status realtime 4 port COM PCIe DB9 &amp; USB Controller</span>
+            <span className="text-[8px] font-mono text-slate-500 uppercase">Status realtime {isSystem2 ? "3" : "4"} port COM PCIe DB9 &amp; USB Controller</span>
           </div>
         </div>
 

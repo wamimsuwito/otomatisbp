@@ -83,6 +83,7 @@ export const TabletPage: React.FC = () => {
     activeSiloSemen: "Silo 1",
     screwSemenActive: false,
     gateSemenHopperOpen: false,
+    gateSemen2HopperOpen: false,
     valveWaterActive: false,
     gateWaterHopperOpen: false,
     conveyorBottomActive: false,
@@ -890,7 +891,7 @@ export const TabletPage: React.FC = () => {
                 <div className="w-[33%] flex items-end justify-center pl-1.5 pb-2">
                   <RoundButton
                     label="dump semen"
-                    isActive={deviceStates.gateSemenHopperOpen}
+                    isActive={deviceStates.gateSemenHopperOpen || deviceStates.gateSemen2HopperOpen}
                     isDisabled={mode !== "CONTROL" || deviceStates.isAuto}
                     onClick={() => sendToggleCommand('dischargeSemen')}
                   />

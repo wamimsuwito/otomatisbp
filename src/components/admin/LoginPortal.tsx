@@ -31,11 +31,25 @@ export const LoginPortal: React.FC<LoginPortalProps> = ({ onSuccess, plantId, pl
   ]);
 
   const getRegisteredUsers = () => {
+    const defaultAdminProduksi = {
+      nama: "Admin Produksi",
+      nik: "12007",
+      jabatan: "ADMIN PRODUKSI",
+      password: "prod"
+    };
     const saved = localStorage.getItem("batching_plant_users");
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          const hasProdAdmin = parsed.some((u: any) => String(u.jabatan || "").toUpperCase() === "ADMIN PRODUKSI" || String(u.nik) === "12007");
+          if (!hasProdAdmin) {
+            const merged = [...parsed, defaultAdminProduksi];
+            localStorage.setItem("batching_plant_users", JSON.stringify(merged));
+            return merged;
+          }
+          return parsed;
+        }
       } catch (e) {}
     }
     const defaultList = [
@@ -68,7 +82,8 @@ export const LoginPortal: React.FC<LoginPortalProps> = ({ onSuccess, plantId, pl
         nik: "12006",
         jabatan: "SUPERVISOR",
         password: "spv"
-      }
+      },
+      defaultAdminProduksi
     ];
     localStorage.setItem("batching_plant_users", JSON.stringify(defaultList));
     return defaultList;
@@ -109,8 +124,9 @@ export const LoginPortal: React.FC<LoginPortalProps> = ({ onSuccess, plantId, pl
       }
 
       if (matchedUser) {
+        const matchedRole = String(matchedUser.jabatan || "").toUpperCase();
         localStorage.setItem("batching_plant_active_user", JSON.stringify(matchedUser));
-        if (matchedUser.jabatan?.toUpperCase() !== "OPERATOR") {
+        if (matchedRole !== "OPERATOR" && matchedRole !== "ADMIN PRODUKSI") {
           localStorage.setItem("admin_session", "true");
         } else {
           localStorage.setItem("admin_session", "false");

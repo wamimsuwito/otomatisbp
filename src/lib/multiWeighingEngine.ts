@@ -110,8 +110,8 @@ export function createMaterialCycleState(opts: CreateMaterialCycleOptions): Mate
   }
 
   const firstStageTarget = calculateNextWeighTarget(totalTarget, scaleCapacity);
-  const firstSub1 = Math.min(firstStageTarget, sub1);
-  const firstSub2 = Math.max(0, round1(firstStageTarget - firstSub1));
+  const firstSub1 = sub2 <= 0 ? firstStageTarget : Math.min(firstStageTarget, sub1);
+  const firstSub2 = sub2 <= 0 ? 0 : Math.max(0, round1(firstStageTarget - firstSub1));
 
   return {
     material: opts.material,
@@ -155,8 +155,8 @@ export function markMaterialWeightReached(
 ): MaterialCycleState {
   if (state.status !== 'WEIGHING') return state;
   const safeActual = Math.max(0, round1(actualTotal));
-  const safeSub1 = Math.min(safeActual, Math.max(0, round1(actualSub1)));
-  const safeSub2 = Math.max(0, round1(actualSub2 > 0 ? actualSub2 : safeActual - safeSub1));
+  const safeSub1 = state.totalSub2Target <= 0 ? safeActual : Math.min(safeActual, Math.max(0, round1(actualSub1)));
+  const safeSub2 = state.totalSub2Target <= 0 ? 0 : Math.max(0, round1(actualSub2 > 0 ? actualSub2 : safeActual - safeSub1));
   return {
     ...state,
     status: 'WEIGHT_REACHED',
@@ -403,8 +403,8 @@ export function evaluateRemainingTarget(
 
   const nextStageTarget = calculateNextWeighTarget(nextRemaining, state.scaleCapacity);
   const remSub1 = Math.max(0, round1(state.totalSub1Target - nextAccumSub1));
-  const nextSub1Target = Math.min(nextStageTarget, remSub1);
-  const nextSub2Target = Math.max(0, round1(nextStageTarget - nextSub1Target));
+  const nextSub1Target = state.totalSub2Target <= 0 ? nextStageTarget : Math.min(nextStageTarget, remSub1);
+  const nextSub2Target = state.totalSub2Target <= 0 ? 0 : Math.max(0, round1(nextStageTarget - nextSub1Target));
 
   return {
     ...state,

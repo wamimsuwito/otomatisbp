@@ -192,12 +192,19 @@ class ScaleIndicatorManager {
 
     try {
       const parsed = JSON.parse(saved);
-      const hasAnyPort = ['pasir', 'batu', 'semen', 'airAditif'].some(
+      const isSystem2 = localStorage.getItem('batching_plant_mode') === 'SYSTEM_2';
+      const activeKeys = isSystem2
+        ? ['pasir', 'semen', 'airAditif']
+        : ['pasir', 'batu', 'semen', 'airAditif'];
+      const hasAnyPort = activeKeys.some(
         (k) => parsed?.[k]?.port && parsed[k].port !== 'DISCONNECTED'
       );
       if (hasAnyPort) {
+        const effectiveConfig = isSystem2
+          ? { ...parsed, batu: { ...(parsed.batu || {}), port: 'DISCONNECTED' } }
+          : parsed;
         setTimeout(() => {
-          this.connectAll(parsed).catch(() => {});
+          this.connectAll(effectiveConfig).catch(() => {});
         }, 400);
       }
     } catch {

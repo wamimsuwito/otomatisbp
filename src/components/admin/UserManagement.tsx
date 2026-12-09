@@ -23,7 +23,7 @@ import {
 export interface UserData {
   nama: string;
   nik: string;
-  jabatan: "ADMIN" | "DIREKTUR" | "SUPERVISOR" | "LOGISTIK" | "OPERATOR" | "Admin" | "Operator";
+  jabatan: "ADMIN" | "ADMIN PRODUKSI" | "DIREKTUR" | "SUPERVISOR" | "LOGISTIK" | "OPERATOR" | "Admin" | "Operator";
   password: string;
   createdAt?: string;
   updatedAt?: string;
@@ -70,6 +70,14 @@ const DEFAULT_USER_LIST: UserData[] = [
     password: "spv",
     createdAt: "2026-06-05 08:00",
     updatedAt: "2026-06-05 08:00"
+  },
+  {
+    nama: "Admin Produksi",
+    nik: "12007",
+    jabatan: "ADMIN PRODUKSI",
+    password: "prod",
+    createdAt: "2026-12-08 08:00",
+    updatedAt: "2026-12-08 08:00"
   }
 ];
 
@@ -400,6 +408,9 @@ export const UserManagement: React.FC = () => {
                 >
                   <option value="ADMIN" className="bg-[#020617] text-[#00ffd0]">
                     ADMIN [ AKSES PENUH ]
+                  </option>
+                  <option value="ADMIN PRODUKSI" className="bg-[#020617] text-amber-300">
+                    ADMIN PRODUKSI [ STICKY NOTE PELANGGAN BP1-BP3 ]
                   </option>
                   <option value="DIREKTUR" className="bg-[#020617] text-teal-400">
                     DIREKTUR [ MONITORING & DASHBOARD ]
