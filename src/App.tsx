@@ -594,8 +594,12 @@ const ScadaDiagram = ({
   operationMode = 'SIMULASI',
   multiStageInfo = null,
   todayProductionSummary = { operators: [], mutuTotals: [], grandTotalVolume: 0, totalBatches: 0 },
-  todayDateLabel = ''
+  todayDateLabel = '',
+  aggVibratorConfig = { triggerKg: 300, onSec: 3, offSec: 1 },
+  onOpenVibratorConfig
 }: { 
+  aggVibratorConfig?: { triggerKg: number; onSec: number; offSec: number };
+  onOpenVibratorConfig?: () => void;
   todayProductionSummary?: TodayProductionSummary;
   todayDateLabel?: string;
   multiStageInfo?: BatchMultiStageState | null;
@@ -1920,7 +1924,12 @@ const ScadaDiagram = ({
                   />
                   
                   {/* Outline above */}
-                  <path d="M68 335 L378 335 L328 385 L118 385 Z" fill="none" stroke={theme.outline} strokeWidth="1.5" />
+                  <path
+                    d="M68 335 L378 335 L328 385 L118 385 Z"
+                    fill="none"
+                    stroke={vibratorActive && isOpen ? "#fbbf24" : theme.outline}
+                    strokeWidth={vibratorActive && isOpen ? "2.4" : "1.5"}
+                  />
                   {multiStageInfo && (
                     <text x={cx} y="329" textAnchor="middle" fill="#fbbf24" fontSize="6.8" fontWeight="black" className="font-mono select-none">
                       {isPasirPhaseSys2
@@ -1940,6 +1949,43 @@ const ScadaDiagram = ({
                     <text x="334" y="354" textAnchor="middle" fill="#94a3b8">BT1: <tspan fill={svgBt1Target > 0 ? "#00ff9c" : "#64748b"}>{svgBt1Target > 0 ? `${svgBt1Target} kg` : '-'}</tspan></text>
                     <text x="334" y="366" textAnchor="middle" fill="#94a3b8">BT2: <tspan fill={svgBt2Target > 0 ? "#00ff9c" : "#64748b"}>{svgBt2Target > 0 ? `${svgBt2Target} kg` : '-'}</tspan></text>
                   </g>
+
+                  {/* Indikator Kecil Vibrator Hopper (Klik untuk atur target kg, durasi ON, durasi OFF) */}
+                  <g
+                    className="cursor-pointer select-none"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onOpenVibratorConfig?.();
+                    }}
+                  >
+                    <title>{`Klik untuk atur Vibrator Hopper: Aktif <= ${aggVibratorConfig.triggerKg} kg | ON ${aggVibratorConfig.onSec}s / OFF ${aggVibratorConfig.offSec}s`}</title>
+                    <rect
+                      x="325"
+                      y="372"
+                      width="62"
+                      height="13"
+                      rx="3"
+                      fill={vibratorActive ? "#451a03" : "#0b1324"}
+                      stroke={vibratorActive ? "#fbbf24" : "#38bdf8"}
+                      strokeWidth={vibratorActive ? "1.2" : "0.9"}
+                    />
+                    <circle
+                      cx="332"
+                      cy="378.5"
+                      r="2.4"
+                      fill={vibratorActive ? "#fbbf24" : "#38bdf8"}
+                    />
+                    <text
+                      x="337"
+                      y="381"
+                      fill={vibratorActive ? "#fde68a" : "#bae6fd"}
+                      fontSize="5.8"
+                      fontWeight="bold"
+                      className="font-mono"
+                    >
+                      {`VIB <=${aggVibratorConfig.triggerKg}`}
+                    </text>
+                  </g>
                   
                   {/* Sliding Gate Pneumatic mechanism */}
                   <g>
@@ -1956,8 +2002,8 @@ const ScadaDiagram = ({
                        stroke="#000" 
                        strokeWidth="0.5" 
                     />
-                    <text x={cx} y="402" textAnchor="middle" fill={isOpen ? theme.flow : theme.red} fontSize="7.5" fontWeight="black">
-                       {isOpen ? "DISCHARGING TO BELT" : "GATE CLOSED"}
+                    <text x={cx} y="402" textAnchor="middle" fill={isOpen ? (vibratorActive ? "#fbbf24" : theme.flow) : theme.red} fontSize="7.5" fontWeight="black">
+                       {isOpen ? (vibratorActive ? "DISCHARGING + VIBRATOR ON" : "DISCHARGING TO BELT") : "GATE CLOSED"}
                     </text>
                     <circle cx={cx} cy="375" r="3.5" fill={isOpen ? theme.flow : theme.red} />
                   </g>
@@ -2130,6 +2176,43 @@ const ScadaDiagram = ({
                   <text x={h.x + 75} y="359" textAnchor="middle" fill="#00e5ff" fontSize="8" fontWeight="black" letterSpacing="0.5" className="select-none">{h.isPasir ? "PASIR" : "BATU"}</text>
                   <text x={h.x + 75} y="371" textAnchor="middle" fill="#fbbf24" fontSize="8.5" fontWeight="bold" className="font-mono select-none">{h.actual.toFixed(0)} kg</text>
                   <text x={h.x + 75} y="380" textAnchor="middle" fill="#94a3b8" fontSize="6.5" fontWeight="black" className="select-none">TARGET: {h.target.toFixed(0)}</text>
+
+                  {/* Indikator Kecil Vibrator Hopper System 1 (Klik untuk atur target kg, ON, OFF) */}
+                  <g
+                    className="cursor-pointer select-none"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onOpenVibratorConfig?.();
+                    }}
+                  >
+                    <title>{`Klik untuk atur Vibrator Hopper: Aktif <= ${aggVibratorConfig.triggerKg} kg | ON ${aggVibratorConfig.onSec}s / OFF ${aggVibratorConfig.offSec}s`}</title>
+                    <rect
+                      x={h.x + 101}
+                      y="337"
+                      width="46"
+                      height="11.5"
+                      rx="2.5"
+                      fill={vibratorActive && anyGateOpen ? "#451a03" : "#0b1324"}
+                      stroke={vibratorActive && anyGateOpen ? "#fbbf24" : "#38bdf8"}
+                      strokeWidth={vibratorActive && anyGateOpen ? "1.1" : "0.8"}
+                    />
+                    <circle
+                      cx={h.x + 106.5}
+                      cy="342.7"
+                      r="2"
+                      fill={vibratorActive && anyGateOpen ? "#fbbf24" : "#38bdf8"}
+                    />
+                    <text
+                      x={h.x + 110.5}
+                      y="344.8"
+                      fill={vibratorActive && anyGateOpen ? "#fde68a" : "#bae6fd"}
+                      fontSize="5.2"
+                      fontWeight="bold"
+                      className="font-mono"
+                    >
+                      {`VIB ${aggVibratorConfig.triggerKg}`}
+                    </text>
+                  </g>
 
                   {/* Twin Sliding Pneumatic Gates (Pintu 1 & Pintu 2) */}
                   {[
@@ -5718,14 +5801,67 @@ export default function App() {
     pasir: { phase: 'idle', startWeight: 0, targetWeight: 0, lastSampleWeight: 0, stagnantTimerMs: 0, elapsedInPhaseMs: 0, pulseTimerMs: 0, vibCycleMs: 0 },
     batu: { phase: 'idle', startWeight: 0, targetWeight: 0, lastSampleWeight: 0, stagnantTimerMs: 0, elapsedInPhaseMs: 0, pulseTimerMs: 0, vibCycleMs: 0 }
   });
-  // SYSTEM 2 Vibrator Controller: saat sisa material <= 300 kg -> ON 3 detik, OFF 1 detik, berulang sampai 0 kg
+  // Konfigurasi Vibrator Hopper Aggregate (System 1 & System 2): target sisa kg, durasi ON (detik), durasi OFF (detik)
+  const [aggVibratorConfig, setAggVibratorConfig] = useState<{ triggerKg: number; onSec: number; offSec: number }>(() => {
+    try {
+      const saved = localStorage.getItem('agg_vibrator_config');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        return {
+          triggerKg: Math.max(0, Number(parsed.triggerKg ?? 300) || 0),
+          onSec: Math.max(0, Number(parsed.onSec ?? 3) || 0),
+          offSec: Math.max(0, Number(parsed.offSec ?? 1) || 0),
+        };
+      }
+    } catch {}
+    return { triggerKg: 300, onSec: 3, offSec: 1 };
+  });
+  const aggVibratorConfigRef = useRef(aggVibratorConfig);
+  aggVibratorConfigRef.current = aggVibratorConfig;
+
+  const [isVibratorConfigOpen, setIsVibratorConfigOpen] = useState(false);
+  const [draftVibTriggerKg, setDraftVibTriggerKg] = useState<string>('300');
+  const [draftVibOnSec, setDraftVibOnSec] = useState<string>('3');
+  const [draftVibOffSec, setDraftVibOffSec] = useState<string>('1');
+
+  const openVibratorConfigModal = () => {
+    setDraftVibTriggerKg(String(aggVibratorConfigRef.current.triggerKg));
+    setDraftVibOnSec(String(aggVibratorConfigRef.current.onSec));
+    setDraftVibOffSec(String(aggVibratorConfigRef.current.offSec));
+    setIsVibratorConfigOpen(true);
+  };
+
+  const saveVibratorConfigModal = () => {
+    const nextTriggerKg = Math.max(0, parseFloat(draftVibTriggerKg.replace(',', '.')) || 0);
+    const nextOnSec = Math.max(0, parseFloat(draftVibOnSec.replace(',', '.')) || 0);
+    const nextOffSec = Math.max(0, parseFloat(draftVibOffSec.replace(',', '.')) || 0);
+    const nextCfg = {
+      triggerKg: Math.round(nextTriggerKg),
+      onSec: Number(nextOnSec.toFixed(1)),
+      offSec: Number(nextOffSec.toFixed(1)),
+    };
+    aggVibratorConfigRef.current = nextCfg;
+    setAggVibratorConfig(nextCfg);
+    try {
+      localStorage.setItem('agg_vibrator_config', JSON.stringify(nextCfg));
+    } catch {}
+    setIsVibratorConfigOpen(false);
+    triggerHmiToast(`Vibrator Hopper disimpan: <= ${nextCfg.triggerKg} kg (ON ${nextCfg.onSec}s / OFF ${nextCfg.offSec}s)`);
+  };
+
+  // SYSTEM 2 Vibrator Controller: membaca setting operator (triggerKg, onSec, offSec) berulang sampai 0 kg
   const system2VibStateRef = useRef<{ active: boolean; cycleMs: number }>({ active: false, cycleMs: 0 });
   const resetSystem2Vibrator = () => {
     system2VibStateRef.current = { active: false, cycleMs: 0 };
   };
   const stepSystem2Vibrator = (isDumping: boolean, remainingKg: number): boolean => {
     const st = system2VibStateRef.current;
-    if (!isDumping || remainingKg <= 0) {
+    const cfg = aggVibratorConfigRef.current;
+    const triggerKg = Math.max(0, Number(cfg.triggerKg) || 0);
+    const onMs = Math.max(0, Math.round((Number(cfg.onSec) || 0) * 1000));
+    const offMs = Math.max(0, Math.round((Number(cfg.offSec) || 0) * 1000));
+
+    if (!isDumping || remainingKg <= 0 || triggerKg <= 0 || onMs <= 0) {
       if (st.active) {
         st.active = false;
         st.cycleMs = 0;
@@ -5743,7 +5879,7 @@ export default function App() {
       }
       return false;
     }
-    if (remainingKg <= 300) {
+    if (remainingKg <= triggerKg) {
       if (!st.active) {
         st.active = true;
         st.cycleMs = 0;
@@ -5751,14 +5887,14 @@ export default function App() {
           {
             id: `SYS2-VIB-ON-${Math.random().toString(36).substring(7).toUpperCase()}`,
             timestamp: new Date(),
-            message: `[SYSTEM 2 VIBRATOR] Sisa material <= 300 kg (${Math.round(remainingKg)} kg) -> Vibrator ON 3s / OFF 1s berulang sampai 0 kg.`,
+            message: `[SYSTEM 2 VIBRATOR] Sisa <= ${triggerKg} kg (${Math.round(remainingKg)} kg) -> Vibrator ON ${cfg.onSec}s / OFF ${cfg.offSec}s berulang sampai 0 kg.`,
             type: 'on'
           },
           ...l.slice(0, 48)
         ]);
       }
-      // 3000ms ON, 1000ms OFF, 3000ms ON, 1000ms OFF ... sampai 0 kg
-      const shouldOn = (st.cycleMs % 4000) < 3000;
+      const periodMs = onMs + offMs;
+      const shouldOn = offMs <= 0 ? true : (st.cycleMs % periodMs) < onMs;
       st.cycleMs += 100;
       return shouldOn;
     }
@@ -5804,6 +5940,16 @@ export default function App() {
       ]);
     };
 
+    const vibCfg = aggVibratorConfigRef.current;
+    const vibTriggerKg = Math.max(0, Number(vibCfg.triggerKg) || 0);
+    const vibOnMs = Math.max(0, Math.round((Number(vibCfg.onSec) || 0) * 1000));
+    const vibOffMs = Math.max(0, Math.round((Number(vibCfg.offSec) || 0) * 1000));
+    const computeConfiguredSys1Vib = (cycleMs: number) => {
+      if (vibTriggerKg <= 0 || vibOnMs <= 0) return false;
+      if (vibOffMs <= 0) return true;
+      return (cycleMs % (vibOnMs + vibOffMs)) < vibOnMs;
+    };
+
     if (t.phase === 'idle') {
       t.startWeight = currentActual;
       t.targetWeight = targetWeight > 0 ? targetWeight : currentActual;
@@ -5821,14 +5967,18 @@ export default function App() {
 
       if (currentActual <= emptyLimit) {
         t.phase = 'both_vib';
-        pushLog(`[SYSTEM 1 ${matLabel}] Sisa kecil (${Math.round(currentActual)} kg <= ${emptyLimit} kg) -> Pintu 1 & 2 BUKA PENUH + Vibrator ON untuk pengosongan bersih.`, 'on');
-        return { door1: true, door2: true, vib: true, isDone: false };
+        const vibNow = computeConfiguredSys1Vib(0);
+        t.vibCycleMs = 100;
+        pushLog(`[SYSTEM 1 ${matLabel}] Sisa kecil (${Math.round(currentActual)} kg <= ${emptyLimit} kg) -> Pintu 1 & 2 BUKA PENUH + Vibrator (${vibCfg.onSec}s ON / ${vibCfg.offSec}s OFF).`, 'on');
+        return { door1: true, door2: true, vib: vibNow, isDone: false };
       }
 
-      if (currentActual <= t.targetWeight * 0.20) {
+      if (vibTriggerKg > 0 && currentActual <= vibTriggerKg) {
         t.phase = 'both_vib';
-        pushLog(`[SYSTEM 1 ${matLabel}] Sisa <= 20% target -> Pintu 1 & 2 BUKA PENUH (tanpa buka-tutup) + Vibrator ON.`, 'on');
-        return { door1: true, door2: true, vib: true, isDone: false };
+        const vibNow = computeConfiguredSys1Vib(0);
+        t.vibCycleMs = 100;
+        pushLog(`[SYSTEM 1 ${matLabel}] Sisa <= ${vibTriggerKg} kg (${Math.round(currentActual)} kg) -> Pintu 1 & 2 BUKA PENUH + Vibrator (${vibCfg.onSec}s ON / ${vibCfg.offSec}s OFF).`, 'on');
+        return { door1: true, door2: true, vib: vibNow, isDone: false };
       }
 
       t.phase = 'pintu1';
@@ -5849,16 +5999,15 @@ export default function App() {
       return { door1: false, door2: false, vib: false, isDone: true };
     }
 
-    const twentyPctWeight = t.targetWeight * 0.20;
-
     if (t.phase === 'pintu1') {
-      if (currentActual <= twentyPctWeight) {
+      if (vibTriggerKg > 0 && currentActual <= vibTriggerKg) {
         t.phase = 'both_vib';
-        t.vibCycleMs = 0;
+        const vibNow = computeConfiguredSys1Vib(0);
+        t.vibCycleMs = 100;
         t.elapsedInPhaseMs = 0;
         t.pulseTimerMs = 0;
-        pushLog(`[SYSTEM 1 ${matLabel}] Sisa <= 20% target -> Pintu 1 & 2 BUKA PENUH (tanpa buka-tutup) + Vibrator ON.`, 'on');
-        return { door1: true, door2: true, vib: true, isDone: false };
+        pushLog(`[SYSTEM 1 ${matLabel}] Sisa <= ${vibTriggerKg} kg (${Math.round(currentActual)} kg) -> Pintu 1 & 2 BUKA PENUH + Vibrator (${vibCfg.onSec}s ON / ${vibCfg.offSec}s OFF).`, 'on');
+        return { door1: true, door2: true, vib: vibNow, isDone: false };
       }
 
       const isPulse1 = d1OnMs > 0 && d1OffMs > 0;
@@ -5903,13 +6052,14 @@ export default function App() {
     }
 
     if (t.phase === 'pintu2') {
-      if (currentActual <= twentyPctWeight) {
+      if (vibTriggerKg > 0 && currentActual <= vibTriggerKg) {
         t.phase = 'both_vib';
-        t.vibCycleMs = 0;
+        const vibNow = computeConfiguredSys1Vib(0);
+        t.vibCycleMs = 100;
         t.elapsedInPhaseMs = 0;
         t.pulseTimerMs = 0;
-        pushLog(`[SYSTEM 1 ${matLabel}] Sisa <= 20% target (${Math.round(currentActual)} kg) -> Pintu 1 & 2 BUKA PENUH (tanpa buka-tutup) + Vibrator ON.`, 'on');
-        return { door1: true, door2: true, vib: true, isDone: false };
+        pushLog(`[SYSTEM 1 ${matLabel}] Sisa <= ${vibTriggerKg} kg (${Math.round(currentActual)} kg) -> Pintu 1 & 2 BUKA PENUH + Vibrator (${vibCfg.onSec}s ON / ${vibCfg.offSec}s OFF).`, 'on');
+        return { door1: true, door2: true, vib: vibNow, isDone: false };
       }
 
       const isPulse2 = d2OnMs > 0 && d2OffMs > 0;
@@ -5927,19 +6077,20 @@ export default function App() {
 
       if (t.stagnantTimerMs >= 2500) {
         t.phase = 'both_vib';
-        t.vibCycleMs = 0;
+        const vibNow = computeConfiguredSys1Vib(0);
+        t.vibCycleMs = 100;
         t.elapsedInPhaseMs = 0;
         t.pulseTimerMs = 0;
-        pushLog(`[SYSTEM 1 ${matLabel}] Aliran Dump 2 tertahan (${Math.round(currentActual)} kg) -> Pintu 1 & 2 BUKA PENUH (tanpa buka-tutup) + Vibrator ON.`, 'on');
-        return { door1: true, door2: true, vib: true, isDone: false };
+        pushLog(`[SYSTEM 1 ${matLabel}] Aliran Dump 2 tertahan (${Math.round(currentActual)} kg) -> Pintu 1 & 2 BUKA PENUH + Vibrator (${vibCfg.onSec}s ON / ${vibCfg.offSec}s OFF).`, 'on');
+        return { door1: true, door2: true, vib: vibNow, isDone: false };
       }
 
       t.pulseTimerMs += 100;
       return { door1: false, door2: door2On, vib: false, isDone: false };
     }
 
-    // phase === 'both_vib': Vibrator ON & semua pintu terbuka terus (tidak buka-tutup lagi) hingga timbangan kosong
-    const vibOn = (t.vibCycleMs % 4000) < 3000;
+    // phase === 'both_vib': Vibrator ON/OFF sesuai setting operator (kg, ON s, OFF s) hingga timbangan 0 kg
+    const vibOn = computeConfiguredSys1Vib(t.vibCycleMs);
     t.vibCycleMs += 100;
     t.elapsedInPhaseMs += 100;
     return { door1: true, door2: true, vib: vibOn, isDone: false };
@@ -10594,185 +10745,114 @@ export default function App() {
         break;
       }
       case 'mixerDoorOpen': {
+        // Murni tekan tahan ON, lepas OFF (TANPA timer pintu apapun — berlaku di MANUAL, SEMI_AUTO, AUTO IDLE, maupun AUTO PAUSE)
         const isAutoPauseDoor = isAutoRef.current && isRunningRef.current && isPausedRef.current;
-        if (!isAutoRef.current) {
-          // Mode MANUAL & SEMI_AUTO: murni tekan tahan ON, lepas OFF (tanpa timer bertahap)
-          const nextVal = valForce !== undefined ? valForce : !(mixerDoor1OpenActive || manualDoorHoldDirRef.current === 'open');
-          clearPauseDoorCloseTimer();
-          if (manualDoorPulseTimerRef.current !== null) {
-            window.clearTimeout(manualDoorPulseTimerRef.current);
-            manualDoorPulseTimerRef.current = null;
-          }
-          semiDoorDischargeActiveRef.current = false;
-          semiDoorDischargeTimerRef.current = 0;
-
-          if (nextVal) {
-            manualDoorHoldDirRef.current = 'open';
-            setMixerDoorClosingActive(false);
-            setMixerDoor1OpenActive(true);
-            setMixerDoor2OpenActive(false);
-            setMixerDoor3OpenActive(false);
-            setConcreteDischargeActive(true);
-            const curPct = Math.round(mixerDoorPercentRef.current);
-            const nextTxt = curPct >= 100 ? 'OPENED' : `BUKA (${curPct}%)`;
-            mixerDoorStateTextRef.current = nextTxt;
-            setMixerDoorStateText(nextTxt);
-            createManualRelayLog('Pintu Mixer Buka (Tekan Tahan ON)', true);
-          } else {
-            if (manualDoorHoldDirRef.current === 'open') {
-              manualDoorHoldDirRef.current = 'idle';
-            }
-            setMixerDoor1OpenActive(false);
-            setMixerDoor2OpenActive(false);
-            setMixerDoor3OpenActive(false);
-            const curPct = Math.round(mixerDoorPercentRef.current);
-            setConcreteDischargeActive(curPct > 0);
-            const nextTxt = curPct >= 100 ? 'OPENED' : curPct > 0 ? `JEDA (${curPct}%)` : 'CLOSED';
-            mixerDoorStateTextRef.current = nextTxt;
-            setMixerDoorStateText(nextTxt);
-            createManualRelayLog('Pintu Mixer Buka (Lepas OFF)', false);
-          }
-          break;
-        }
-
-        const isCurrentlyOpening =
-          mixerDoor1OpenActive ||
-          mixerDoor2OpenActive ||
-          mixerDoor3OpenActive ||
-          (semiDoorDischargeActiveRef.current && semiDoorModeRef.current === 'OPEN_ONLY');
-        const nextVal = valForce !== undefined ? valForce : !isCurrentlyOpening;
-
+        const nextVal = valForce !== undefined ? valForce : !(mixerDoor1OpenActive || manualDoorHoldDirRef.current === 'open');
         clearPauseDoorCloseTimer();
         if (manualDoorPulseTimerRef.current !== null) {
           window.clearTimeout(manualDoorPulseTimerRef.current);
           manualDoorPulseTimerRef.current = null;
         }
+        semiDoorDischargeActiveRef.current = false;
+        semiDoorDischargeTimerRef.current = 0;
 
         if (nextVal) {
-          if (mixerDoorPercent >= 100 && !semiDoorDischargeActiveRef.current) {
-            setMixerDoor1OpenActive(false);
-            setMixerDoor2OpenActive(false);
-            setMixerDoor3OpenActive(false);
-            mixerDoorStateTextRef.current = 'OPENED';
-            setMixerDoorStateText('OPENED');
-            createManualRelayLog('Pintu Mixer Sudah Terbuka Penuh (100%)', false);
-            break;
-          }
-
-          // Hitung posisi timer awal bila melanjutkan dari jeda manual
-          const relayConfig = loadRelayConfig();
-          const targetVol = volumePerBatchRef.current || volumePerBatch || 3.5;
-          let selectedRelayId = 14;
-          if (targetVol > 1.5 && targetVol <= 2.5) selectedRelayId = 28;
-          else if (targetVol > 2.5) selectedRelayId = 29;
-          const row14 = relayConfig.find(r => r.relay === selectedRelayId) || relayConfig.find(r => r.relay === 14);
-          const o1 = parseRelayTimerMs(row14?.timer1, 2000);
-          const p1 = parseRelayTimerMs(row14?.timer2, 5000, true);
-          const o2 = parseRelayTimerMs(row14?.timer3, 2000);
-          const p2 = parseRelayTimerMs(row14?.timer4, 5000, true);
-
-          let resumeMs = 0;
-          if (mixerDoorPercent > 0 && semiDoorDischargeTimerRef.current > 0) {
-            resumeMs = semiDoorDischargeTimerRef.current;
-          } else if (mixerDoorPercent >= 65) {
-            resumeMs = o1 + p1 + o2 + p2;
-          } else if (mixerDoorPercent >= 20) {
-            resumeMs = o1 + p1;
-          }
-
           if (isAutoPauseDoor) {
             pausedActivityRef.current.openedMixerDoor = true;
           }
+          manualDoorHoldDirRef.current = 'open';
           setMixerDoorClosingActive(false);
+          setMixerDoor1OpenActive(true);
+          setMixerDoor2OpenActive(false);
+          setMixerDoor3OpenActive(false);
           setConcreteDischargeActive(true);
-          semiDoorModeRef.current = 'OPEN_ONLY';
-          semiDoorDischargeTimerRef.current = resumeMs;
-          semiDoorDischargeActiveRef.current = true;
-          createManualRelayLog('Pintu Mixer Buka Bertahap (Timer ON)', true);
+          relayActuatorSnapshotRef.current = {
+            ...relayActuatorSnapshotRef.current,
+            mixerDoor1OpenActive: true,
+            mixerDoor2OpenActive: false,
+            mixerDoor3OpenActive: false,
+            mixerDoorClosingActive: false,
+          };
+          flushRelaysToSerialRef.current(false);
+          const curPct = Math.round(mixerDoorPercentRef.current);
+          const nextTxt = curPct >= 100 ? 'OPENED' : `BUKA (${curPct}%)`;
+          mixerDoorStateTextRef.current = nextTxt;
+          setMixerDoorStateText(nextTxt);
+          createManualRelayLog('Pintu Mixer Buka (Tekan Tahan ON)', true);
         } else {
-          semiDoorDischargeActiveRef.current = false;
+          if (manualDoorHoldDirRef.current === 'open') {
+            manualDoorHoldDirRef.current = 'idle';
+          }
           setMixerDoor1OpenActive(false);
           setMixerDoor2OpenActive(false);
           setMixerDoor3OpenActive(false);
-          if (mixerDoorPercent >= 100) {
-            semiDoorDischargeTimerRef.current = 0;
-            mixerDoorStateTextRef.current = 'OPENED';
-            setMixerDoorStateText('OPENED');
-          } else if (mixerDoorPercent > 0) {
-            const jedaText = `JEDA (${Math.round(mixerDoorPercent)}%)`;
-            mixerDoorStateTextRef.current = jedaText;
-            setMixerDoorStateText(jedaText);
-          } else {
-            semiDoorDischargeTimerRef.current = 0;
-            mixerDoorStateTextRef.current = 'CLOSED';
-            setMixerDoorStateText('CLOSED');
-          }
-          createManualRelayLog('Pintu Mixer Buka Bertahap (JEDA/STOP)', false);
+          relayActuatorSnapshotRef.current = {
+            ...relayActuatorSnapshotRef.current,
+            mixerDoor1OpenActive: false,
+            mixerDoor2OpenActive: false,
+            mixerDoor3OpenActive: false,
+          };
+          flushRelaysToSerialRef.current(false);
+          const curPct = Math.round(mixerDoorPercentRef.current);
+          setConcreteDischargeActive(curPct > 0);
+          const nextTxt = curPct >= 100 ? 'OPENED' : curPct > 0 ? `JEDA (${curPct}%)` : 'CLOSED';
+          mixerDoorStateTextRef.current = nextTxt;
+          setMixerDoorStateText(nextTxt);
+          createManualRelayLog('Pintu Mixer Buka (Lepas OFF)', false);
         }
         break;
       }
       case 'mixerDoorClose': {
-        if (!isAutoRef.current) {
-          // Mode MANUAL & SEMI_AUTO: murni tekan tahan ON, lepas OFF (tanpa timer)
-          const nextVal = valForce !== undefined ? valForce : !(mixerDoorClosingActive || manualDoorHoldDirRef.current === 'close');
-          clearPauseDoorCloseTimer();
-          if (manualDoorPulseTimerRef.current !== null) {
-            window.clearTimeout(manualDoorPulseTimerRef.current);
-            manualDoorPulseTimerRef.current = null;
-          }
-          semiDoorDischargeActiveRef.current = false;
-          semiDoorDischargeTimerRef.current = 0;
-
-          if (nextVal) {
-            manualDoorHoldDirRef.current = 'close';
-            setMixerDoor1OpenActive(false);
-            setMixerDoor2OpenActive(false);
-            setMixerDoor3OpenActive(false);
-            setMixerDoorClosingActive(true);
-            const curPct = Math.round(mixerDoorPercentRef.current);
-            const nextTxt = curPct <= 0 ? 'CLOSED' : `TUTUP (${curPct}%)`;
-            mixerDoorStateTextRef.current = nextTxt;
-            setMixerDoorStateText(nextTxt);
-            createManualRelayLog('Pintu Mixer Tutup (Tekan Tahan ON)', true);
-          } else {
-            if (manualDoorHoldDirRef.current === 'close') {
-              manualDoorHoldDirRef.current = 'idle';
-            }
-            setMixerDoorClosingActive(false);
-            const curPct = Math.round(mixerDoorPercentRef.current);
-            setConcreteDischargeActive(curPct > 0);
-            const nextTxt = curPct <= 0 ? 'CLOSED' : curPct >= 100 ? 'OPENED' : `JEDA (${curPct}%)`;
-            mixerDoorStateTextRef.current = nextTxt;
-            setMixerDoorStateText(nextTxt);
-            createManualRelayLog('Pintu Mixer Tutup (Lepas OFF)', false);
-          }
-          break;
-        }
-
-        if (isAutoRef.current && isRunningRef.current && isPausedRef.current) {
-          pausedActivityRef.current.closedMixerDoor = true;
-        }
+        // Murni tekan tahan ON, lepas OFF (TANPA timer pintu apapun — berlaku di MANUAL, SEMI_AUTO, AUTO IDLE, maupun AUTO PAUSE)
+        const isAutoPauseDoor = isAutoRef.current && isRunningRef.current && isPausedRef.current;
+        const nextVal = valForce !== undefined ? valForce : !(mixerDoorClosingActive || manualDoorHoldDirRef.current === 'close');
         clearPauseDoorCloseTimer();
         if (manualDoorPulseTimerRef.current !== null) {
           window.clearTimeout(manualDoorPulseTimerRef.current);
           manualDoorPulseTimerRef.current = null;
         }
-        semiDoorModeRef.current = 'FULL_CYCLE';
         semiDoorDischargeActiveRef.current = false;
         semiDoorDischargeTimerRef.current = 0;
-        setMixerDoor1OpenActive(false);
-        setMixerDoor2OpenActive(false);
-        setMixerDoor3OpenActive(false);
-        mixerDoorPercentRef.current = 0;
-        mixerDoorStateTextRef.current = "CLOSED";
-        setMixerDoorPercent(0);
-        setMixerDoorStateText("CLOSED");
-        setConcreteDischargeActive(false);
-        setMixerDoorClosingActive(true);
-        setTimeout(() => {
+
+        if (nextVal) {
+          if (isAutoPauseDoor) {
+            pausedActivityRef.current.closedMixerDoor = true;
+          }
+          manualDoorHoldDirRef.current = 'close';
+          setMixerDoor1OpenActive(false);
+          setMixerDoor2OpenActive(false);
+          setMixerDoor3OpenActive(false);
+          setMixerDoorClosingActive(true);
+          relayActuatorSnapshotRef.current = {
+            ...relayActuatorSnapshotRef.current,
+            mixerDoor1OpenActive: false,
+            mixerDoor2OpenActive: false,
+            mixerDoor3OpenActive: false,
+            mixerDoorClosingActive: true,
+          };
+          flushRelaysToSerialRef.current(false);
+          const curPct = Math.round(mixerDoorPercentRef.current);
+          const nextTxt = curPct <= 0 ? 'CLOSED' : `TUTUP (${curPct}%)`;
+          mixerDoorStateTextRef.current = nextTxt;
+          setMixerDoorStateText(nextTxt);
+          createManualRelayLog('Pintu Mixer Tutup (Tekan Tahan ON)', true);
+        } else {
+          if (manualDoorHoldDirRef.current === 'close') {
+            manualDoorHoldDirRef.current = 'idle';
+          }
           setMixerDoorClosingActive(false);
-        }, 1500);
-        createManualRelayLog('Pintu Mixer Tutup', true);
+          relayActuatorSnapshotRef.current = {
+            ...relayActuatorSnapshotRef.current,
+            mixerDoorClosingActive: false,
+          };
+          flushRelaysToSerialRef.current(false);
+          const curPct = Math.round(mixerDoorPercentRef.current);
+          setConcreteDischargeActive(curPct > 0);
+          const nextTxt = curPct <= 0 ? 'CLOSED' : curPct >= 100 ? 'OPENED' : `JEDA (${curPct}%)`;
+          mixerDoorStateTextRef.current = nextTxt;
+          setMixerDoorStateText(nextTxt);
+          createManualRelayLog('Pintu Mixer Tutup (Lepas OFF)', false);
+        }
         break;
       }
     }
@@ -11473,10 +11553,8 @@ export default function App() {
     }
   };
 
-  const handleManualProductionTick = () => {
-    if (isAutoRef.current) {
-      stepManualMixerDoorSequence();
-    } else if (manualDoorHoldDirRef.current === 'open') {
+  const stepManualDoorHoldTick = () => {
+    if (manualDoorHoldDirRef.current === 'open') {
       const nextPct = Math.min(100, mixerDoorPercentRef.current + 5);
       mixerDoorPercentRef.current = nextPct;
       setMixerDoorPercent(nextPct);
@@ -11494,6 +11572,14 @@ export default function App() {
       setMixerDoorStateText(nextTxt);
       setConcreteDischargeActive(nextPct > 0);
       setMixerStatusText(nextPct <= 0 ? 'MIXER DOOR CLOSED' : 'DOOR CLOSING (MANUAL HOLD)');
+    }
+  };
+
+  const handleManualProductionTick = () => {
+    if (manualDoorHoldDirRef.current !== 'idle') {
+      stepManualDoorHoldTick();
+    } else if (isAutoRef.current && !isPausedRef.current) {
+      stepManualMixerDoorSequence();
     }
 
     // 1B. KONVEYOR BAWAH POSTRUN SETELAH TIMBANGAN AGGREGATE "0" (SYSTEM_2: 2 DETIK; SYSTEM_1/3: 10 DETIK)
@@ -12140,8 +12226,9 @@ export default function App() {
       const tickHandler = () => {
         if (isPausedRef.current) {
           if (isAutoRef.current && isRunningRef.current) {
-            stepManualMixerDoorSequence();
-            if (mixerDoorPercentRef.current > 0 || semiDoorDischargeActiveRef.current || mixerDoorStateTextRef.current === 'OPENED') {
+            // Saat AUTO PAUSE: timer pintu otomatis TIDAK berlaku! Hanya jalankan hold manual jika tombol buka/tutup ditahan.
+            stepManualDoorHoldTick();
+            if (mixerDoorPercentRef.current > 0 || manualDoorHoldDirRef.current === 'open' || mixerDoorStateTextRef.current === 'OPENED') {
               const drainRate = 0.05;
               if (aggregateInMixerRef.current > 0) aggregateInMixerRef.current = Math.max(0, aggregateInMixerRef.current - aggregateInMixerRef.current * drainRate);
               if (semenInMixerRef.current > 0) semenInMixerRef.current = Math.max(0, semenInMixerRef.current - semenInMixerRef.current * drainRate);
@@ -15489,14 +15576,16 @@ export default function App() {
               return nextScales;
             }
 
-            if (batchingPlantMode === 'SYSTEM_1') {
+            if (batchingPlantModeRef.current === 'SYSTEM_1') {
               setVibratorActiveSync(system1SandVib || system1StoneVib, true);
               flushRelaysToSerialRef.current(false);
-            } else if (batchingPlantMode === 'SYSTEM_2') {
-              const isSys2Dumping = pState.phase === 'draining' || bState.phase === 'draining';
+            } else if (batchingPlantModeRef.current === 'SYSTEM_2') {
+              const isPasirSys2Active = pState.phase === 'opening' || pState.phase === 'draining';
+              const isBatuSys2Active = bState.phase === 'opening' || bState.phase === 'draining';
+              const isSys2Dumping = isPasirSys2Active || isBatuSys2Active;
               const sys2RemainingKg =
-                (pState.phase === 'draining' ? nextScales.pasir.actual : 0) +
-                (bState.phase === 'draining' ? nextScales.batu.actual : 0);
+                (isPasirSys2Active ? nextScales.pasir.actual : 0) +
+                (isBatuSys2Active ? nextScales.batu.actual : 0);
               const sys2VibOn = stepSystem2Vibrator(isSys2Dumping, sys2RemainingKg);
               setVibratorActiveSync(sys2VibOn, true);
               flushRelaysToSerialRef.current(false);
@@ -16925,6 +17014,12 @@ export default function App() {
       } else if (data.type === 'TOGGLE_DEVICE') {
         const { deviceKey, valForce } = data;
         handleManualDeviceToggle(deviceKey, valForce);
+      } else if (data.type === 'MIXER_DOOR_OPEN') {
+        const pressed = data.valForce !== undefined ? Boolean(data.valForce) : (data.active !== undefined ? Boolean(data.active) : Boolean(data.pressed ?? true));
+        handleManualDeviceToggle('mixerDoorOpen', pressed);
+      } else if (data.type === 'MIXER_DOOR_CLOSE') {
+        const pressed = data.valForce !== undefined ? Boolean(data.valForce) : (data.active !== undefined ? Boolean(data.active) : Boolean(data.pressed ?? true));
+        handleManualDeviceToggle('mixerDoorClose', pressed);
       } else if (data.type === 'START_BATCH') {
         if (isRunningRef.current) return;
         const { recipeId, volume, mixingCycles, mode, pelanggan, lokasi, noKendaraan, sopir } = data;
@@ -17967,22 +18062,124 @@ export default function App() {
           )}
         </AnimatePresence>
 
-        {/* Batch Configuration Form Overlay */}
-        <AnimatePresence>
-          {isBatchConfigOpen && (
-            <BatchConfigModal
-              recipes={recipesList}
-              siloWeights={siloWeights}
-              jumlahSilo={jumlahSilo}
-              maxMixingCapacity={scaleCapacities.mixerMaxMixing}
-              onClose={() => setIsBatchConfigOpen(false)}
-              onConfirm={(config) => {
-                setIsBatchConfigOpen(false);
-                startBatch(config);
-              }}
-            />
-          )}
-        </AnimatePresence>
+        {/* Batch Configuration Form Overlay (instan tanpa AnimatePresence/blur agar tidak ngelag/buram saat Mulai Batching) */}
+        {isBatchConfigOpen && (
+          <BatchConfigModal
+            recipes={recipesList}
+            siloWeights={siloWeights}
+            jumlahSilo={jumlahSilo}
+            maxMixingCapacity={scaleCapacities.mixerMaxMixing}
+            onClose={() => setIsBatchConfigOpen(false)}
+            onConfirm={(config) => {
+              setIsBatchConfigOpen(false);
+              startBatch(config);
+            }}
+          />
+        )}
+
+        {/* Pengaturan Vibrator Hopper Aggregate (System 1 & System 2) */}
+        {isVibratorConfigOpen && (
+          <div
+            className="fixed inset-0 z-[1060] flex items-center justify-center p-3 bg-black/75 select-none"
+            onClick={() => setIsVibratorConfigOpen(false)}
+            onKeyDown={(e) => e.stopPropagation()}
+          >
+            <div
+              className="bg-[#0c111e] border border-amber-500/50 p-5 rounded-[10px] shadow-[0_20px_50px_rgba(0,0,0,0.85)] flex flex-col gap-4 w-full max-w-sm text-left"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between border-b border-slate-800 pb-2.5">
+                <div>
+                  <h3 className="text-[13.5px] font-sans font-black uppercase text-amber-400 tracking-wide">
+                    PENGATURAN VIBRATOR HOPPER
+                  </h3>
+                  <p className="text-[9.5px] font-mono text-slate-400 uppercase mt-0.5">
+                    HOPPER TIMBANGAN AGGREGATE ({batchingPlantMode === 'SYSTEM_2' ? 'SYSTEM 2' : 'SYSTEM 1'})
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsVibratorConfigOpen(false)}
+                  className="text-slate-400 hover:text-white p-1 cursor-pointer"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+
+              <div className="space-y-3">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                    Target Sisa Material (kg)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="10"
+                    value={draftVibTriggerKg}
+                    onChange={(e) => setDraftVibTriggerKg(e.target.value)}
+                    className="w-full h-9 bg-[#070b13] border border-slate-700 focus:border-amber-400 rounded px-3 text-sm font-mono font-bold text-white outline-none"
+                    placeholder="300"
+                  />
+                  <p className="text-[9.5px] text-slate-400 mt-1">
+                    Vibrator mulai ON saat sisa aggregate di hopper &le; angka kg ini.
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-bold text-emerald-300 mb-1">
+                      Durasi ON (detik)
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.5"
+                      value={draftVibOnSec}
+                      onChange={(e) => setDraftVibOnSec(e.target.value)}
+                      className="w-full h-9 bg-[#070b13] border border-slate-700 focus:border-emerald-400 rounded px-3 text-sm font-mono font-bold text-emerald-300 outline-none"
+                      placeholder="3"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-rose-300 mb-1">
+                      Durasi OFF (detik)
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.5"
+                      value={draftVibOffSec}
+                      onChange={(e) => setDraftVibOffSec(e.target.value)}
+                      className="w-full h-9 bg-[#070b13] border border-slate-700 focus:border-rose-400 rounded px-3 text-sm font-mono font-bold text-rose-300 outline-none"
+                      placeholder="1"
+                    />
+                  </div>
+                </div>
+
+                <div className="bg-[#070b13] border border-slate-800 rounded px-3 py-2 text-[10px] font-mono text-amber-300/90">
+                  Pola aktif: sisa &le; <strong>{Math.max(0, parseFloat(draftVibTriggerKg) || 0)} kg</strong> &rarr; ON <strong>{Math.max(0, parseFloat(draftVibOnSec) || 0)} dtk</strong> / OFF <strong>{Math.max(0, parseFloat(draftVibOffSec) || 0)} dtk</strong> berulang sampai 0 kg.
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setIsVibratorConfigOpen(false)}
+                  className="px-3.5 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold uppercase cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  onClick={saveVibratorConfigModal}
+                  className="px-4 py-1.5 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black uppercase cursor-pointer"
+                >
+                  Simpan
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Admin Login Modal Overlay */}
         <AnimatePresence>
@@ -19517,6 +19714,8 @@ export default function App() {
                   multiStageInfo={multiStageInfo}
                   todayProductionSummary={todayProductionSummary}
                   todayDateLabel={todayDateLabel}
+                  aggVibratorConfig={aggVibratorConfig}
+                  onOpenVibratorConfig={openVibratorConfigModal}
                 />
               </div>
 

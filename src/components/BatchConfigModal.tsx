@@ -1,6 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo } from "react";
 import { X, AlertTriangle, ChevronDown } from "lucide-react";
-import { motion } from "motion/react";
 import {
   DriverArmadaItem,
   loadDriverArmadaList,
@@ -365,12 +364,8 @@ export const BatchConfigModal: React.FC<BatchConfigModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-[1300] flex items-center justify-center p-4 bg-black/80 backdrop-blur-xs select-none">
-      <motion.div
-        initial={{ opacity: 0, scale: 0.95, y: 15 }}
-        animate={{ opacity: 1, scale: 1, y: 0 }}
-        exit={{ opacity: 0, scale: 0.95, y: 15 }}
-        transition={{ type: "spring", duration: 0.4 }}
+    <div className="fixed inset-0 z-[1300] flex items-center justify-center p-4 bg-black/75 select-none">
+      <div
         className="relative w-full max-w-[430px] h-[92vh] max-h-[820px] bg-[#0c111e] border border-slate-800 rounded-[8px] shadow-[0_20px_50px_rgba(0,0,0,0.8)] flex flex-col overflow-hidden text-left"
       >
         {/* Header */}
@@ -694,7 +689,7 @@ export const BatchConfigModal: React.FC<BatchConfigModalProps> = ({
             </button>
           )}
         </div>
-      </motion.div>
+      </div>
     </div>
   );
 };

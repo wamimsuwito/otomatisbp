@@ -15,7 +15,9 @@ interface RoundButtonProps {
   label: string;
   isActive: boolean;
   isDisabled: boolean;
-  onClick: () => void;
+  onClick?: () => void;
+  onPressStart?: () => void;
+  onPressEnd?: () => void;
   colorType?: "green" | "amber" | "red" | "blue";
 }
 
@@ -24,6 +26,8 @@ const RoundButton: React.FC<RoundButtonProps> = ({
   isActive, 
   isDisabled, 
   onClick, 
+  onPressStart,
+  onPressEnd,
   colorType = "green" 
 }) => {
   let ledBgClass = "bg-[#1f2533] border-slate-700 shadow-[inset_0_2px_4px_rgba(0,0,0,0.8)] text-slate-500";
@@ -45,14 +49,45 @@ const RoundButton: React.FC<RoundButtonProps> = ({
     }
   }
 
+  const holdPressedRef = useRef(false);
+  const isHoldMode = Boolean(onPressStart && onPressEnd);
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (!isHoldMode || isDisabled) return;
+    e.preventDefault();
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {}
+    if (!holdPressedRef.current) {
+      holdPressedRef.current = true;
+      onPressStart?.();
+    }
+  };
+
+  const handlePointerRelease = () => {
+    if (!isHoldMode) return;
+    if (holdPressedRef.current) {
+      holdPressedRef.current = false;
+      onPressEnd?.();
+    }
+  };
+
   return (
     <div className="flex flex-col items-center justify-center space-y-1 p-0.5 shrink-0 select-none">
       <button
+        type="button"
         disabled={isDisabled}
-        onClick={onClick}
-        className="relative w-11 h-11 sm:w-[48px] sm:h-[48px] rounded-full flex items-center justify-center transition-all focus:outline-none select-none active:scale-95 cursor-pointer 
+        onClick={isHoldMode ? undefined : onClick}
+        onPointerDown={handlePointerDown}
+        onPointerUp={handlePointerRelease}
+        onPointerCancel={handlePointerRelease}
+        onLostPointerCapture={handlePointerRelease}
+        onContextMenu={(e) => {
+          if (isHoldMode) e.preventDefault();
+        }}
+        className={`relative w-11 h-11 sm:w-[48px] sm:h-[48px] rounded-full flex items-center justify-center transition-all focus:outline-none select-none active:scale-95 cursor-pointer 
           border-[3px] border-slate-700 bg-slate-850 shadow-[1px_2px_4px_rgba(0,0,0,0.5),_inset_0_-1.5px_3px_rgba(0,0,0,0.4)]
-          disabled:cursor-not-allowed group"
+          disabled:cursor-not-allowed group ${isHoldMode ? 'touch-none' : ''}`}
       >
         {/* Inner Glowing Lamp Dome */}
         <div className={`w-7.5 h-7.5 sm:w-[32px] sm:h-[32px] rounded-full transition-all duration-200 relative overflow-hidden flex items-center justify-center ${ledBgClass} ${glowClass}`}>
@@ -931,19 +966,21 @@ export const TabletPage: React.FC = () => {
                   />
                 </div>
 
-                {/* Row 2: pintu mix buka (green/ON), pintu mix tutup (red/CLOSED) */}
+                {/* Row 2: pintu mix buka (tekan tahan ON, lepas OFF - aktif di Manual/Semi/Auto Pause) */}
                 <div className="flex justify-around items-center">
                   <RoundButton
                     label="pintu mix buka"
-                    isActive={deviceStates.mixerDoorPercent > 0}
-                    isDisabled={mode !== "CONTROL" || deviceStates.isAuto}
-                    onClick={() => sendToggleCommand('mixerDischargeGate', true)}
+                    isActive={!!deviceStates.mixerDoor1OpenActive || deviceStates.mixerDoorPercent > 0}
+                    isDisabled={mode !== "CONTROL" || (mainPlantIsAuto && !!deviceStates.isRunning && !deviceStates.isPaused)}
+                    onPressStart={() => sendToggleCommand('mixerDoorOpen', true)}
+                    onPressEnd={() => sendToggleCommand('mixerDoorOpen', false)}
                   />
                   <RoundButton
                     label="pintu mix tutup"
-                    isActive={deviceStates.mixerDoorPercent === 0}
-                    isDisabled={mode !== "CONTROL" || deviceStates.isAuto}
-                    onClick={() => sendToggleCommand('mixerDischargeGate', false)}
+                    isActive={!!deviceStates.mixerDoorClosingActive}
+                    isDisabled={mode !== "CONTROL" || (mainPlantIsAuto && !!deviceStates.isRunning && !deviceStates.isPaused)}
+                    onPressStart={() => sendToggleCommand('mixerDoorClose', true)}
+                    onPressEnd={() => sendToggleCommand('mixerDoorClose', false)}
                     colorType="red"
                   />
                 </div>
