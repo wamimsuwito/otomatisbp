@@ -1,0 +1,35 @@
+========================================================================
+  LISA BATCH PLANT HMI - LICENSE GENERATOR (PORTABLE FLASHDISK)
+========================================================================
+
+CARA MENYIMPAN KE FLASHDISK & MENJALANKAN DI LAPTOP LAIN:
+1. Copy SELURUH folder "license-generator" ini ke dalam Flashdisk Anda.
+   Pastikan 3 file berikut selalu berada di dalam 1 folder yang sama:
+   - Buka_License_Generator.bat
+   - Lisa_License_Generator.html
+   - KUNCI_RAHASIA_ADMIN.js  (RAHASIA! Jangan dibagikan ke siapa pun)
+
+2. Untuk menjalankan di laptop Windows mana saja (TANPA perlu internet
+   dan TANPA perlu install Node.js):
+   -> Klik 2x file "Buka_License_Generator.bat"
+      (atau klik 2x langsung file "Lisa_License_Generator.html").
+
+CARA MEMBUAT KODE LISENSI UNTUK KOMPUTER PLANT:
+1. Saat aplikasi "Lisa Batch Plant HMI" dibuka pertama kali di komputer
+   plant, layar Aktivasi Lisensi akan menampilkan "MACHINE ID", contoh:
+   LBP-A1B2-C3D4-E5F6-7890
+2. Minta operator/teknisi menyalin & mengirim Machine ID tersebut via WA.
+3. Buka "Buka_License_Generator.bat" dari flashdisk Anda.
+4. Tempel Machine ID tersebut, isi Nama Perusahaan / Plant, lalu pilih
+   masa aktif (1, 2, 3, 4, 5 tahun, custom tahun, atau Permanen).
+5. Klik "GENERATE KODE LISENSI", lalu salin kode dan kirimkan via WA.
+6. Operator cukup menempel (Paste) kode tersebut di aplikasi HMI lalu
+   klik "AKTIFKAN LISENSI".
+
+KEAMANAN:
+- Kode lisensi ditandatangani dengan kriptografi asimetris ECDSA P-256.
+- Jika kode disalin ke komputer lain, otomatis ditolak karena Machine ID
+  berbeda.
+- Jika tanggal expired atau nama plant diubah 1 huruf saja, tanda tangan
+  digital otomatis gagal verifikasi.
+========================================================================

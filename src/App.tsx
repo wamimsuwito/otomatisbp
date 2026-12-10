@@ -57,11 +57,22 @@ import {
 } from "./components/admin/DriverArmadaManagement";
 import { MoistureControlModal } from "./components/MoistureControlModal";
 import { QuarryAggregateModal } from "./components/QuarryAggregateModal";
+import { ThemeSwitcherButton } from "./components/ThemeSwitcherButton";
 import { webSerialService, SerialStatus } from "./lib/webSerial";
 import { scaleIndicatorService, ScaleChannel, ScaleChannelState } from "./lib/scaleIndicatorService";
 import { loadRelayConfig } from "./components/admin/relay-config/ConfigState";
 import { queueForCloudSync } from "./lib/syncService";
 import { buildPlantCloudSnapshot, pushPlantCloudSnapshot } from "./lib/cloudMonitoring";
+import {
+  DEFAULT_TELEGRAM_BOT_CONFIG,
+  TelegramBotConfig as TelegramBotConfigState,
+  TelegramIncomingCommand,
+  loadTelegramBotConfig,
+  matchRecipeByTelegramQuery,
+  parseTelegramCommand,
+  sendTelegramReply,
+  subscribeSimulatedTelegramCommands,
+} from "./lib/telegramBotService";
 import { archiveCompletedBatches, archiveBatchCustomerAmendment, syncMasterSnapshotToArchive } from "./lib/archiveStorage";
 import {
   MaterialCycleState,
@@ -1597,7 +1608,7 @@ const ScadaDiagram = ({
   return (
     <div
       ref={scadaContainerRef}
-      className="w-full h-full flex items-center justify-center bg-[#05080c] overflow-hidden lg:overflow-visible rounded-[4px] relative"
+      className="hmi-scada-canvas w-full h-full flex items-center justify-center bg-[#05080c] overflow-hidden lg:overflow-visible rounded-[4px] relative"
     >
       <svg 
         viewBox="45 -30 1085 640" 
@@ -5339,6 +5350,9 @@ const TopCompanyHeader = ({
           </button>
         )}
 
+        {/* Pilih Tema Tampilan HMI (1 klik langsung ganti, tanpa perlu login Admin) */}
+        <ThemeSwitcherButton />
+
         {/* Notification Badge */}
         <div className="relative p-1 bg-slate-800/80 hover:bg-slate-700 rounded-full cursor-pointer text-slate-300 shrink-0">
           <Bell size={12} />
@@ -6742,6 +6756,183 @@ export default function App() {
   
   // Numerical monitors & counters
   const [compressorActive, setCompressorActive] = useState(false);
+  const compressorActiveRef = useRef<boolean>(false);
+  compressorActiveRef.current = compressorActive;
+  const mixerShaftActiveRef = useRef<boolean>(false);
+  mixerShaftActiveRef.current = mixerShaftActive;
+
+  // Staggered Soft-Start Mode AUTO (Jeda 5 detik: Kompresor -> Mixer -> Silo Semen -> Konveyor Atas)
+  // Menghindari lonjakan arus berat saat start awal; otomatis melewati motor yang sudah dalam posisi ON.
+  type AutoStaggerStep = 'COMPRESSOR' | 'MIXER' | 'SEMEN' | 'CONVEYOR_UPPER';
+  const AUTO_STAGGER_DELAY_MS = 5000;
+  const autoStaggerSemenAllowedRef = useRef<boolean>(true);
+  const autoStaggerCompleteRef = useRef<boolean>(true);
+  const autoStaggerTimerRef = useRef<number | null>(null);
+  const [autoStaggerStatus, setAutoStaggerStatus] = useState<{
+    currentStepLabel: string;
+    nextStepLabel: string | null;
+    nextCountdownSec: number;
+    stepIndex: number;
+    totalSteps: number;
+  } | null>(null);
+
+  const clearAutoStaggerStart = () => {
+    if (autoStaggerTimerRef.current !== null) {
+      window.clearInterval(autoStaggerTimerRef.current);
+      autoStaggerTimerRef.current = null;
+    }
+    autoStaggerSemenAllowedRef.current = true;
+    autoStaggerCompleteRef.current = true;
+    setAutoStaggerStatus(null);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (autoStaggerTimerRef.current !== null) {
+        window.clearInterval(autoStaggerTimerRef.current);
+        autoStaggerTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const beginAutoStaggerStart = (needsSemen: boolean) => {
+    if (autoStaggerTimerRef.current !== null) {
+      window.clearInterval(autoStaggerTimerRef.current);
+      autoStaggerTimerRef.current = null;
+    }
+
+    const labelMap: Record<AutoStaggerStep, string> = {
+      COMPRESSOR: 'KOMPRESOR',
+      MIXER: 'MIXER',
+      SEMEN: 'SILO SEMEN',
+      CONVEYOR_UPPER: 'KONVEYOR ATAS',
+    };
+
+    const queue: AutoStaggerStep[] = [];
+    if (!compressorActiveRef.current) queue.push('COMPRESSOR');
+    if (!mixerShaftActiveRef.current) queue.push('MIXER');
+    if (needsSemen) queue.push('SEMEN');
+    if (!conveyorUpperActiveRef.current) queue.push('CONVEYOR_UPPER');
+
+    if (queue.length === 0) {
+      autoStaggerSemenAllowedRef.current = true;
+      autoStaggerCompleteRef.current = true;
+      setAutoStaggerStatus(null);
+      return;
+    }
+
+    autoStaggerSemenAllowedRef.current = !queue.includes('SEMEN');
+    autoStaggerCompleteRef.current = false;
+
+    const executeStep = (step: AutoStaggerStep, idx: number, total: number, nextStep: AutoStaggerStep | null) => {
+      if (step === 'COMPRESSOR') {
+        compressorActiveRef.current = true;
+        setCompressorActive(true);
+        relayActuatorSnapshotRef.current = {
+          ...relayActuatorSnapshotRef.current,
+          compressorActive: true,
+        };
+        flushRelaysToSerialRef.current(false);
+      } else if (step === 'MIXER') {
+        mixerShaftActiveRef.current = true;
+        setMixerShaftActive(true);
+        relayActuatorSnapshotRef.current = {
+          ...relayActuatorSnapshotRef.current,
+          mixerShaftActive: true,
+        };
+        flushRelaysToSerialRef.current(false);
+      } else if (step === 'SEMEN') {
+        autoStaggerSemenAllowedRef.current = true;
+      } else if (step === 'CONVEYOR_UPPER') {
+        setConveyorUpperActiveSync(true);
+      }
+
+      const nextNote = nextStep ? ` (Jeda 5 dtk → ${labelMap[nextStep]})` : ' (Semua motor siap)';
+      setRelayLogs((l) => [
+        {
+          id: 'STAG-' + Math.random().toString(36).substring(7).toUpperCase(),
+          timestamp: new Date(),
+          message: `[SOFT-START AUTO ${idx + 1}/${total}] ${labelMap[step]} ON${nextNote}`,
+          type: 'info',
+        },
+        ...l,
+      ]);
+    };
+
+    // Jalankan tahap pertama langsung pada T = 0 detik
+    let currentIdx = 0;
+    executeStep(queue[0], 0, queue.length, queue[1] ?? null);
+
+    if (queue.length === 1) {
+      autoStaggerCompleteRef.current = true;
+      setAutoStaggerStatus(null);
+      return;
+    }
+
+    let stepElapsedMs = 0;
+    setAutoStaggerStatus({
+      currentStepLabel: labelMap[queue[0]],
+      nextStepLabel: labelMap[queue[1]],
+      nextCountdownSec: Math.ceil(AUTO_STAGGER_DELAY_MS / 1000),
+      stepIndex: 1,
+      totalSteps: queue.length,
+    });
+
+    autoStaggerTimerRef.current = window.setInterval(() => {
+      if (!isRunningRef.current) {
+        clearAutoStaggerStart();
+        return;
+      }
+      if (isPausedRef.current) {
+        return; // Jeda otomatis saat operator menekan Pause
+      }
+
+      stepElapsedMs += 200;
+      if (stepElapsedMs >= AUTO_STAGGER_DELAY_MS) {
+        stepElapsedMs = 0;
+        currentIdx += 1;
+        const step = queue[currentIdx];
+        const nextStep = queue[currentIdx + 1] ?? null;
+        if (step) {
+          executeStep(step, currentIdx, queue.length, nextStep);
+        }
+        if (!nextStep) {
+          if (autoStaggerTimerRef.current !== null) {
+            window.clearInterval(autoStaggerTimerRef.current);
+            autoStaggerTimerRef.current = null;
+          }
+          autoStaggerSemenAllowedRef.current = true;
+          autoStaggerCompleteRef.current = true;
+          setAutoStaggerStatus(null);
+        } else {
+          setAutoStaggerStatus({
+            currentStepLabel: labelMap[step],
+            nextStepLabel: labelMap[nextStep],
+            nextCountdownSec: Math.ceil(AUTO_STAGGER_DELAY_MS / 1000),
+            stepIndex: currentIdx + 1,
+            totalSteps: queue.length,
+          });
+        }
+      } else {
+        const nextStep = queue[currentIdx + 1] ?? null;
+        if (nextStep) {
+          const remSec = Math.max(1, Math.ceil((AUTO_STAGGER_DELAY_MS - stepElapsedMs) / 1000));
+          setAutoStaggerStatus((prev) =>
+            prev && prev.nextCountdownSec === remSec && prev.stepIndex === currentIdx + 1
+              ? prev
+              : {
+                  currentStepLabel: labelMap[queue[currentIdx]],
+                  nextStepLabel: labelMap[nextStep],
+                  nextCountdownSec: remSec,
+                  stepIndex: currentIdx + 1,
+                  totalSteps: queue.length,
+                }
+          );
+        }
+      }
+    }, 200);
+  };
+
   const [vibratorActive, setVibratorActive] = useState(false);
   const vibratorActiveRef = useRef(false);
   const setVibratorActiveSync = (val: boolean, deferFlush = false) => {
@@ -7652,6 +7843,228 @@ export default function App() {
 
   const [isTruckPresent, setIsTruckPresent] = useState<boolean>(false);
   const [driverBtnPressed, setDriverBtnPressed] = useState<boolean>(false);
+
+  // --- BOT TELEGRAM TERINTEGRASI (PRE-START KOMPRESOR + INTERLOCK TRUK DUMPING-1) ---
+  const airPressureRef = useRef<number>(airPressure);
+  airPressureRef.current = airPressure;
+
+  const [telegramConfig, setTelegramConfig] = useState<TelegramBotConfigState>(DEFAULT_TELEGRAM_BOT_CONFIG);
+  const telegramConfigRef = useRef<TelegramBotConfigState>(telegramConfig);
+  telegramConfigRef.current = telegramConfig;
+
+  type TelegramPreStartState = {
+    chatId: string;
+    senderName: string;
+    isLocalSimulation?: boolean;
+    recipe: Recipe;
+    volume: number;
+    mixingCycles: number;
+    slump: string;
+    siloSemen: string;
+    siloNumber: number;
+    mixingTime: number;
+    startedAtMs: number;
+    minPressurePsi: number;
+    preWarningSec: number;
+    compressorTimeoutMin: number;
+  };
+
+  type ActiveTelegramOrder = {
+    chatId: string;
+    senderName: string;
+    isLocalSimulation?: boolean;
+    recipeName: string;
+    slump: string;
+    volume: number;
+    mixingCycles: number;
+    siloSemen: string;
+    startedAtStr: string;
+    confirmedForDump1: boolean;
+    confirmSource: 'RFID' | 'BUTTON' | 'HMI' | null;
+    waitingDumpSinceMs: number | null;
+    waitAlertSent: boolean;
+  };
+
+  const [telegramPreStart, setTelegramPreStart] = useState<TelegramPreStartState | null>(null);
+  const telegramPreStartRef = useRef<TelegramPreStartState | null>(null);
+  telegramPreStartRef.current = telegramPreStart;
+
+  const [telegramPreStartAlarmOn, setTelegramPreStartAlarmOn] = useState<boolean>(false);
+  const [telegramPreStartElapsedSec, setTelegramPreStartElapsedSec] = useState<number>(0);
+
+  const activeTelegramOrderRef = useRef<ActiveTelegramOrder | null>(null);
+  const [activeTelegramOrderUi, setActiveTelegramOrderUi] = useState<ActiveTelegramOrder | null>(null);
+  const [waitingTelegramTruckConfirm, setWaitingTelegramTruckConfirm] = useState<boolean>(false);
+  const [waitingTelegramTruckSec, setWaitingTelegramTruckSec] = useState<number>(0);
+  const [telegramWaitHornActive, setTelegramWaitHornActive] = useState<boolean>(false);
+  const telegramWaitHornTimersRef = useRef<number[]>([]);
+  const startBatchRef = useRef<any>(null);
+
+  const sendTelegramAlarmToArduino = (mode: boolean | 'OFF' | 'BLINK' | 'SOLID') => {
+    if (webSerialService.getStatus() === 'CONNECTED') {
+      if (mode === 'SOLID') {
+        webSerialService.sendCommand('TG_ALARM:SOLID');
+      } else if (mode === 'BLINK' || mode === true) {
+        webSerialService.sendCommand('TG_ALARM:ON');
+      } else {
+        webSerialService.sendCommand('TG_ALARM:OFF');
+      }
+    }
+  };
+
+  type TelegramUtilityState = {
+    mode: 'WARMUP' | 'CLEANING';
+    chatId: string;
+    senderName: string;
+    isLocalSimulation?: boolean;
+    phase: string;
+    phaseLabel: string;
+    startedAtMs: number;
+    phaseStartedAtMs: number;
+    mixerStartedAtMs: number | null;
+    alarmOn: boolean;
+    stepNumber: number;
+    totalSteps: number;
+    countdownSec: number;
+    waterTargetKg: number;
+    waterCurrentKg: number;
+  };
+
+  const [telegramUtility, setTelegramUtility] = useState<TelegramUtilityState | null>(null);
+  const telegramUtilityRef = useRef<TelegramUtilityState | null>(null);
+  telegramUtilityRef.current = telegramUtility;
+
+  const stopAllTelegramUtilityOutputs = () => {
+    sendTelegramAlarmToArduino('OFF');
+    setValveWaterActive(false);
+    setGateWaterHopperOpenSync(false, true);
+    setMixerDoor1OpenActive(false);
+    setMixerDoor2OpenActive(false);
+    setMixerDoor3OpenActive(false);
+    setMixerDoorClosingActive(false);
+    setConcreteDischargeActive(false);
+    setMixerDoorPercent(0);
+    setMixerDoorStateText('CLOSED');
+    setConveyorUpperActiveSync(false, true);
+    conveyorBottomActiveRef.current = false;
+    setConveyorBottomActive(false);
+    setMixerShaftActive(false);
+    setCompressorActive(false);
+    setScalesSync((prev) => ({
+      ...prev,
+      air: { ...prev.air, isActive: false },
+    }));
+    relayActuatorSnapshotRef.current = {
+      ...relayActuatorSnapshotRef.current,
+      mixerShaftActive: false,
+      compressorActive: false,
+      valveWaterActive: false,
+      mixerDoor1OpenActive: false,
+      mixerDoor2OpenActive: false,
+      mixerDoor3OpenActive: false,
+      mixerDoorClosingActive: false,
+    };
+    flushRelaysToSerialRef.current(false);
+  };
+
+  const stopTelegramUtility = (reasonText?: string, notifyTelegram = true, isCompleted = false) => {
+    const util = telegramUtilityRef.current;
+    if (!util) return;
+    telegramUtilityRef.current = null;
+    setTelegramUtility(null);
+    stopAllTelegramUtilityOutputs();
+    if (!isRunningRef.current) {
+      setProductionState(isCompleted ? 'COMPLETE' : 'IDLE');
+      setMixerStatusText(
+        isCompleted
+          ? util.mode === 'WARMUP'
+            ? 'PEMANASAN MESIN SELESAI'
+            : 'CUCI MIXER SELESAI'
+          : 'SYSTEM READY'
+      );
+    }
+    setRelayLogs((l) => [
+      {
+        id: (util.mode === 'WARMUP' ? 'TG-WRM-' : 'TG-CLN-') + Math.random().toString(36).substring(7).toUpperCase(),
+        timestamp: new Date(),
+        message: `[TELEGRAM ${util.mode === 'WARMUP' ? 'PEMANASAN' : 'CUCI MIXER'}] ${reasonText || 'Dihentikan.'}`,
+        type: isCompleted ? 'done' : 'warn',
+      },
+      ...l,
+    ]);
+    if (notifyTelegram && reasonText) {
+      sendTelegramReply(util.chatId, reasonText, util.isLocalSimulation);
+    }
+  };
+
+  const clearTelegramWaitHornTimers = () => {
+    telegramWaitHornTimersRef.current.forEach((id) => window.clearTimeout(id));
+    telegramWaitHornTimersRef.current = [];
+    setTelegramWaitHornActive(false);
+    if (klaksonTimeoutRef.current !== null) {
+      window.clearTimeout(klaksonTimeoutRef.current);
+      klaksonTimeoutRef.current = null;
+    }
+    setKlaksonActive(false);
+  };
+
+  const confirmTelegramTruckReady = (source: 'RFID' | 'BUTTON' | 'HMI', detail?: string) => {
+    const order = activeTelegramOrderRef.current;
+    if (!order || order.confirmedForDump1) return;
+    order.confirmedForDump1 = true;
+    order.confirmSource = source;
+    order.waitingDumpSinceMs = null;
+    setActiveTelegramOrderUi({ ...order });
+    setWaitingTelegramTruckConfirm(false);
+    setWaitingTelegramTruckSec(0);
+    clearTelegramWaitHornTimers();
+    const labelMap = {
+      RFID: 'Kartu RFID',
+      BUTTON: 'Tombol Fisik Pin A5',
+      HMI: 'Tombol Konfirmasi HMI',
+    };
+    setRelayLogs((l) => [
+      {
+        id: 'TG-OK-' + Math.random().toString(36).substring(7).toUpperCase(),
+        timestamp: new Date(),
+        message: `[TELEGRAM TRUK SIAP] Konfirmasi Dumping-1 diterima via ${labelMap[source]}${detail ? ` (${detail})` : ''}. Pintu mixer diizinkan buka!`,
+        type: 'done',
+      },
+      ...l,
+    ]);
+  };
+
+  const cancelTelegramPreStart = (reasonText?: string, notifyTelegram = true) => {
+    const ps = telegramPreStartRef.current;
+    if (!ps) return;
+    telegramPreStartRef.current = null;
+    setTelegramPreStart(null);
+    setTelegramPreStartAlarmOn(false);
+    setTelegramPreStartElapsedSec(0);
+    sendTelegramAlarmToArduino(false);
+    if (!isRunningRef.current) {
+      setCompressorActive(false);
+      relayActuatorSnapshotRef.current = {
+        ...relayActuatorSnapshotRef.current,
+        compressorActive: false,
+      };
+      flushRelaysToSerialRef.current(false);
+      setProductionState('IDLE');
+      setMixerStatusText('SYSTEM READY');
+    }
+    setRelayLogs((l) => [
+      {
+        id: 'TG-CAN-' + Math.random().toString(36).substring(7).toUpperCase(),
+        timestamp: new Date(),
+        message: `[TELEGRAM PRE-START BATAL] ${reasonText || 'Dibatalkan.'}`,
+        type: 'warn',
+      },
+      ...l,
+    ]);
+    if (notifyTelegram && reasonText) {
+      sendTelegramReply(ps.chatId, reasonText, ps.isLocalSimulation);
+    }
+  };
 
   const updateTanpaOperator = (val: boolean) => {
     setTanpaOperator(val);
@@ -10119,8 +10532,25 @@ export default function App() {
     noKendaraan: string;
     sopir: string;
     modeOverride?: 'MANUAL' | 'SEMI_AUTO' | 'AUTO';
+    fromTelegram?: boolean;
   }) => {
     if (isRunningRef.current || isRunning) return;
+    if (telegramUtilityRef.current) {
+      setAlarmMessage(
+        `Tidak dapat memulai produksi: Plant sedang menjalankan ${
+          telegramUtilityRef.current.mode === 'WARMUP' ? 'Pemanasan Mesin' : 'Cuci Mixer'
+        } dari Bot Telegram. Hentikan proses tersebut terlebih dahulu.`
+      );
+      return;
+    }
+
+    // Jika batch dimulai manual dari layar HMI (bukan Telegram), pastikan interlock Telegram tidak aktif
+    if (!config.fromTelegram) {
+      activeTelegramOrderRef.current = null;
+      setActiveTelegramOrderUi(null);
+      setWaitingTelegramTruckConfirm(false);
+      setWaitingTelegramTruckSec(0);
+    }
 
     const effectiveMode = config.modeOverride ?? batchingModeRef.current;
     if (config.modeOverride && batchingModeRef.current !== config.modeOverride) {
@@ -10132,7 +10562,8 @@ export default function App() {
     }
 
     // Safety checks: Block batching if compressor air pressure is below safety threshold
-    if (pressureLimitEnabled && airPressure < minAirPressure) {
+    // (Untuk order Telegram, batas tekanan angin sudah divalidasi oleh tahap Pre-Start Bot Telegram)
+    if (!config.fromTelegram && pressureLimitEnabled && airPressure < minAirPressure) {
       setAlarmMessage(`BATCHING PROSES DIBATALKAN: Tekanan angin kompresor (${airPressure.toFixed(1)} PSI) di bawah batas minimum yang diatur (${minAirPressure.toFixed(1)} PSI)! Tunggu hingga angin cukup.`);
       return;
     }
@@ -10630,9 +11061,6 @@ export default function App() {
     setMixerDoorStateText("CLOSED");
     setDischargeTimeSec(0);
     setConcreteDischargeActive(false);
-    setMixerShaftActive(true);
-    setCompressorActive(true);
-    setConveyorUpperActiveSync(true); // turn on main belt feeder immediately at start
     setBatchProgress(0);
     setMixerOccupied(false);
 
@@ -10693,16 +11121,12 @@ export default function App() {
       {
         id: 'START-' + Math.random().toString(36).substring(7).toUpperCase(),
         timestamp: new Date(),
-        message: "PRODUCTION START",
-        type: 'info'
-      },
-      {
-        id: 'TOP-ON-' + Math.random().toString(36).substring(7).toUpperCase(),
-        timestamp: new Date(),
-        message: "TOP CONVEYOR ON",
+        message: "PRODUCTION START (SOFT-START AUTO 5s)",
         type: 'info'
       }
     ]);
+    // Mulai urutan bertahap motor berat: Kompresor -> Mixer -> Silo Semen -> Konveyor Atas (jeda 5 detik)
+    beginAutoStaggerStart(fullTargets.semen > 0);
     setGatePasir1SiloOpen(false);
     setGatePasir2SiloOpen(false);
     setGateBatu1SiloOpen(false);
@@ -11532,9 +11956,39 @@ export default function App() {
       clearInterval(simIntervalRef.current);
       simIntervalRef.current = null;
     }
+
+    // Bersihkan status Soft-Start AUTO & Bot Telegram Pre-Start / Utilitas / Interlock Truk saat sistem dihentikan
+    clearAutoStaggerStart();
+    clearTelegramWaitHornTimers();
+    setWaitingTelegramTruckConfirm(false);
+    setWaitingTelegramTruckSec(0);
+    if (telegramPreStartRef.current) {
+      sendTelegramAlarmToArduino('OFF');
+      telegramPreStartRef.current = null;
+      setTelegramPreStart(null);
+      setTelegramPreStartAlarmOn(false);
+      setTelegramPreStartElapsedSec(0);
+    }
+    if (telegramUtilityRef.current) {
+      sendTelegramAlarmToArduino('OFF');
+      telegramUtilityRef.current = null;
+      setTelegramUtility(null);
+      setCompressorActive(false);
+    }
+    activeTelegramOrderRef.current = null;
+    setActiveTelegramOrderUi(null);
   };
 
   const emergencyStop = () => {
+    const activeTgForAlert =
+      activeTelegramOrderRef.current || telegramPreStartRef.current || telegramUtilityRef.current;
+    if (activeTgForAlert) {
+      sendTelegramReply(
+        activeTgForAlert.chatId,
+        `🚨 EMERGENCY STOP AKTIF!\nProses produksi / pemanasan / cuci mixer dihentikan seketika demi keselamatan. Periksa kondisi lapangan sebelum memulai ulang.`,
+        activeTgForAlert.isLocalSimulation
+      );
+    }
     stopBatch();
     playKlakson(600);
     setLogs(prev => [{
@@ -11559,6 +12013,1027 @@ export default function App() {
       quarryBatu2: quarryBatu2Ref.current
     }, ...prev]);
   };
+
+  // Pastikan ref startBatch selalu merujuk ke fungsi terbaru
+  startBatchRef.current = startBatch;
+
+  // Muat konfigurasi Bot Telegram & dengarkan perubahan dari menu Admin -> Bot Telegram
+  useEffect(() => {
+    let mounted = true;
+    loadTelegramBotConfig().then((res) => {
+      if (mounted && res?.config) {
+        setTelegramConfig(res.config);
+      }
+    });
+    const onCfgChanged = (e: Event) => {
+      const custom = e as CustomEvent<TelegramBotConfigState>;
+      if (custom.detail) {
+        setTelegramConfig(custom.detail);
+      }
+    };
+    window.addEventListener('lisa-telegram-config-changed', onCfgChanged);
+    return () => {
+      mounted = false;
+      window.removeEventListener('lisa-telegram-config-changed', onCfgChanged);
+    };
+  }, []);
+
+  // Handler perintah masuk dari Bot Telegram (Electron IPC + Uji Simulasi Lokal)
+  const handleTelegramCommandRef = useRef<(cmd: TelegramIncomingCommand) => void>(() => {});
+  handleTelegramCommandRef.current = (cmd: TelegramIncomingCommand) => {
+    if (!cmd || !cmd.text) return;
+    const parsed = parseTelegramCommand(cmd.text);
+
+    if (parsed.kind === 'STATUS') {
+      const ps = telegramPreStartRef.current;
+      const ord = activeTelegramOrderRef.current;
+      const util = telegramUtilityRef.current;
+      let statusLine = 'IDLE (Siap menerima perintah)';
+      if (util) {
+        const modeTitle = util.mode === 'WARMUP' ? 'PEMANASAN MESIN' : 'CUCI MIXER';
+        statusLine = `${modeTitle} — ${util.phaseLabel} (Tahap ${util.stepNumber}/${util.totalSteps}${
+          util.countdownSec > 0 ? `, sisa ~${util.countdownSec} dtk` : ''
+        })`;
+      } else if (ps) {
+        statusLine = `PRE-START KOMPRESOR (${airPressureRef.current.toFixed(1)} / ${ps.minPressurePsi} PSI)`;
+      } else if (waitingTelegramTruckConfirm) {
+        statusLine = `MENUNGGU KONFIRMASI TRUK DUMPING-1 (${waitingTelegramTruckSec} dtk)`;
+      } else if (isRunningRef.current) {
+        statusLine = `PRODUKSI BERJALAN (${productionState})`;
+      }
+      const msg =
+        `📊 STATUS PLANT (${batchingPlantName || batchingPlantCode})\n` +
+        `• Mode Operasi: ${operationModeRef.current}\n` +
+        `• Status: ${statusLine}\n` +
+        `• Tekanan Kompresor: ${airPressureRef.current.toFixed(1)} PSI\n` +
+        `• Silo Terakhir: ${activeSiloSemenRef.current || 'Silo 1'}` +
+        (ord ? `\n• Order Aktif: ${ord.recipeName} | ${ord.volume} m³ | Slump ${formatPrintoutSlump(ord.slump)}` : '');
+      sendTelegramReply(cmd.chatId, msg, cmd.isLocalSimulation);
+      return;
+    }
+
+    if (parsed.kind === 'CANCEL') {
+      if (telegramUtilityRef.current) {
+        const isWarmup = telegramUtilityRef.current.mode === 'WARMUP';
+        stopTelegramUtility(
+          `🛑 Proses ${isWarmup ? 'PEMANASAN MESIN' : 'CUCI MIXER'} dihentikan oleh ${cmd.senderName}. Semua mesin, alarm & katup telah dimatikan.`,
+          true,
+          false
+        );
+      } else if (telegramPreStartRef.current) {
+        cancelTelegramPreStart(
+          `🛑 Perintah Pre-Start dibatalkan oleh ${cmd.senderName}. Kompresor dan alarm pre-start dimatikan.`,
+          true
+        );
+      } else if (isRunningRef.current) {
+        sendTelegramReply(
+          cmd.chatId,
+          `⚠️ Proses mixing beton sudah berjalan dan tidak dapat dibatalkan lewat chat. Gunakan tombol STOP / Emergency di HMI bila darurat.`,
+          cmd.isLocalSimulation
+        );
+      } else {
+        sendTelegramReply(
+          cmd.chatId,
+          `ℹ️ Tidak ada proses pemanasan, cuci mixer, atau pre-start yang sedang aktif.`,
+          cmd.isLocalSimulation
+        );
+      }
+      return;
+    }
+
+    if (parsed.kind === 'WARMUP') {
+      if (isRunningRef.current || telegramPreStartRef.current || telegramUtilityRef.current) {
+        sendTelegramReply(
+          cmd.chatId,
+          `⚠️ Plant sedang sibuk menjalankan proses lain. Tunggu selesai atau kirim "stop" terlebih dahulu.`,
+          cmd.isLocalSimulation
+        );
+        return;
+      }
+      const now = Date.now();
+      const nextUtil: TelegramUtilityState = {
+        mode: 'WARMUP',
+        chatId: cmd.chatId,
+        senderName: cmd.senderName,
+        isLocalSimulation: cmd.isLocalSimulation,
+        phase: 'WARMUP_ALARM',
+        phaseLabel: 'Alarm Peringatan ON (5 dtk)',
+        startedAtMs: now,
+        phaseStartedAtMs: now,
+        mixerStartedAtMs: null,
+        alarmOn: true,
+        stepNumber: 1,
+        totalSteps: 5,
+        countdownSec: 5,
+        waterTargetKg: 0,
+        waterCurrentKg: 0,
+      };
+      telegramUtilityRef.current = nextUtil;
+      setTelegramUtility(nextUtil);
+      sendTelegramAlarmToArduino('SOLID');
+      setProductionState('PEMANASAN MESIN (TELEGRAM)');
+      setMixerStatusText('PEMANASAN: ALARM ON 5 DETIK...');
+      setRelayLogs((l) => [
+        {
+          id: 'TG-WRM-ST-' + Math.random().toString(36).substring(7).toUpperCase(),
+          timestamp: new Date(),
+          message: `[TELEGRAM PEMANASAN] Dimulai oleh ${cmd.senderName} (${operationModeRef.current}). Alarm ON 5 dtk -> Mixer/Kompresor -> Konveyor Atas -> Konveyor Bawah (Total 3 menit).`,
+          type: 'info',
+        },
+        ...l,
+      ]);
+      sendTelegramReply(
+        cmd.chatId,
+        `🔥 PEMANASAN MESIN DIMULAI (${operationModeRef.current})\n` +
+          `━━━━━━━━━━━━━━━━━━━━\n` +
+          `1. Alarm peringatan ON 5 detik\n` +
+          `2. Mixer & Kompresor ON (mulai hitungan 3 menit)\n` +
+          `3. Jeda 5 dtk → Kompresor ON\n` +
+          `4. Jeda 5 dtk → Konveyor Atas ON\n` +
+          `5. Jeda 5 dtk → Konveyor Bawah ON\n` +
+          `6. Otomatis semua OFF setelah 3 menit sejak Mixer ON.\n\n` +
+          `Ketik "stop" kapan saja untuk menghentikan pemanasan.`,
+        cmd.isLocalSimulation
+      );
+      return;
+    }
+
+    if (parsed.kind === 'CLEANING') {
+      if (isRunningRef.current || telegramPreStartRef.current || telegramUtilityRef.current) {
+        sendTelegramReply(
+          cmd.chatId,
+          `⚠️ Plant sedang sibuk menjalankan proses lain. Tunggu selesai atau kirim "stop" terlebih dahulu.`,
+          cmd.isLocalSimulation
+        );
+        return;
+      }
+      const now = Date.now();
+      const nextUtil: TelegramUtilityState = {
+        mode: 'CLEANING',
+        chatId: cmd.chatId,
+        senderName: cmd.senderName,
+        isLocalSimulation: cmd.isLocalSimulation,
+        phase: 'CLEAN_ALARM',
+        phaseLabel: 'Alarm Peringatan ON (5 dtk)',
+        startedAtMs: now,
+        phaseStartedAtMs: now,
+        mixerStartedAtMs: null,
+        alarmOn: true,
+        stepNumber: 1,
+        totalSteps: 15,
+        countdownSec: 5,
+        waterTargetKg: 400,
+        waterCurrentKg: Math.round(scalesRef.current.air.actual || 0),
+      };
+      telegramUtilityRef.current = nextUtil;
+      setTelegramUtility(nextUtil);
+      sendTelegramAlarmToArduino('SOLID');
+      setProductionState('CUCI MIXER OTOMATIS (TELEGRAM)');
+      setMixerStatusText('CUCI MIXER: ALARM ON 5 DETIK...');
+      setRelayLogs((l) => [
+        {
+          id: 'TG-CLN-ST-' + Math.random().toString(36).substring(7).toUpperCase(),
+          timestamp: new Date(),
+          message: `[TELEGRAM CUCI MIXER] Dimulai oleh ${cmd.senderName} (${operationModeRef.current}). Siklus otomatis 2x bilas air @ 400 liter.`,
+          type: 'info',
+        },
+        ...l,
+      ]);
+      sendTelegramReply(
+        cmd.chatId,
+        `🧼 CUCI MIXER OTOMATIS DIMULAI (${operationModeRef.current})\n` +
+          `━━━━━━━━━━━━━━━━━━━━\n` +
+          `• Alarm ON 5 dtk → Kompresor ON (tanpa cek PSI)\n` +
+          `• Jeda 5 dtk → Mixer ON + Tutup Pintu 5 dtk → Jeda 30 dtk\n` +
+          `• Bilas 1: Timbang Air 400 L → Dump ke Mixer → Timbang Air ke-2 (400 L)\n` +
+          `• Kuras 1: Buka Pintu 5 dtk → Diam 30 dtk → Tutup Pintu 5 dtk\n` +
+          `• Bilas 2: Pintu tertutup → Dump Air ke-2 (400 L) → Bilas 30 dtk\n` +
+          `• Kuras 2: Buka Pintu 5 dtk → Diam 30 dtk → Tutup Pintu 5 dtk → Semua OFF\n\n` +
+          `Ketik "stop" kapan saja jika ingin menghentikan.`,
+        cmd.isLocalSimulation
+      );
+      return;
+    }
+
+    if (parsed.kind === 'INVALID') {
+      sendTelegramReply(cmd.chatId, `❌ ${parsed.error}`, cmd.isLocalSimulation);
+      return;
+    }
+
+    // parsed.kind === 'LOADING'
+    if (isRunningRef.current || telegramPreStartRef.current || telegramUtilityRef.current) {
+      sendTelegramReply(
+        cmd.chatId,
+        `⚠️ Plant sedang sibuk menjalankan proses produksi / pemanasan / cuci mixer. Tunggu hingga selesai atau kirim "stop".`,
+        cmd.isLocalSimulation
+      );
+      return;
+    }
+
+    const latestRecipes = loadLatestRecipesFromStorage();
+    const matchedRecipe = matchRecipeByTelegramQuery(parsed.recipeQuery, latestRecipes);
+    if (!matchedRecipe) {
+      const sampleNames = latestRecipes.slice(0, 12).map((r) => r.name).join(', ');
+      sendTelegramReply(
+        cmd.chatId,
+        `❌ Mutu "${parsed.recipeQuery}" tidak ditemukan di daftar Job Mix Formula (JMF).\nMutu tersedia: ${sampleNames || '-'}`,
+        cmd.isLocalSimulation
+      );
+      return;
+    }
+
+    // Tentukan Silo Semen: jika tidak ditulis, pakai silo terakhir yang digunakan
+    let targetSiloNum = 1;
+    let targetSiloLabel = activeSiloSemenRef.current || 'Silo 1';
+    if (parsed.siloNumber !== null) {
+      if (parsed.siloNumber < 1 || parsed.siloNumber > jumlahSilo) {
+        sendTelegramReply(
+          cmd.chatId,
+          `❌ Silo ${parsed.siloNumber} tidak tersedia di plant ini (jumlah silo aktif: 1 sampai ${jumlahSilo}).`,
+          cmd.isLocalSimulation
+        );
+        return;
+      }
+      targetSiloNum = parsed.siloNumber;
+      const wKg = Math.round(siloWeights[targetSiloNum - 1] ?? 0);
+      targetSiloLabel = `Silo ${targetSiloNum} - ${wKg.toLocaleString('id-ID')} kg`;
+    } else {
+      const m = (activeSiloSemenRef.current || 'Silo 1').match(/(\d+)/);
+      targetSiloNum = m ? Math.max(1, Math.min(jumlahSilo, parseInt(m[1], 10))) : 1;
+      const wKg = Math.round(siloWeights[targetSiloNum - 1] ?? 0);
+      targetSiloLabel = `Silo ${targetSiloNum} - ${wKg.toLocaleString('id-ID')} kg`;
+    }
+
+    // Validasi stok semen pada silo terpilih
+    const availableSemenKg = siloWeights[targetSiloNum - 1] ?? 0;
+    const requiredSemenKg = Math.round((matchedRecipe.targets?.semen ?? 0) * parsed.volume);
+    if (requiredSemenKg > 0 && availableSemenKg < requiredSemenKg) {
+      sendTelegramReply(
+        cmd.chatId,
+        `❌ Stok semen di Silo ${targetSiloNum} tidak mencukupi!\nTersisa: ${Math.round(availableSemenKg)} kg | Dibutuhkan: ${requiredSemenKg} kg.\nSilakan pilih silo lain pada perintah Anda.`,
+        cmd.isLocalSimulation
+      );
+      return;
+    }
+
+    const maxCap = Math.max(0.5, scaleCapacities.mixerMaxMixing || 3.5);
+    const computedCycles = Math.max(1, Math.ceil(parsed.volume / maxCap));
+    const slumpFormatted = `${parsed.slump} cm`;
+    const cfg = telegramConfigRef.current;
+
+    const nextPreStart: TelegramPreStartState = {
+      chatId: cmd.chatId,
+      senderName: cmd.senderName,
+      isLocalSimulation: cmd.isLocalSimulation,
+      recipe: matchedRecipe,
+      volume: parsed.volume,
+      mixingCycles: computedCycles,
+      slump: slumpFormatted,
+      siloSemen: targetSiloLabel,
+      siloNumber: targetSiloNum,
+      mixingTime: activeMixingTime || 10,
+      startedAtMs: Date.now(),
+      minPressurePsi: cfg.minPressurePsi || 60,
+      preWarningSec: cfg.preWarningSec ?? 8,
+      compressorTimeoutMin: cfg.compressorTimeoutMin || 5,
+    };
+
+    // Tahap Pre-Start: HANYA hidupkan Kompresor (Pin 47) & Alarm Pre-Start 2s ON / 2s OFF (Pin 53)
+    telegramPreStartRef.current = nextPreStart;
+    setTelegramPreStart(nextPreStart);
+    setTelegramPreStartElapsedSec(0);
+    setTelegramPreStartAlarmOn(true);
+
+    setCompressorActive(true);
+    relayActuatorSnapshotRef.current = {
+      ...relayActuatorSnapshotRef.current,
+      compressorActive: true,
+    };
+    flushRelaysToSerialRef.current(false);
+    sendTelegramAlarmToArduino(true);
+
+    setProductionState('PRE-START KOMPRESOR (TELEGRAM)');
+    setMixerStatusText(`PRE-START TELEGRAM: KOMPRESOR ON & ALARM 2s/2s (TARGET ${nextPreStart.minPressurePsi} PSI)`);
+
+    setRelayLogs((l) => [
+      {
+        id: 'TG-CMD-' + Math.random().toString(36).substring(7).toUpperCase(),
+        timestamp: new Date(),
+        message: `[TELEGRAM ORDER] ${cmd.senderName}: ${matchedRecipe.name} | Slump ${slumpFormatted} | ${parsed.volume} m³ (${computedCycles}x mix) | Silo ${targetSiloNum}. Kompresor ON & Alarm Pre-Start 2s/2s AKTIF.`,
+        type: 'info',
+      },
+      ...l,
+    ]);
+
+    const siloNote = parsed.siloNumber === null ? `Silo ${targetSiloNum} (otomatis silo terakhir)` : `Silo ${targetSiloNum}`;
+    sendTelegramReply(
+      cmd.chatId,
+      `⏳ PERINTAH DITERIMA (${operationModeRef.current})\n` +
+        `━━━━━━━━━━━━━━━━━━━━\n` +
+        `• Mutu: ${matchedRecipe.name}\n` +
+        `• Slump: ${formatPrintoutSlump(slumpFormatted)}\n` +
+        `• Volume: ${parsed.volume} m³ (${computedCycles}x mixing)\n` +
+        `• Silo Semen: ${siloNote}\n\n` +
+        `🔧 Kompresor dinyalakan & Alarm Pre-Start (2 dtk ON / 2 dtk OFF) aktif.\n` +
+        `💨 Tekanan angin saat ini: ${airPressureRef.current.toFixed(1)} PSI (target min ${nextPreStart.minPressurePsi} PSI).\n` +
+        `Mixing otomatis dimulai setelah tekanan angin tercapai. Ketik "batal" untuk membatalkan.`,
+      cmd.isLocalSimulation
+    );
+  };
+
+  useEffect(() => {
+    const api = (window as any).electronAPI;
+    const unsubElectron =
+      api && typeof api.onTelegramCommand === 'function'
+        ? api.onTelegramCommand((cmd: TelegramIncomingCommand) => {
+            handleTelegramCommandRef.current(cmd);
+          })
+        : () => {};
+    const unsubSim = subscribeSimulatedTelegramCommands((cmd) => {
+      handleTelegramCommandRef.current(cmd);
+    });
+    return () => {
+      unsubElectron();
+      unsubSim();
+    };
+  }, []);
+
+  // Monitor Tahap Pre-Start Kompresor & Kedip Alarm 2s ON / 2s OFF
+  useEffect(() => {
+    if (!telegramPreStart) {
+      setTelegramPreStartAlarmOn(false);
+      return;
+    }
+
+    // Kedip visual indikator Alarm 2 detik ON / 2 detik OFF di HMI (Arduino Pin 53 juga berkedip 2s/2s secara hardware)
+    setTelegramPreStartAlarmOn(true);
+    const alarmBlinkTimer = window.setInterval(() => {
+      setTelegramPreStartAlarmOn((prev) => !prev);
+    }, 2000);
+
+    const monitorTimer = window.setInterval(() => {
+      const ps = telegramPreStartRef.current;
+      if (!ps) return;
+
+      const elapsedMs = Date.now() - ps.startedAtMs;
+      setTelegramPreStartElapsedSec(Math.floor(elapsedMs / 1000));
+
+      // Jika di mode SIMULASI dan user sedang tidak di layar HMI utama (PlantVisual tidak ter-mount), naikkan simulasi PSI agar tetap jalan mulus
+      if (operationModeRef.current === 'SIMULASI' && currentView !== 'hmi' && airPressureRef.current < 88.5) {
+        setAirPressure((prev) => parseFloat(Math.min(88.5, prev + 3.0).toFixed(1)));
+      }
+
+      // Timeout Kompresor (default 5 menit)
+      if (elapsedMs >= ps.compressorTimeoutMin * 60000) {
+        cancelTelegramPreStart(
+          `❌ PRE-START GAGAL (TIMEOUT ${ps.compressorTimeoutMin} MENIT).\nTekanan angin kompresor hanya mencapai ${airPressureRef.current.toFixed(1)} PSI (target minimal ${ps.minPressurePsi} PSI).\nKompresor & alarm dimatikan demi keselamatan.`,
+          true
+        );
+        return;
+      }
+
+      // Cek apakah tekanan angin >= target PSI DAN minimal waktu peringatan alarm terpenuhi
+      if (airPressureRef.current >= ps.minPressurePsi && elapsedMs >= ps.preWarningSec * 1000) {
+        // Matikan alarm pre-start seketika sebelum mixing mulai!
+        sendTelegramAlarmToArduino(false);
+        setTelegramPreStartAlarmOn(false);
+
+        const standbyNow = standbyRfidArmadaRef.current;
+        const alreadyConfirmedByRfid = Boolean(standbyNow);
+        const startedAtStr = new Date().toLocaleTimeString('id-ID', { hour12: false });
+
+        const activeOrder: ActiveTelegramOrder = {
+          chatId: ps.chatId,
+          senderName: ps.senderName,
+          isLocalSimulation: ps.isLocalSimulation,
+          recipeName: ps.recipe.name,
+          slump: ps.slump,
+          volume: ps.volume,
+          mixingCycles: ps.mixingCycles,
+          siloSemen: `Silo ${ps.siloNumber}`,
+          startedAtStr,
+          confirmedForDump1: alreadyConfirmedByRfid,
+          confirmSource: alreadyConfirmedByRfid ? 'RFID' : null,
+          waitingDumpSinceMs: null,
+          waitAlertSent: false,
+        };
+        activeTelegramOrderRef.current = activeOrder;
+        setActiveTelegramOrderUi({ ...activeOrder });
+
+        telegramPreStartRef.current = null;
+        setTelegramPreStart(null);
+        setTelegramPreStartElapsedSec(0);
+
+        setRelayLogs((l) => [
+          {
+            id: 'TG-GO-' + Math.random().toString(36).substring(7).toUpperCase(),
+            timestamp: new Date(),
+            message: `[TELEGRAM MIXING START] Tekanan ${airPressureRef.current.toFixed(1)} PSI tercapai. Alarm Pre-Start OFF. Mixing AUTO dimulai (${ps.recipe.name}, ${ps.volume} m³, Silo ${ps.siloNumber}).`,
+            type: 'done',
+          },
+          ...l,
+        ]);
+
+        const rfidLine = alreadyConfirmedByRfid && standbyNow
+          ? `\n🚛 Truk sudah terkonfirmasi via RFID (${standbyNow.noKendaraan} — ${standbyNow.namaDriver}).`
+          : `\n⏳ Dumping ke-1 memerlukan konfirmasi truk (Tap RFID / Tombol Fisik Pin A5 / Tombol HMI).`;
+
+        sendTelegramReply(
+          ps.chatId,
+          `🚀 MIXING OTOMATIS DIMULAI!\n` +
+            `• Tekanan Angin: ${airPressureRef.current.toFixed(1)} PSI (Alarm Pre-Start OFF)\n` +
+            `• Mutu: ${ps.recipe.name} | Slump: ${formatPrintoutSlump(ps.slump)}\n` +
+            `• Volume: ${ps.volume} m³ (${ps.mixingCycles}x mixing) | Silo ${ps.siloNumber}` +
+            rfidLine,
+          ps.isLocalSimulation
+        );
+
+        if (startBatchRef.current) {
+          startBatchRef.current({
+            recipe: ps.recipe,
+            volume: ps.volume,
+            mixingCycles: ps.mixingCycles,
+            slump: ps.slump,
+            siloSemen: ps.siloSemen,
+            mixingTime: ps.mixingTime,
+            pelanggan: `Order Telegram (${ps.senderName})`,
+            lokasi: '',
+            noKendaraan: '',
+            sopir: '',
+            modeOverride: 'AUTO',
+            fromTelegram: true,
+          });
+        }
+      }
+    }, 500);
+
+    return () => {
+      window.clearInterval(alarmBlinkTimer);
+      window.clearInterval(monitorTimer);
+    };
+  }, [telegramPreStart, currentView]);
+
+  // Interlock Dumping-1 Telegram: Tunggu 20 dtk -> Klakson pola 2s ON, 1s OFF, 2s ON berulang setiap 15 dtk + Alert Telegram > 3 mnt
+  useEffect(() => {
+    if (!waitingTelegramTruckConfirm) {
+      clearTelegramWaitHornTimers();
+      setWaitingTelegramTruckSec(0);
+      return;
+    }
+
+    const cfg = telegramConfigRef.current;
+    const waitBeforeHornMs = Math.max(5, cfg.dumpWaitBeforeHornSec || 20) * 1000;
+    const repeatEveryMs = Math.max(6, cfg.hornRepeatIntervalSec || 15) * 1000;
+    const alertTelegramMs = Math.max(1, cfg.dumpAlertTelegramMin || 3) * 60000;
+    let cancelled = false;
+
+    const tickSecTimer = window.setInterval(() => {
+      const ord = activeTelegramOrderRef.current;
+      if (!ord || ord.confirmedForDump1 || !ord.waitingDumpSinceMs) return;
+      const elapsedMs = Date.now() - ord.waitingDumpSinceMs;
+      setWaitingTelegramTruckSec(Math.floor(elapsedMs / 1000));
+
+      if (!ord.waitAlertSent && elapsedMs >= alertTelegramMs) {
+        ord.waitAlertSent = true;
+        sendTelegramReply(
+          ord.chatId,
+          `⚠️ PERINGATAN BETON MENUNGGU!\n` +
+            `Beton ${ord.recipeName} (${ord.volume} m³) di dalam mixer sudah menunggu lebih dari ${cfg.dumpAlertTelegramMin} menit karena truk belum terkonfirmasi.\n` +
+            `Segera posisikan truk & tap kartu RFID / tekan tombol fisik A5 / konfirmasi di layar HMI!`,
+          ord.isLocalSimulation
+        );
+      }
+    }, 500);
+
+    const scheduleTimer = (fn: () => void, ms: number) => {
+      const id = window.setTimeout(() => {
+        telegramWaitHornTimersRef.current = telegramWaitHornTimersRef.current.filter((t) => t !== id);
+        if (!cancelled) fn();
+      }, ms);
+      telegramWaitHornTimersRef.current.push(id);
+    };
+
+    const runHornBurstAndScheduleNext = () => {
+      const ord = activeTelegramOrderRef.current;
+      if (cancelled || !ord || ord.confirmedForDump1 || !isRunningRef.current) {
+        setTelegramWaitHornActive(false);
+        return;
+      }
+
+      // Pola tepat: 2 detik ON -> 1 detik OFF -> 2 detik ON
+      setTelegramWaitHornActive(true);
+      setRelayLogs((l) => [
+        {
+          id: 'TG-HRN-' + Math.random().toString(36).substring(7).toUpperCase(),
+          timestamp: new Date(),
+          message: `[KLAKSON TUNGGU TRUK] Pola 2 dtk ON / 1 dtk OFF / 2 dtk ON aktif — Menunggu RFID / Tombol A5 / Konfirmasi HMI.`,
+          type: 'warn',
+        },
+        ...l,
+      ]);
+
+      // Pulsa 1: 2 detik ON (0..2000ms)
+      playKlakson(2000);
+
+      // Jeda 1 detik OFF (2000..3000ms), lalu Pulsa 2: 2 detik ON (3000..5000ms)
+      scheduleTimer(() => {
+        const ord2 = activeTelegramOrderRef.current;
+        if (cancelled || !ord2 || ord2.confirmedForDump1 || !isRunningRef.current) return;
+        playKlakson(2000);
+      }, 3000);
+
+      scheduleTimer(() => {
+        setTelegramWaitHornActive(false);
+      }, 5100);
+
+      // Ulangi setiap 15 detik (repeatEveryMs) sampai ada konfirmasi
+      scheduleTimer(() => {
+        runHornBurstAndScheduleNext();
+      }, repeatEveryMs);
+    };
+
+    // Mulai klakson pertama kali setelah 20 detik menunggu tanpa konfirmasi
+    scheduleTimer(() => {
+      runHornBurstAndScheduleNext();
+    }, waitBeforeHornMs);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(tickSecTimer);
+      clearTelegramWaitHornTimers();
+    };
+  }, [waitingTelegramTruckConfirm]);
+
+  // Mesin Otomatis Bot Telegram: PEMANASAN (3 Menit) & CUCI MIXER (2x Bilas @ 400 Liter) — SIMULASI & PRODUKSI
+  const telegramUtilityActiveKey = telegramUtility ? `${telegramUtility.mode}_${telegramUtility.startedAtMs}` : '';
+  useEffect(() => {
+    if (!telegramUtilityActiveKey) return;
+
+    const CLEAN_WATER_TARGET_KG = 400;
+    const WARMUP_TOTAL_MS = 180000; // Tepat 3 menit dihitung sejak Mixer ON
+
+    const applyRelays = (patch: Partial<typeof relayActuatorSnapshotRef.current>) => {
+      relayActuatorSnapshotRef.current = {
+        ...relayActuatorSnapshotRef.current,
+        ...patch,
+      };
+      flushRelaysToSerialRef.current(false);
+    };
+
+    const tick = () => {
+      const u = telegramUtilityRef.current;
+      if (!u) return;
+
+      const now = Date.now();
+      const phaseElapsedMs = now - u.phaseStartedAtMs;
+      const isSim = operationModeRef.current === 'SIMULASI';
+      const waterEmptyThreshold = isSim ? 0.5 : EMPTY_THRESHOLD_AIR;
+
+      const transition = (
+        nextPhase: string,
+        nextLabel: string,
+        nextStep: number,
+        extra?: Partial<TelegramUtilityState>
+      ) => {
+        const updated: TelegramUtilityState = {
+          ...u,
+          ...extra,
+          phase: nextPhase,
+          phaseLabel: nextLabel,
+          stepNumber: nextStep,
+          phaseStartedAtMs: now,
+        };
+        telegramUtilityRef.current = updated;
+        setTelegramUtility(updated);
+        setMixerStatusText(`${u.mode === 'WARMUP' ? 'PEMANASAN' : 'CUCI MIXER'}: ${nextLabel.toUpperCase()}`);
+      };
+
+      // ==================== MODE 1: PEMANASAN / WARM UP ====================
+      if (u.mode === 'WARMUP') {
+        if (u.phase === 'WARMUP_ALARM') {
+          const rem = Math.max(0, Math.ceil((5000 - phaseElapsedMs) / 1000));
+          if (phaseElapsedMs >= 5000) {
+            sendTelegramAlarmToArduino('OFF');
+            setMixerShaftActive(true);
+            setCompressorActive(true);
+            applyRelays({ mixerShaftActive: true, compressorActive: true });
+            transition('WARMUP_MIXER', 'Mixer ON & Kompresor ON (jeda 5 dtk)', 2, {
+              alarmOn: false,
+              mixerStartedAtMs: now,
+              countdownSec: 180,
+            });
+          } else if (u.countdownSec !== rem) {
+            const upd = { ...u, countdownSec: rem };
+            telegramUtilityRef.current = upd;
+            setTelegramUtility(upd);
+          }
+          return;
+        }
+
+        const mixerStart = u.mixerStartedAtMs ?? u.startedAtMs;
+        const totalMixerElapsedMs = now - mixerStart;
+        const totalRemainingSec = Math.max(0, Math.ceil((WARMUP_TOTAL_MS - totalMixerElapsedMs) / 1000));
+
+        // Total waktu tepat 3 menit sejak Mixer ON -> semua kembali OFF
+        if (totalMixerElapsedMs >= WARMUP_TOTAL_MS) {
+          stopTelegramUtility(
+            `✅ PEMANASAN MESIN SELESAI (3 Menit).\nSeluruh unit (Mixer, Kompresor, Konveyor Atas & Konveyor Bawah) telah dimatikan otomatis.`,
+            true,
+            true
+          );
+          return;
+        }
+
+        if (u.phase === 'WARMUP_MIXER' && phaseElapsedMs >= 5000) {
+          setCompressorActive(true);
+          applyRelays({ compressorActive: true, mixerShaftActive: true });
+          transition('WARMUP_COMPRESSOR', 'Kompresor ON (jeda 5 dtk → Konveyor Atas)', 3, {
+            countdownSec: totalRemainingSec,
+          });
+          return;
+        }
+
+        if (u.phase === 'WARMUP_COMPRESSOR' && phaseElapsedMs >= 5000) {
+          setConveyorUpperActiveSync(true);
+          transition('WARMUP_CONV_UPPER', 'Konveyor Atas ON (jeda 5 dtk → Konveyor Bawah)', 4, {
+            countdownSec: totalRemainingSec,
+          });
+          return;
+        }
+
+        if (u.phase === 'WARMUP_CONV_UPPER' && phaseElapsedMs >= 5000) {
+          // Aktifkan Konveyor Bawah langsung tanpa memicu hopper gate di System 2
+          conveyorBottomActiveRef.current = true;
+          setConveyorBottomActive(true);
+          flushRelaysToSerialRef.current(false);
+          transition('WARMUP_CONV_LOWER', 'Semua Unit Berjalan (Pemanasan 3 Menit)', 5, {
+            countdownSec: totalRemainingSec,
+          });
+          return;
+        }
+
+        if (u.countdownSec !== totalRemainingSec) {
+          const upd = { ...u, countdownSec: totalRemainingSec };
+          telegramUtilityRef.current = upd;
+          setTelegramUtility(upd);
+        }
+        return;
+      }
+
+      // ==================== MODE 2: CUCI MIXER / CLEANING ====================
+      const curAirKg = scalesRef.current.air.actual || 0;
+
+      // 1. Alarm ON 5 detik -> OFF -> Kompresor ON
+      if (u.phase === 'CLEAN_ALARM') {
+        const rem = Math.max(0, Math.ceil((5000 - phaseElapsedMs) / 1000));
+        if (phaseElapsedMs >= 5000) {
+          sendTelegramAlarmToArduino('OFF');
+          setCompressorActive(true);
+          applyRelays({ compressorActive: true });
+          transition('CLEAN_COMP_WAIT', 'Kompresor ON (Jeda 5 dtk)', 2, {
+            alarmOn: false,
+            countdownSec: 5,
+            waterCurrentKg: Math.round(curAirKg),
+          });
+        } else if (u.countdownSec !== rem) {
+          const upd = { ...u, countdownSec: rem };
+          telegramUtilityRef.current = upd;
+          setTelegramUtility(upd);
+        }
+        return;
+      }
+
+      // 2. Kompresor ON jeda 5 detik (tanpa cek PSI) -> Mixer ON + Tutup Pintu 5 detik
+      if (u.phase === 'CLEAN_COMP_WAIT') {
+        const rem = Math.max(0, Math.ceil((5000 - phaseElapsedMs) / 1000));
+        if (phaseElapsedMs >= 5000) {
+          setMixerShaftActive(true);
+          setMixerDoor1OpenActive(false);
+          setMixerDoorClosingActive(true);
+          setConcreteDischargeActive(false);
+          setMixerDoorStateText('MENUTUP PINTU (CLEANING)');
+          applyRelays({
+            compressorActive: true,
+            mixerShaftActive: true,
+            mixerDoor1OpenActive: false,
+            mixerDoorClosingActive: true,
+          });
+          transition('CLEAN_MIXER_CLOSE_INIT', 'Mixer ON + Tutup Pintu Mixer (5 dtk)', 3, {
+            countdownSec: 5,
+          });
+        } else if (u.countdownSec !== rem) {
+          const upd = { ...u, countdownSec: rem };
+          telegramUtilityRef.current = upd;
+          setTelegramUtility(upd);
+        }
+        return;
+      }
+
+      // 3. Pintu Tutup ON 5 detik -> OFF -> Jeda 30 detik
+      if (u.phase === 'CLEAN_MIXER_CLOSE_INIT') {
+        const rem = Math.max(0, Math.ceil((5000 - phaseElapsedMs) / 1000));
+        setMixerDoorPercent(0);
+        if (phaseElapsedMs >= 5000) {
+          setMixerDoorClosingActive(false);
+          setMixerDoorStateText('CLOSED');
+          applyRelays({ mixerDoorClosingActive: false });
+          transition('CLEAN_WAIT_30S_1', 'Jeda Sebelum Timbang Air 1 (30 dtk)', 4, {
+            countdownSec: 30,
+          });
+        } else if (u.countdownSec !== rem) {
+          const upd = { ...u, countdownSec: rem };
+          telegramUtilityRef.current = upd;
+          setTelegramUtility(upd);
+        }
+        return;
+      }
+
+      // 4. Jeda 30 detik -> Timbang Air 1 (400 Liter)
+      if (u.phase === 'CLEAN_WAIT_30S_1') {
+        const rem = Math.max(0, Math.ceil((30000 - phaseElapsedMs) / 1000));
+        if (phaseElapsedMs >= 30000) {
+          setScalesSync((prev) => ({
+            ...prev,
+            air: { ...prev.air, target: CLEAN_WATER_TARGET_KG, isActive: true },
+          }));
+          setValveWaterActive(true);
+          applyRelays({ valveWaterActive: true });
+          transition('CLEAN_WEIGH_WATER_1', 'Timbang Air Bilasan 1 (Target 400 L)', 5, {
+            countdownSec: 0,
+            waterCurrentKg: Math.round(curAirKg),
+          });
+        } else if (u.countdownSec !== rem) {
+          const upd = { ...u, countdownSec: rem };
+          telegramUtilityRef.current = upd;
+          setTelegramUtility(upd);
+        }
+        return;
+      }
+
+      // 5. Penimbangan Air 1 sampai 400 Liter -> Valve Air OFF -> Dumping Air 1
+      if (u.phase === 'CLEAN_WEIGH_WATER_1') {
+        let nextKg = curAirKg;
+        if (isSim) {
+          nextKg = Math.min(CLEAN_WATER_TARGET_KG, parseFloat((curAirKg + 4.0).toFixed(1)));
+          setScalesSync((prev) => ({
+            ...prev,
+            air: { ...prev.air, target: CLEAN_WATER_TARGET_KG, actual: nextKg, isActive: true },
+          }));
+        }
+        if (nextKg >= CLEAN_WATER_TARGET_KG) {
+          setValveWaterActive(false);
+          setScalesSync((prev) => ({
+            ...prev,
+            air: { ...prev.air, isActive: false },
+          }));
+          setGateWaterHopperOpenSync(true, true);
+          applyRelays({ valveWaterActive: false });
+          transition('CLEAN_DUMP_WATER_1', 'Dumping Air Bilasan 1 ke Mixer (→ 0 L)', 6, {
+            waterCurrentKg: Math.round(nextKg),
+          });
+        } else if (Math.round(nextKg) !== u.waterCurrentKg) {
+          const upd = { ...u, waterCurrentKg: Math.round(nextKg) };
+          telegramUtilityRef.current = upd;
+          setTelegramUtility(upd);
+        }
+        return;
+      }
+
+      // 6. Dumping Air 1 sampai 0 -> Valve Buang OFF -> Timbang Air 2 (400 Liter)
+      if (u.phase === 'CLEAN_DUMP_WATER_1') {
+        let nextKg = curAirKg;
+        if (isSim) {
+          nextKg = Math.max(0, parseFloat((curAirKg - 5.0).toFixed(1)));
+          setScalesSync((prev) => ({
+            ...prev,
+            air: { ...prev.air, actual: nextKg, isActive: true },
+          }));
+        }
+        if (nextKg <= waterEmptyThreshold) {
+          setGateWaterHopperOpenSync(false, true);
+          setScalesSync((prev) => ({
+            ...prev,
+            air: { ...prev.air, target: CLEAN_WATER_TARGET_KG, actual: isSim ? 0 : nextKg, isActive: true },
+          }));
+          setValveWaterActive(true);
+          applyRelays({ valveWaterActive: true });
+          transition('CLEAN_WEIGH_WATER_2', 'Timbang Air Bilasan 2 (Target 400 L)', 7, {
+            waterCurrentKg: Math.round(isSim ? 0 : nextKg),
+          });
+        } else if (Math.round(nextKg) !== u.waterCurrentKg) {
+          const upd = { ...u, waterCurrentKg: Math.round(nextKg) };
+          telegramUtilityRef.current = upd;
+          setTelegramUtility(upd);
+        }
+        return;
+      }
+
+      // 7. Penimbangan Air 2 penuh 400 Liter dulu -> Valve Air OFF -> Buka Pintu 5 detik (buang bilasan 1)
+      if (u.phase === 'CLEAN_WEIGH_WATER_2') {
+        let nextKg = curAirKg;
+        if (isSim) {
+          nextKg = Math.min(CLEAN_WATER_TARGET_KG, parseFloat((curAirKg + 4.0).toFixed(1)));
+          setScalesSync((prev) => ({
+            ...prev,
+            air: { ...prev.air, target: CLEAN_WATER_TARGET_KG, actual: nextKg, isActive: true },
+          }));
+        }
+        if (nextKg >= CLEAN_WATER_TARGET_KG) {
+          setValveWaterActive(false);
+          setScalesSync((prev) => ({
+            ...prev,
+            air: { ...prev.air, isActive: false },
+          }));
+          setMixerDoor1OpenActive(true);
+          setMixerDoorClosingActive(false);
+          setConcreteDischargeActive(true);
+          setMixerDoorStateText('BUKA PINTU (KURAS 1)');
+          applyRelays({
+            valveWaterActive: false,
+            mixerDoor1OpenActive: true,
+            mixerDoorClosingActive: false,
+          });
+          transition('CLEAN_DOOR_OPEN_1', 'Pintu Buka Mixer ON — Kuras Bilasan 1 (5 dtk)', 8, {
+            countdownSec: 5,
+            waterCurrentKg: Math.round(nextKg),
+          });
+        } else if (Math.round(nextKg) !== u.waterCurrentKg) {
+          const upd = { ...u, waterCurrentKg: Math.round(nextKg) };
+          telegramUtilityRef.current = upd;
+          setTelegramUtility(upd);
+        }
+        return;
+      }
+
+      // 8. Pintu Buka ON 5 detik -> Diam Terbuka 30 detik
+      if (u.phase === 'CLEAN_DOOR_OPEN_1') {
+        const rem = Math.max(0, Math.ceil((5000 - phaseElapsedMs) / 1000));
+        setMixerDoorPercent(Math.min(100, Math.round((phaseElapsedMs / 5000) * 100)));
+        if (phaseElapsedMs >= 5000) {
+          setMixerDoor1OpenActive(false);
+          setMixerDoorPercent(100);
+          setMixerDoorStateText('TERBUKA 100% (KURAS 1)');
+          applyRelays({ mixerDoor1OpenActive: false });
+          transition('CLEAN_DOOR_HOLD_1', 'Pintu Diam Terbuka — Kuras Bilasan 1 (30 dtk)', 9, {
+            countdownSec: 30,
+          });
+        } else if (u.countdownSec !== rem) {
+          const upd = { ...u, countdownSec: rem };
+          telegramUtilityRef.current = upd;
+          setTelegramUtility(upd);
+        }
+        return;
+      }
+
+      // 9. Diam Terbuka 30 detik -> Tutup Pintu ON 5 detik
+      if (u.phase === 'CLEAN_DOOR_HOLD_1') {
+        const rem = Math.max(0, Math.ceil((30000 - phaseElapsedMs) / 1000));
+        if (phaseElapsedMs >= 30000) {
+          setConcreteDischargeActive(false);
+          setMixerDoorClosingActive(true);
+          setMixerDoorStateText('MENUTUP PINTU (SIAP BILAS 2)');
+          applyRelays({ mixerDoorClosingActive: true });
+          transition('CLEAN_DOOR_CLOSE_1', 'Pintu Tutup Mixer ON (5 dtk)', 10, {
+            countdownSec: 5,
+          });
+        } else if (u.countdownSec !== rem) {
+          const upd = { ...u, countdownSec: rem };
+          telegramUtilityRef.current = upd;
+          setTelegramUtility(upd);
+        }
+        return;
+      }
+
+      // 10. Tutup Pintu ON 5 detik (DIJAMIN TERTUTUP RAPAT) -> Dumping Air ke-2 (400 L -> 0)
+      if (u.phase === 'CLEAN_DOOR_CLOSE_1') {
+        const rem = Math.max(0, Math.ceil((5000 - phaseElapsedMs) / 1000));
+        setMixerDoorPercent(Math.max(0, Math.round(100 - (phaseElapsedMs / 5000) * 100)));
+        if (phaseElapsedMs >= 5000) {
+          setMixerDoorClosingActive(false);
+          setMixerDoorPercent(0);
+          setMixerDoorStateText('CLOSED');
+          setGateWaterHopperOpenSync(true, true);
+          applyRelays({ mixerDoorClosingActive: false });
+          transition('CLEAN_DUMP_WATER_2', 'Pintu Tertutup • Dumping Air Bilasan 2 (400 → 0 L)', 11, {
+            countdownSec: 0,
+            waterCurrentKg: Math.round(curAirKg),
+          });
+        } else if (u.countdownSec !== rem) {
+          const upd = { ...u, countdownSec: rem };
+          telegramUtilityRef.current = upd;
+          setTelegramUtility(upd);
+        }
+        return;
+      }
+
+      // 11. Dumping Air ke-2 sampai 0 -> Valve Buang OFF -> Bilas 30 detik (pintu tertutup)
+      if (u.phase === 'CLEAN_DUMP_WATER_2') {
+        let nextKg = curAirKg;
+        if (isSim) {
+          nextKg = Math.max(0, parseFloat((curAirKg - 5.0).toFixed(1)));
+          setScalesSync((prev) => ({
+            ...prev,
+            air: { ...prev.air, actual: nextKg, isActive: true },
+          }));
+        }
+        if (nextKg <= waterEmptyThreshold) {
+          setGateWaterHopperOpenSync(false, true);
+          setScalesSync((prev) => ({
+            ...prev,
+            air: { ...prev.air, actual: isSim ? 0 : nextKg, isActive: false },
+          }));
+          flushRelaysToSerialRef.current(false);
+          transition('CLEAN_WAIT_30S_2', 'Membilas Drum Mixer — Bilasan 2 (30 dtk)', 12, {
+            countdownSec: 30,
+            waterCurrentKg: Math.round(isSim ? 0 : nextKg),
+          });
+        } else if (Math.round(nextKg) !== u.waterCurrentKg) {
+          const upd = { ...u, waterCurrentKg: Math.round(nextKg) };
+          telegramUtilityRef.current = upd;
+          setTelegramUtility(upd);
+        }
+        return;
+      }
+
+      // 12. Jeda Bilas 30 detik -> Pintu Buka Mixer ON 5 detik
+      if (u.phase === 'CLEAN_WAIT_30S_2') {
+        const rem = Math.max(0, Math.ceil((30000 - phaseElapsedMs) / 1000));
+        if (phaseElapsedMs >= 30000) {
+          setMixerDoor1OpenActive(true);
+          setConcreteDischargeActive(true);
+          setMixerDoorStateText('BUKA PINTU (KURAS AKHIR)');
+          applyRelays({ mixerDoor1OpenActive: true });
+          transition('CLEAN_DOOR_OPEN_2', 'Pintu Buka Mixer ON — Kuras Akhir (5 dtk)', 13, {
+            countdownSec: 5,
+          });
+        } else if (u.countdownSec !== rem) {
+          const upd = { ...u, countdownSec: rem };
+          telegramUtilityRef.current = upd;
+          setTelegramUtility(upd);
+        }
+        return;
+      }
+
+      // 13. Pintu Buka ON 5 detik -> Diam Terbuka 30 detik
+      if (u.phase === 'CLEAN_DOOR_OPEN_2') {
+        const rem = Math.max(0, Math.ceil((5000 - phaseElapsedMs) / 1000));
+        setMixerDoorPercent(Math.min(100, Math.round((phaseElapsedMs / 5000) * 100)));
+        if (phaseElapsedMs >= 5000) {
+          setMixerDoor1OpenActive(false);
+          setMixerDoorPercent(100);
+          setMixerDoorStateText('TERBUKA 100% (KURAS AKHIR)');
+          applyRelays({ mixerDoor1OpenActive: false });
+          transition('CLEAN_DOOR_HOLD_2', 'Pintu Diam Terbuka — Kuras Akhir (30 dtk)', 14, {
+            countdownSec: 30,
+          });
+        } else if (u.countdownSec !== rem) {
+          const upd = { ...u, countdownSec: rem };
+          telegramUtilityRef.current = upd;
+          setTelegramUtility(upd);
+        }
+        return;
+      }
+
+      // 14. Diam Terbuka 30 detik -> Pintu Tutup ON 5 detik
+      if (u.phase === 'CLEAN_DOOR_HOLD_2') {
+        const rem = Math.max(0, Math.ceil((30000 - phaseElapsedMs) / 1000));
+        if (phaseElapsedMs >= 30000) {
+          setConcreteDischargeActive(false);
+          setMixerDoorClosingActive(true);
+          setMixerDoorStateText('MENUTUP PINTU (AKHIR)');
+          applyRelays({ mixerDoorClosingActive: true });
+          transition('CLEAN_DOOR_CLOSE_2', 'Pintu Tutup Mixer ON — Penutupan Akhir (5 dtk)', 15, {
+            countdownSec: 5,
+          });
+        } else if (u.countdownSec !== rem) {
+          const upd = { ...u, countdownSec: rem };
+          telegramUtilityRef.current = upd;
+          setTelegramUtility(upd);
+        }
+        return;
+      }
+
+      // 15. Tutup Pintu Akhir 5 detik -> SEMUA OFF & Laporan Selesai ke Telegram!
+      if (u.phase === 'CLEAN_DOOR_CLOSE_2') {
+        const rem = Math.max(0, Math.ceil((5000 - phaseElapsedMs) / 1000));
+        setMixerDoorPercent(Math.max(0, Math.round(100 - (phaseElapsedMs / 5000) * 100)));
+        if (phaseElapsedMs >= 5000) {
+          stopTelegramUtility(
+            `✅ CUCI MIXER / CLEANING SELESAI!\n2x bilas air @ 400 liter telah tuntas. Pintu mixer tertutup dan seluruh mesin serta katup telah dimatikan otomatis.`,
+            true,
+            true
+          );
+        } else if (u.countdownSec !== rem) {
+          const upd = { ...u, countdownSec: rem };
+          telegramUtilityRef.current = upd;
+          setTelegramUtility(upd);
+        }
+      }
+    };
+
+    const intervalId = window.setInterval(tick, 100);
+    return () => window.clearInterval(intervalId);
+  }, [telegramUtilityActiveKey]);
 
   const handleSemiAutoCycleComplete = () => {
     const nextB = currentBatchRef.current + 1;
@@ -13766,7 +15241,12 @@ export default function App() {
                 }
                 // Else, automatic batching:
                 else if ((isAutoRef.current && isRunningRef.current) || (batchingModeRef.current === 'SEMI_AUTO' && isRunningRef.current && semiAutoDosingRef.current.semen)) {
-                  if (jogState_semen.phase !== 'done') {
+                  // Tahan Screw Silo Semen saat urutan Soft-Start AUTO (Kompresor -> Mixer -> Silo Semen -> Konveyor Atas) belum tiba gilirannya
+                  if (isAutoRef.current && isRunningRef.current && !autoStaggerSemenAllowedRef.current) {
+                    allComplete = false;
+                    updated.semen.isActive = false;
+                    setScrewSemenActive(false);
+                  } else if (jogState_semen.phase !== 'done') {
                     allComplete = false;
                     updated.semen.isActive = true;
 
@@ -15312,9 +16792,15 @@ export default function App() {
           );
 
           // Sync HMI display state word
-          setMixerStatusText(isWhBatch2Plus && !isWhReadyForMixer ? 'WAITING HOPPER FILLING AGGREGATE' : 'WAITING WEIGH MATERIAL');
+          setMixerStatusText(
+            !autoStaggerCompleteRef.current
+              ? 'SOFT-START MOTOR (JEDA 5 DETIK)'
+              : isWhBatch2Plus && !isWhReadyForMixer
+              ? 'WAITING HOPPER FILLING AGGREGATE'
+              : 'WAITING WEIGH MATERIAL'
+          );
           
-          if (!weighingActiveRef.current && isWhReadyForMixer) {
+          if (!weighingActiveRef.current && isWhReadyForMixer && autoStaggerCompleteRef.current) {
             // Once Weighing (and Waiting Hopper aggregate stages for Batch 2+) are READY, transition to hopper discharge cascade
             setMixerStateSync('discharging_hoppers');
             dischargeTimerMsRef.current = 0;
@@ -16634,6 +18120,28 @@ export default function App() {
               }
             }
 
+            // Interlock Konfirmasi Truk Dumping-1 KHUSUS untuk perintah yang berasal dari Bot Telegram
+            // (Dumping ke-2 dan seterusnya dalam siklus yang sama langsung jalan tanpa konfirmasi lagi)
+            const activeTgOrder = activeTelegramOrderRef.current;
+            if (activeTgOrder && currentBatchRef.current === 0 && !activeTgOrder.confirmedForDump1) {
+              setMixingCountdown(0);
+              setMixingTime(activeMixingTime);
+              setProductionState('MENUNGGU KONFIRMASI TRUK (TELEGRAM)');
+              setMixerStatusText('DUMPING-1 DITAHAN: TAP RFID / TOMBOL A5 / KONFIRMASI HMI');
+              if (!activeTgOrder.waitingDumpSinceMs) {
+                activeTgOrder.waitingDumpSinceMs = Date.now();
+                setActiveTelegramOrderUi({ ...activeTgOrder });
+                setWaitingTelegramTruckConfirm(true);
+                setRelayLogs(l => [{
+                  id: 'TG-WAIT-' + Math.random().toString(36).substring(7).toUpperCase(),
+                  timestamp: new Date(),
+                  message: `[TELEGRAM DUMPING-1] Mixing selesai! Menunggu konfirmasi truk (RFID / Tombol Fisik Pin A5 / Tombol HMI) sebelum membuka pintu mixer.`,
+                  type: 'warn'
+                }, ...l]);
+              }
+              return; // Tahan pintu mixer tertutup & mixer tetap berputar hingga terkonfirmasi
+            }
+
             // Both conditions satisfied (or disabled) -> proceed to discharge!
             // Clean driver confirm signal for next batch
             if (tanpaOperator && driverDischargeRequired) {
@@ -16892,6 +18400,39 @@ export default function App() {
 
               // Sound a massive 1.5 seconds completion industrial buzzer horn
               playKlakson(1500);
+
+              // Kirim pesan laporan selesai ke Bot Telegram BERSAMAAN dengan Klakson ON
+              const finishedTgOrder = activeTelegramOrderRef.current;
+              if (finishedTgOrder) {
+                activeTelegramOrderRef.current = null;
+                setActiveTelegramOrderUi(null);
+                setWaitingTelegramTruckConfirm(false);
+                setWaitingTelegramTruckSec(0);
+                const finishTimeStr = new Date().toLocaleTimeString('id-ID', { hour12: false });
+                const truckLine = activeNoKendaraanRef.current
+                  ? `\n🚛 Truk: ${activeNoKendaraanRef.current}${activeSopirRef.current ? ` (${activeSopirRef.current})` : ''}`
+                  : '';
+                const confirmText =
+                  finishedTgOrder.confirmSource === 'RFID'
+                    ? 'Kartu RFID'
+                    : finishedTgOrder.confirmSource === 'BUTTON'
+                    ? 'Tombol Fisik Pin A5'
+                    : finishedTgOrder.confirmSource === 'HMI'
+                    ? 'Tombol Layar HMI'
+                    : '-';
+                const completeMsg =
+                  `✅ PROSES LOADING SELESAI!\n` +
+                  `━━━━━━━━━━━━━━━━━━━━\n` +
+                  `• Plant: ${batchingPlantName || batchingPlantCode}\n` +
+                  `• Mode: ${operationModeRef.current}\n` +
+                  `• Mutu: ${finishedTgOrder.recipeName}\n` +
+                  `• Slump: ${formatPrintoutSlump(finishedTgOrder.slump)}\n` +
+                  `• Volume: ${finishedTgOrder.volume} m³ (${finishedTgOrder.mixingCycles}x mixing)\n` +
+                  `• Silo Semen: ${finishedTgOrder.siloSemen}\n` +
+                  `• Konfirmasi Truk: ${confirmText}${truckLine}\n` +
+                  `• Waktu: ${finishedTgOrder.startedAtStr} — ${finishTimeStr}`;
+                sendTelegramReply(finishedTgOrder.chatId, completeMsg, finishedTgOrder.isLocalSimulation);
+              }
             } else {
               // Loop back to waiting state for next cycle's materials (which are already weighed overlappingly)
               setMixerStateSync('waiting');
@@ -18326,6 +19867,11 @@ export default function App() {
         const activeVehEmpty = !activeNoKendaraanRef.current.trim();
         const activeDriverEmpty = !activeSopirRef.current.trim();
 
+        // Jika ada Order Telegram yang menunggu konfirmasi truk untuk Dumping-1, kartu RFID sukses langsung mengonfirmasi!
+        if (isRunningRef.current && activeTelegramOrderRef.current && !activeTelegramOrderRef.current.confirmedForDump1) {
+          confirmTelegramTruckReady('RFID', `${vehStr} — ${driverStr}`);
+        }
+
         if (isRunningRef.current && activeVehEmpty && activeDriverEmpty) {
           // Mixing sedang berjalan & data kendaraan/sopir masih kosong -> langsung isi batch aktif & printout
           activeNoKendaraanRef.current = vehStr;
@@ -18381,6 +19927,18 @@ export default function App() {
           });
         }
       }
+    }
+
+    // 1.35. Tombol Fisik Konfirmasi Truk Siap (Pin A5 -> GND) diproses di SIMULASI maupun PRODUKSI untuk Order Bot Telegram
+    const isPhysicalTruckBtnPressed =
+      data.driver === 1 || data.driver === true || data.driver_edge === 1 || data.driver_edge === true;
+    if (
+      isPhysicalTruckBtnPressed &&
+      isRunningRef.current &&
+      activeTelegramOrderRef.current &&
+      !activeTelegramOrderRef.current.confirmedForDump1
+    ) {
+      confirmTelegramTruckReady('BUTTON', 'Tombol Fisik Pin A5');
     }
 
     // 1.5. Loadcell & Analog Sensor Telemetry hanya menimpa simulasi saat mode PRODUKSI
@@ -18641,7 +20199,7 @@ export default function App() {
     !activeRoleUpper;
 
   return (
-    <div className="h-screen max-h-screen w-screen max-w-full overflow-hidden bg-[#070b13] text-slate-100 font-sans flex flex-col p-2">
+    <div className="hmi-root-shell h-screen max-h-screen w-screen max-w-full overflow-hidden bg-[#070b13] text-slate-100 font-sans flex flex-col p-2">
       {/* Top Header */}
       <TopCompanyHeader
         companyLogo={companyLogo}
@@ -18684,8 +20242,8 @@ export default function App() {
         onAdminClick={() => setIsHmiAdminOpen(true)}
       />
 
-      {/* Main Workspace Frame with Cyan Outer Line */}
-      <div className="flex-1 bg-[#090d16] border-2 border-[#00e5ff]/80 rounded-[8px] shadow-2xl p-3 flex flex-col min-h-0 relative">
+      {/* Main Workspace Frame with Theme Outer Line */}
+      <div className="hmi-workspace-frame flex-1 bg-[#090d16] border-2 border-[#00e5ff]/80 rounded-[8px] shadow-2xl p-3 flex flex-col min-h-0 relative">
         
         {/* Safety Alarm Overlay Banner */}
         <AnimatePresence>
@@ -18833,6 +20391,281 @@ export default function App() {
             >
               <X size={13} />
             </button>
+          </div>
+        )}
+
+        {/* Banner Pre-Start Kompresor & Alarm 2s/2s untuk Perintah Bot Telegram */}
+        {telegramPreStart && (
+          <div className="absolute top-3 left-1/2 -translate-x-1/2 z-[260] w-[92%] max-w-[560px] bg-[#091524]/95 border-2 border-cyan-400/80 rounded-lg px-4 py-3 shadow-[0_0_28px_rgba(34,211,238,0.35)] select-none">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div
+                  className={`w-9 h-9 rounded-lg flex items-center justify-center border shrink-0 transition-colors ${
+                    telegramPreStartAlarmOn
+                      ? 'bg-amber-500/30 border-amber-400 text-amber-300 shadow-[0_0_16px_rgba(251,191,36,0.55)]'
+                      : 'bg-slate-800/80 border-slate-600 text-slate-400'
+                  }`}
+                >
+                  <Bell size={18} />
+                </div>
+                <div>
+                  <div className="text-[11px] font-black uppercase tracking-wider text-cyan-300 flex items-center gap-2">
+                    <span>PERINTAH BOT TELEGRAM — PRE-START KOMPRESOR</span>
+                    <span
+                      className={`text-[9.5px] font-mono px-1.5 py-0.5 rounded ${
+                        telegramPreStartAlarmOn
+                          ? 'bg-amber-500 text-slate-950 font-black'
+                          : 'bg-slate-800 text-slate-400'
+                      }`}
+                    >
+                      ALARM {telegramPreStartAlarmOn ? 'ON (2s)' : 'OFF (2s)'}
+                    </span>
+                  </div>
+                  <div className="text-xs font-mono font-bold text-white mt-0.5">
+                    {telegramPreStart.recipe.name} • Slump {formatPrintoutSlump(telegramPreStart.slump)} • {telegramPreStart.volume} m³ ({telegramPreStart.mixingCycles}x) • Silo {telegramPreStart.siloNumber}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  cancelTelegramPreStart('🛑 Pre-Start Telegram dibatalkan oleh Operator dari layar HMI.', true)
+                }
+                className="px-2.5 py-1.5 rounded bg-rose-600 hover:bg-rose-500 text-white text-[10.5px] font-black uppercase tracking-wider cursor-pointer shrink-0"
+              >
+                Batalkan
+              </button>
+            </div>
+            <div className="mt-2.5 space-y-1">
+              <div className="flex items-center justify-between text-[11px] font-mono">
+                <span className="text-slate-300">
+                  Tekanan Kompresor:{' '}
+                  <strong className={airPressure >= telegramPreStart.minPressurePsi ? 'text-emerald-300' : 'text-amber-300'}>
+                    {airPressure.toFixed(1)} / {telegramPreStart.minPressurePsi} PSI
+                  </strong>
+                </span>
+                <span className="text-slate-400">
+                  Waktu: {telegramPreStartElapsedSec} dtk (min alarm {telegramPreStart.preWarningSec} dtk)
+                </span>
+              </div>
+              <div className="w-full h-2 rounded-full bg-slate-800 overflow-hidden">
+                <div
+                  className={`h-full transition-all duration-300 ${
+                    airPressure >= telegramPreStart.minPressurePsi ? 'bg-emerald-400' : 'bg-cyan-400'
+                  }`}
+                  style={{
+                    width: `${Math.min(100, Math.round((airPressure / Math.max(1, telegramPreStart.minPressurePsi)) * 100))}%`,
+                  }}
+                />
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Banner Utilitas Bot Telegram: PEMANASAN MESIN (3 Menit) / CUCI MIXER OTOMATIS (2x400L) */}
+        {telegramUtility && (
+          <div className="absolute top-3 left-1/2 -translate-x-1/2 z-[265] w-[93%] max-w-[590px] bg-[#091426]/95 border-2 border-sky-400/80 rounded-lg px-4 py-3 shadow-[0_0_28px_rgba(56,189,248,0.35)] select-none">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div
+                  className={`w-9 h-9 rounded-lg flex items-center justify-center border shrink-0 ${
+                    telegramUtility.alarmOn
+                      ? 'bg-amber-500/30 border-amber-400 text-amber-300 animate-pulse'
+                      : telegramUtility.mode === 'WARMUP'
+                      ? 'bg-orange-500/20 border-orange-400/60 text-orange-300'
+                      : 'bg-sky-500/20 border-sky-400/60 text-sky-300'
+                  }`}
+                >
+                  {telegramUtility.alarmOn ? (
+                    <Bell size={18} />
+                  ) : telegramUtility.mode === 'WARMUP' ? (
+                    <Zap size={18} />
+                  ) : (
+                    <Droplets size={18} />
+                  )}
+                </div>
+                <div className="min-w-0">
+                  <div className="text-[11px] font-black uppercase tracking-wider text-sky-300 flex items-center gap-2 flex-wrap">
+                    <span>
+                      {telegramUtility.mode === 'WARMUP'
+                        ? 'BOT TELEGRAM — PEMANASAN MESIN (3 MENIT)'
+                        : 'BOT TELEGRAM — CUCI MIXER OTOMATIS (2x 400L)'}
+                    </span>
+                    <span className="text-[9.5px] font-mono px-1.5 py-0.5 rounded bg-slate-800 text-cyan-200 border border-slate-700">
+                      TAHAP {telegramUtility.stepNumber}/{telegramUtility.totalSteps}
+                    </span>
+                    {telegramUtility.alarmOn && (
+                      <span className="text-[9.5px] font-mono px-1.5 py-0.5 rounded bg-amber-500 text-slate-950 font-black animate-pulse">
+                        ALARM ON (5s)
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-xs font-mono font-bold text-white mt-0.5 truncate">
+                    {telegramUtility.phaseLabel}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  stopTelegramUtility(
+                    `🛑 Proses ${
+                      telegramUtility.mode === 'WARMUP' ? 'PEMANASAN MESIN' : 'CUCI MIXER'
+                    } dihentikan oleh Operator dari layar HMI. Semua output OFF.`,
+                    true,
+                    false
+                  )
+                }
+                className="px-3 py-1.5 rounded bg-rose-600 hover:bg-rose-500 text-white text-[10.5px] font-black uppercase tracking-wider cursor-pointer shrink-0"
+              >
+                STOP
+              </button>
+            </div>
+
+            <div className="mt-2.5 space-y-1">
+              <div className="flex items-center justify-between text-[11px] font-mono">
+                <span className="text-slate-300">
+                  {telegramUtility.mode === 'CLEANING' &&
+                  (telegramUtility.phase.includes('WEIGH_WATER') || telegramUtility.phase.includes('DUMP_WATER')) ? (
+                    <>
+                      Timbangan Air:{' '}
+                      <strong className="text-sky-300">
+                        {telegramUtility.waterCurrentKg} / {telegramUtility.waterTargetKg} Liter
+                      </strong>
+                    </>
+                  ) : telegramUtility.mode === 'WARMUP' && telegramUtility.phase !== 'WARMUP_ALARM' ? (
+                    <>
+                      Sisa Waktu Pemanasan:{' '}
+                      <strong className="text-orange-300">
+                        {Math.floor(telegramUtility.countdownSec / 60)}m{' '}
+                        {String(telegramUtility.countdownSec % 60).padStart(2, '0')}d
+                      </strong>
+                    </>
+                  ) : (
+                    <>
+                      Sisa Tahap Ini:{' '}
+                      <strong className="text-amber-300">{telegramUtility.countdownSec} detik</strong>
+                    </>
+                  )}
+                </span>
+                <span className="text-slate-400">
+                  Pengirim: {telegramUtility.senderName} ({operationMode})
+                </span>
+              </div>
+              <div className="w-full h-2 rounded-full bg-slate-800 overflow-hidden">
+                <div
+                  className={`h-full transition-all duration-300 ${
+                    telegramUtility.mode === 'WARMUP' ? 'bg-orange-400' : 'bg-sky-400'
+                  }`}
+                  style={{
+                    width: `${
+                      telegramUtility.mode === 'WARMUP' && telegramUtility.phase !== 'WARMUP_ALARM'
+                        ? Math.min(100, Math.max(4, Math.round(((180 - telegramUtility.countdownSec) / 180) * 100)))
+                        : Math.min(100, Math.round((telegramUtility.stepNumber / telegramUtility.totalSteps) * 100))
+                    }%`,
+                  }}
+                />
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Chip Status Soft-Start Motor AUTO (muncul singkat 5-15 dtk saat urutan Kompresor -> Mixer -> Silo Semen -> Konveyor Atas berjalan) */}
+        {autoStaggerStatus && isRunning && (
+          <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-[255] bg-[#081526]/95 border border-cyan-400/75 rounded-md px-3.5 py-2 shadow-[0_0_20px_rgba(34,211,238,0.28)] flex items-center gap-2.5 select-none">
+            <Zap size={14} className="text-amber-300 animate-pulse shrink-0" />
+            <div className="text-[11px] font-mono leading-tight text-slate-200">
+              <span className="text-cyan-300 font-black uppercase">
+                SOFT-START AUTO ({autoStaggerStatus.stepIndex}/{autoStaggerStatus.totalSteps})
+              </span>
+              <span className="text-slate-500 mx-1.5">•</span>
+              <span className="text-emerald-300 font-bold">{autoStaggerStatus.currentStepLabel} ON</span>
+              {autoStaggerStatus.nextStepLabel && (
+                <>
+                  <span className="text-slate-500 mx-1.5">→</span>
+                  <span className="text-amber-300 font-bold">
+                    {autoStaggerStatus.nextStepLabel} dalam {autoStaggerStatus.nextCountdownSec} dtk
+                  </span>
+                </>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Banner Interlock Konfirmasi Truk Dumping-1 (Khusus Order Bot Telegram) */}
+        {waitingTelegramTruckConfirm && activeTelegramOrderUi && (
+          <div className="absolute top-3 left-1/2 -translate-x-1/2 z-[270] w-[94%] max-w-[600px] bg-[#1e0b0b]/95 border-2 border-amber-400 rounded-lg px-4 py-3.5 shadow-[0_0_32px_rgba(245,158,11,0.45)] select-none">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div
+                  className={`w-10 h-10 rounded-lg flex items-center justify-center border shrink-0 ${
+                    telegramWaitHornActive
+                      ? 'bg-rose-500/35 border-rose-400 text-rose-200 animate-pulse'
+                      : 'bg-amber-500/20 border-amber-400/60 text-amber-300'
+                  }`}
+                >
+                  <Truck size={20} />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-[11px] font-black uppercase tracking-wider text-amber-300 flex items-center gap-2 flex-wrap">
+                    <span>MENUNGGU KONFIRMASI TRUK — DUMPING KE-1</span>
+                    <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-900 text-amber-200 border border-amber-500/40">
+                      {waitingTelegramTruckSec} dtk
+                    </span>
+                    {telegramWaitHornActive && (
+                      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-rose-600 text-white font-black animate-pulse">
+                        KLAKSON 2s-1s-2s ON
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-xs font-mono text-white font-bold mt-0.5 truncate">
+                    Order Telegram ({activeTelegramOrderUi.senderName}): {activeTelegramOrderUi.recipeName} • {activeTelegramOrderUi.volume} m³
+                  </div>
+                  <div className="text-[10.5px] text-amber-100/90 mt-0.5">
+                    Tap Kartu <strong>RFID</strong>, tekan <strong>Tombol Fisik (Pin A5)</strong>, atau klik tombol konfirmasi HMI di samping:
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => confirmTelegramTruckReady('HMI', 'Override Operator HMI')}
+                className="w-full sm:w-auto px-4 py-2.5 rounded-md bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs uppercase tracking-wider shadow-[0_0_16px_rgba(16,185,129,0.5)] cursor-pointer flex items-center justify-center gap-2 shrink-0"
+              >
+                <CheckCircle2 size={16} />
+                <span>Konfirmasi Truk Siap (Dump Sekarang)</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Chip Status Order Telegram Aktif saat Mixing (Operator bisa pra-konfirmasi truk lebih awal jika RFID bermasalah) */}
+        {activeTelegramOrderUi && !waitingTelegramTruckConfirm && isRunning && (
+          <div className="absolute top-2.5 left-1/2 -translate-x-1/2 z-[205] bg-[#081928]/95 border border-cyan-400/60 rounded-md px-3 py-1.5 shadow-[0_0_16px_rgba(34,211,238,0.22)] flex items-center gap-2.5 select-none">
+            <Send size={13} className="text-cyan-400 shrink-0" />
+            <div className="text-[10.5px] font-mono leading-tight">
+              <span className="text-cyan-300 font-black uppercase">ORDER TELEGRAM</span>
+              <span className="text-slate-400 mx-1.5">•</span>
+              <span className="text-white font-bold">
+                {activeTelegramOrderUi.recipeName} ({activeTelegramOrderUi.volume} m³)
+              </span>
+              <span className="text-slate-400 mx-1.5">•</span>
+              {activeTelegramOrderUi.confirmedForDump1 ? (
+                <span className="text-emerald-300 font-bold">
+                  Truk Siap ({activeTelegramOrderUi.confirmSource})
+                </span>
+              ) : (
+                <span className="text-amber-300 font-bold">Belum Konfirmasi Truk</span>
+              )}
+            </div>
+            {!activeTelegramOrderUi.confirmedForDump1 && (
+              <button
+                type="button"
+                onClick={() => confirmTelegramTruckReady('HMI', 'Pra-konfirmasi Operator HMI')}
+                className="px-2 py-0.5 rounded bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-[10px] uppercase cursor-pointer shrink-0"
+              >
+                Konfirmasi Truk (HMI)
+              </button>
+            )}
           </div>
         )}
 

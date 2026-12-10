@@ -79,7 +79,24 @@ contextBridge.exposeInMainWorld('electronAPI', {
   archiveAppendAmendment: (amendment) => ipcRenderer.invoke('archive:append-amendment', amendment),
   archiveListMonths: () => ipcRenderer.invoke('archive:list-months'),
   archiveReadMonth: (yearMonth) => ipcRenderer.invoke('archive:read-month', yearMonth),
-  archiveSaveMasterSnapshot: (bundle) => ipcRenderer.invoke('archive:save-master-snapshot', bundle)
+  archiveSaveMasterSnapshot: (bundle) => ipcRenderer.invoke('archive:save-master-snapshot', bundle),
+
+  // Node-Locked Offline License Verification (Machine ID + ECDSA P-256)
+  licenseGetStatus: () => ipcRenderer.invoke('license:get-status'),
+  licenseActivate: (token) => ipcRenderer.invoke('license:activate', token),
+  licenseImportFile: () => ipcRenderer.invoke('license:import-file'),
+  licenseRemove: () => ipcRenderer.invoke('license:remove'),
+
+  // Bot Telegram Terintegrasi (Per-Plant Token, Whitelist & Perintah Loading Otomatis)
+  telegramGetConfig: () => ipcRenderer.invoke('telegram:get-config'),
+  telegramSaveConfig: (config) => ipcRenderer.invoke('telegram:save-config', config),
+  telegramTestConnection: (token) => ipcRenderer.invoke('telegram:test-connection', token),
+  telegramSendMessage: (chatId, text) => ipcRenderer.invoke('telegram:send-message', { chatId, text }),
+  telegramGetStatus: () => ipcRenderer.invoke('telegram:get-status'),
+  telegramClearLogs: () => ipcRenderer.invoke('telegram:clear-logs'),
+  onTelegramCommand: (callback) => subscribeChannel('telegram:incoming-command', callback),
+  onTelegramStatusUpdate: (callback) => subscribeChannel('telegram:status-update', callback),
+  onTelegramDiscoveredSender: (callback) => subscribeChannel('telegram:discovered-sender', callback)
 });
 
 window.addEventListener('DOMContentLoaded', () => {

@@ -24,7 +24,8 @@ import {
   Scale,
   Building2,
   StickyNote,
-  ArrowLeftRight
+  ArrowLeftRight,
+  Send
 } from "lucide-react";
 
 interface SidebarProps {
@@ -77,6 +78,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       { id: "Pengaturan Perusahaan", label: "Pengaturan Perusahaan", icon: Building },
       { id: "Pengaturan Plant", label: "Pengaturan Plant & Sync", icon: Globe },
       { id: "Remote Tablet", label: "Remote Tablet", icon: Tablet },
+      { id: "Bot Telegram", label: "Bot Telegram", icon: Send },
       { id: "Sticky Note Pelanggan", label: "Sticky Note Pelanggan", icon: StickyNote },
       { id: "Tanpa Operator", label: "Tanpa Operator", icon: UserX }
     ];

@@ -13,9 +13,8 @@
     "clean": "rm -rf dist",
     "lint": "tsc --noEmit",
     "electron:start": "electron .",
-    "electron:pack": "node download-icons.js && vite build && node prepare-electron.js x64 ia32 && electron-builder --win --x64 && electron-builder --win --ia32 && node move-installer.js",
-    "electron:pack:x64": "node download-icons.js && vite build && node prepare-electron.js x64 && electron-builder --win --x64 && node move-installer.js",
-    "electron:pack:ia32": "node download-icons.js && vite build && node prepare-electron.js ia32 && electron-builder --win --ia32 && node move-installer.js"
+    "electron:pack": "node download-icons.js && vite build && node prepare-electron.js x64 && electron-builder --win --x64 && node move-installer.js",
+    "electron:pack:x64": "node download-icons.js && vite build && node prepare-electron.js x64 && electron-builder --win --x64 && node move-installer.js"
   },
   "dependencies": {
     "@google/genai": "^1.29.0",
@@ -64,15 +63,15 @@
       "preload.cjs",
       "package.json",
       "build/icon.png",
-      "build/icon.ico"
+      "build/icon.ico",
+      "!license-generator/**/*"
     ],
     "win": {
       "target": [
         {
           "target": "nsis",
           "arch": [
-            "x64",
-            "ia32"
+            "x64"
           ]
         }
       ],

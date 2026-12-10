@@ -1,0 +1,1092 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Lisa Batch Plant HMI — License Generator (Admin Portable)</title>
+  <style>
+    :root {
+      --bg: #050914;
+      --panel: #0b1326;
+      --panel-2: #080f1f;
+      --border: #1e2d4a;
+      --accent: #00ffd0;
+      --accent-2: #00d4ff;
+      --amber: #f59e0b;
+      --danger: #f43f5e;
+      --success: #10b981;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 20px;
+      background: radial-gradient(circle at top right, #0e203b 0%, var(--bg) 55%);
+      color: var(--text);
+      font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+      min-height: 100vh;
+    }
+    .container {
+      max-width: 1020px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .header {
+      background: var(--panel);
+      border: 1px solid rgba(0, 255, 208, 0.35);
+      border-radius: 10px;
+      padding: 18px 22px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      box-shadow: 0 12px 35px rgba(0, 0, 0, 0.45);
+    }
+    .brand h1 {
+      margin: 0;
+      font-size: 18px;
+      letter-spacing: 0.6px;
+      text-transform: uppercase;
+      color: #fff;
+    }
+    .brand p {
+      margin: 4px 0 0;
+      font-size: 12px;
+      color: var(--accent);
+      font-family: Consolas, monospace;
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 7px 12px;
+      border-radius: 6px;
+      font-size: 11px;
+      font-family: Consolas, monospace;
+      font-weight: 700;
+      text-transform: uppercase;
+      border: 1px solid var(--border);
+      background: var(--panel-2);
+    }
+    .badge.ok { border-color: rgba(16, 185, 129, 0.5); color: #6ee7b7; background: rgba(6, 78, 59, 0.35); }
+    .badge.err { border-color: rgba(244, 63, 94, 0.6); color: #fda4af; background: rgba(136, 19, 55, 0.35); }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+
+    .tabs {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .tab-btn {
+      background: var(--panel);
+      color: var(--muted);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 10px 16px;
+      font-size: 12px;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .tab-btn.active {
+      background: rgba(0, 255, 208, 0.12);
+      border-color: var(--accent);
+      color: var(--accent);
+      box-shadow: 0 0 18px rgba(0, 255, 208, 0.15);
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: 1.1fr 0.9fr;
+      gap: 16px;
+    }
+    @media (max-width: 820px) {
+      .grid { grid-template-columns: 1fr; }
+    }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .card h2 {
+      margin: 0;
+      font-size: 13px;
+      text-transform: uppercase;
+      letter-spacing: 0.7px;
+      color: var(--accent-2);
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 10px;
+    }
+    .field {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    label {
+      font-size: 11px;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      color: #cbd5e1;
+    }
+    input[type="text"], input[type="number"], input[type="date"], textarea {
+      width: 100%;
+      background: var(--panel-2);
+      border: 1px solid #26395e;
+      border-radius: 6px;
+      color: #fff;
+      padding: 10px 12px;
+      font-size: 13px;
+      font-family: Consolas, "Courier New", monospace;
+      outline: none;
+      transition: border-color 0.15s;
+    }
+    input:focus, textarea:focus {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 2px rgba(0, 255, 208, 0.14);
+    }
+    .hint {
+      font-size: 11px;
+      color: var(--muted);
+      line-height: 1.4;
+    }
+    .year-presets {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 8px;
+    }
+    .year-btn {
+      background: var(--panel-2);
+      border: 1px solid #26395e;
+      color: #cbd5e1;
+      border-radius: 6px;
+      padding: 9px 6px;
+      font-size: 12px;
+      font-weight: 800;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .year-btn:hover { border-color: var(--accent-2); color: #fff; }
+    .year-btn.active {
+      background: rgba(0, 255, 208, 0.16);
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+    .year-btn.lifetime.active {
+      background: rgba(245, 158, 11, 0.18);
+      border-color: var(--amber);
+      color: #fcd34d;
+    }
+    .row-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+    .summary-box {
+      background: #060d1c;
+      border: 1px solid #1e3a5f;
+      border-radius: 7px;
+      padding: 12px;
+      font-family: Consolas, monospace;
+      font-size: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .summary-line {
+      display: flex;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .summary-line span:first-child { color: var(--muted); }
+    .summary-line strong { color: #fff; text-align: right; }
+    .btn-primary {
+      background: linear-gradient(135deg, #00ffd0 0%, #00d4ff 100%);
+      color: #04101c;
+      border: none;
+      border-radius: 7px;
+      padding: 13px 16px;
+      font-size: 13px;
+      font-weight: 900;
+      text-transform: uppercase;
+      letter-spacing: 0.7px;
+      cursor: pointer;
+      transition: transform 0.1s, filter 0.15s;
+    }
+    .btn-primary:hover { filter: brightness(1.06); }
+    .btn-primary:active { transform: scale(0.99); }
+    .btn-secondary {
+      background: #10203d;
+      color: #e2e8f0;
+      border: 1px solid #2b4470;
+      border-radius: 6px;
+      padding: 9px 12px;
+      font-size: 11.5px;
+      font-weight: 800;
+      text-transform: uppercase;
+      cursor: pointer;
+    }
+    .btn-secondary:hover { border-color: var(--accent); color: var(--accent); }
+    .btn-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .token-output {
+      min-height: 128px;
+      resize: vertical;
+      color: #7efce4;
+      background: #040914;
+      border-color: rgba(0, 255, 208, 0.35);
+      line-height: 1.45;
+      word-break: break-all;
+    }
+    .alert {
+      padding: 10px 12px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 700;
+      display: none;
+    }
+    .alert.show { display: block; }
+    .alert.ok { background: rgba(6, 78, 59, 0.45); border: 1px solid #10b981; color: #a7f3d0; }
+    .alert.err { background: rgba(136, 19, 55, 0.45); border: 1px solid #f43f5e; color: #fecdd3; }
+    .hidden { display: none !important; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+    }
+    th, td {
+      text-align: left;
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--border);
+      font-family: Consolas, monospace;
+    }
+    th {
+      color: var(--muted);
+      font-size: 10.5px;
+      text-transform: uppercase;
+    }
+    .pill {
+      display: inline-block;
+      padding: 2px 7px;
+      border-radius: 4px;
+      font-size: 10.5px;
+      font-weight: 800;
+    }
+    .pill.life { background: rgba(245, 158, 11, 0.2); color: #fcd34d; border: 1px solid rgba(245, 158, 11, 0.45); }
+    .pill.exp { background: rgba(0, 212, 255, 0.16); color: #7dd3fc; border: 1px solid rgba(0, 212, 255, 0.4); }
+    .footer-note {
+      text-align: center;
+      font-size: 11px;
+      color: #64748b;
+      font-family: Consolas, monospace;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <div class="brand">
+        <h1>LISA BATCH PLANT HMI — LICENSE GENERATOR</h1>
+        <p>PORTABLE OFFLINE KEYGEN • ECDSA P-256 DIGITAL SIGNATURE • KHUSUS ADMIN PEMILIK</p>
+      </div>
+      <div id="keyStatusBadge" class="badge err">
+        <span class="dot"></span>
+        <span>MEMUAT KUNCI RAHASIA...</span>
+      </div>
+    </div>
+
+    <div class="tabs">
+      <button class="tab-btn active" id="tabBtnGen" onclick="switchTab('gen')">1. Buat Kode Lisensi</button>
+      <button class="tab-btn" id="tabBtnVerify" onclick="switchTab('verify')">2. Cek / Verifikasi Token</button>
+      <button class="tab-btn" id="tabBtnHistory" onclick="switchTab('history')">3. Riwayat Lisensi (<span id="historyCount">0</span>)</button>
+    </div>
+
+    <!-- TAB 1: GENERATE -->
+    <div id="panelGen" class="grid">
+      <div class="card">
+        <h2>Data Komputer & Masa Aktif</h2>
+
+        <div class="field">
+          <label for="machineIdInput">Machine ID Komputer Plant *</label>
+          <input
+            type="text"
+            id="machineIdInput"
+            placeholder="Contoh: LBP-8F4A-29C1-E70B-3D94"
+            autocomplete="off"
+            oninput="normalizeMachineIdField(); updatePreview();"
+          />
+          <div class="hint">Salin Machine ID yang muncul di layar aktivasi aplikasi HMI pada komputer plant.</div>
+        </div>
+
+        <div class="field">
+          <label for="clientNameInput">Nama Perusahaan / Plant *</label>
+          <input
+            type="text"
+            id="clientNameInput"
+            placeholder="Contoh: PT FARIKA RIAU PERKASA - BP#1"
+            oninput="updatePreview();"
+          />
+        </div>
+
+        <div class="field">
+          <label>Pilihan Masa Berlaku (Tahun / Permanen)</label>
+          <div class="year-presets">
+            <button type="button" class="year-btn active" data-years="1" onclick="selectYears(1)">1 Tahun</button>
+            <button type="button" class="year-btn" data-years="2" onclick="selectYears(2)">2 Tahun</button>
+            <button type="button" class="year-btn" data-years="3" onclick="selectYears(3)">3 Tahun</button>
+            <button type="button" class="year-btn" data-years="4" onclick="selectYears(4)">4 Tahun</button>
+            <button type="button" class="year-btn" data-years="5" onclick="selectYears(5)">5 Tahun</button>
+            <button type="button" class="year-btn" data-years="10" onclick="selectYears(10)">10 Tahun</button>
+            <button type="button" class="year-btn lifetime" data-years="0" onclick="selectYears(0)" style="grid-column: span 2;">PERMANEN (LIFETIME)</button>
+          </div>
+        </div>
+
+        <div class="row-2">
+          <div class="field">
+            <label for="customYearsInput">Atau Ketik Jumlah Tahun Bebas</label>
+            <input
+              type="number"
+              id="customYearsInput"
+              min="1"
+              max="99"
+              step="1"
+              value="1"
+              placeholder="Misal: 6"
+              oninput="onCustomYearsInput()"
+            />
+          </div>
+          <div class="field">
+            <label for="startDateInput">Tanggal Mulai Hitung</label>
+            <input
+              type="date"
+              id="startDateInput"
+              onchange="updatePreview()"
+            />
+          </div>
+        </div>
+
+        <div class="summary-box">
+          <div class="summary-line">
+            <span>MACHINE ID TUJUAN:</span>
+            <strong id="prevMachine">-</strong>
+          </div>
+          <div class="summary-line">
+            <span>NAMA PLANT / KLIEN:</span>
+            <strong id="prevClient">-</strong>
+          </div>
+          <div class="summary-line">
+            <span>DURASI LISENSI:</span>
+            <strong id="prevDuration" style="color: var(--accent);">1 Tahun</strong>
+          </div>
+          <div class="summary-line">
+            <span>BERLAKU SAMPAI (EXPIRED):</span>
+            <strong id="prevExpiry" style="color: #fcd34d;">-</strong>
+          </div>
+        </div>
+
+        <div id="genAlert" class="alert"></div>
+
+        <button type="button" class="btn-primary" onclick="generateLicenseToken()">
+          GENERATE KODE LISENSI SEKARANG
+        </button>
+      </div>
+
+      <div class="card">
+        <h2>Hasil Kode / Token Lisensi</h2>
+        <div class="field" style="flex: 1;">
+          <label for="tokenOutput">Kode Aktivasi (Kirim ke Operator / Teknisi)</label>
+          <textarea
+            id="tokenOutput"
+            class="token-output"
+            readonly
+            placeholder="Klik 'GENERATE KODE LISENSI SEKARANG' untuk membuat token aktivasi yang terkunci khusus ke Machine ID tersebut..."
+          ></textarea>
+        </div>
+
+        <div id="tokenMetaBox" class="summary-box hidden">
+          <div class="summary-line">
+            <span>NO. SERI REFERENSI:</span>
+            <strong id="outSerial">-</strong>
+          </div>
+          <div class="summary-line">
+            <span>STATUS VERIFIKASI LOKAL:</span>
+            <strong id="outVerify" style="color: #6ee7b7;">VALID (ECDSA P-256)</strong>
+          </div>
+          <div class="summary-line">
+            <span>EXPIRED:</span>
+            <strong id="outExpiry" style="color: #fcd34d;">-</strong>
+          </div>
+        </div>
+
+        <div class="btn-row">
+          <button type="button" class="btn-secondary" onclick="copyTokenOnly()">Salin Kode Saja</button>
+          <button type="button" class="btn-secondary" onclick="copyWhatsAppMessage()">Salin Pesan WhatsApp</button>
+          <button type="button" class="btn-secondary" onclick="downloadLicFile()">Simpan File (.lic)</button>
+        </div>
+
+        <div class="hint" style="border-top: 1px solid var(--border); padding-top: 10px;">
+          <strong>Tips Portable Flashdisk:</strong><br/>
+          Simpan seluruh folder <code>license-generator</code> di Flashdisk. Di laptop lain cukup klik 2x <code>Buka_License_Generator.bat</code> — langsung jalan 100% offline tanpa Node.js dan tanpa internet.
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 2: VERIFY -->
+    <div id="panelVerify" class="card hidden">
+      <h2>Cek & Verifikasi Keaslian Token Lisensi</h2>
+      <div class="field">
+        <label for="verifyInput">Tempel (Paste) Kode Token Lisensi</label>
+        <textarea id="verifyInput" rows="4" placeholder="LBP1.eyJ..."></textarea>
+      </div>
+      <div class="btn-row">
+        <button type="button" class="btn-primary" style="padding: 10px 18px;" onclick="runVerifyToken()">Verifikasi Token</button>
+        <button type="button" class="btn-secondary" onclick="document.getElementById('verifyInput').value=''; document.getElementById('verifyResult').classList.add('hidden');">Bersihkan</button>
+      </div>
+      <div id="verifyResult" class="summary-box hidden"></div>
+    </div>
+
+    <!-- TAB 3: HISTORY -->
+    <div id="panelHistory" class="card hidden">
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; border-bottom:1px solid var(--border); padding-bottom:10px;">
+        <h2 style="border:none; padding:0; margin:0;">Riwayat Kode Lisensi Dibuat</h2>
+        <div class="btn-row">
+          <button type="button" class="btn-secondary" onclick="exportHistoryJson()">Backup Riwayat (JSON)</button>
+          <button type="button" class="btn-secondary" onclick="clearHistory()">Hapus Riwayat Browser</button>
+        </div>
+      </div>
+      <div style="overflow-x:auto;">
+        <table>
+          <thead>
+            <tr>
+              <th>Tanggal Buat</th>
+              <th>Serial</th>
+              <th>Machine ID</th>
+              <th>Plant / Klien</th>
+              <th>Expired</th>
+              <th>Aksi</th>
+            </tr>
+          </thead>
+          <tbody id="historyTbody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="footer-note">
+      LISA BATCH PLANT HMI SECURITY TOOL • 100% OFFLINE PORTABLE • JAGA KERAHASIAAN FILE KUNCI_RAHASIA_ADMIN.js
+    </div>
+  </div>
+
+  <!-- Muat kunci rahasia lokal dari flashdisk -->
+  <script src="./KUNCI_RAHASIA_ADMIN.js"></script>
+
+  <script>
+    // =========================================================================
+    // 1. PURE-JS SHA-256 + HMAC-SHA256 + RFC 6979 + ECDSA P-256 (BigInt)
+    //    Bekerja 100% offline di file:/// pada semua browser Windows modern
+    //    tanpa butuh WebCrypto Secure Context maupun Node.js!
+    // =========================================================================
+    const SHA256_K = new Uint32Array([
+      0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+      0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+      0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+      0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+      0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+      0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+      0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+      0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2
+    ]);
+
+    function sha256Bytes(msgBytes) {
+      const len = msgBytes.length;
+      const bitLenHi = Math.floor((len * 8) / 0x100000000);
+      const bitLenLo = (len * 8) >>> 0;
+      const padLen = ((len + 9 + 63) & ~63);
+      const buf = new Uint8Array(padLen);
+      buf.set(msgBytes);
+      buf[len] = 0x80;
+      const dv = new DataView(buf.buffer);
+      dv.setUint32(padLen - 8, bitLenHi, false);
+      dv.setUint32(padLen - 4, bitLenLo, false);
+
+      let h0 = 0x6a09e667, h1 = 0xbb67ae85, h2 = 0x3c6ef372, h3 = 0xa54ff53a;
+      let h4 = 0x510e527f, h5 = 0x9b05688c, h6 = 0x1f83d9ab, h7 = 0x5be0cd19;
+      const w = new Uint32Array(64);
+
+      for (let off = 0; off < padLen; off += 64) {
+        for (let i = 0; i < 16; i++) w[i] = dv.getUint32(off + i * 4, false);
+        for (let i = 16; i < 64; i++) {
+          const s0 = ((w[i - 15] >>> 7) | (w[i - 15] << 25)) ^ ((w[i - 15] >>> 18) | (w[i - 15] << 14)) ^ (w[i - 15] >>> 3);
+          const s1 = ((w[i - 2] >>> 17) | (w[i - 2] << 15)) ^ ((w[i - 2] >>> 19) | (w[i - 2] << 13)) ^ (w[i - 2] >>> 10);
+          w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+        }
+        let a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g = h6, h = h7;
+        for (let i = 0; i < 64; i++) {
+          const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
+          const ch = (e & f) ^ (~e & g);
+          const temp1 = (h + S1 + ch + SHA256_K[i] + w[i]) >>> 0;
+          const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
+          const maj = (a & b) ^ (a & c) ^ (b & c);
+          const temp2 = (S0 + maj) >>> 0;
+          h = g; g = f; f = e; e = (d + temp1) >>> 0;
+          d = c; c = b; b = a; a = (temp1 + temp2) >>> 0;
+        }
+        h0 = (h0 + a) >>> 0; h1 = (h1 + b) >>> 0; h2 = (h2 + c) >>> 0; h3 = (h3 + d) >>> 0;
+        h4 = (h4 + e) >>> 0; h5 = (h5 + f) >>> 0; h6 = (h6 + g) >>> 0; h7 = (h7 + h) >>> 0;
+      }
+
+      const out = new Uint8Array(32);
+      const odv = new DataView(out.buffer);
+      odv.setUint32(0, h0, false); odv.setUint32(4, h1, false);
+      odv.setUint32(8, h2, false); odv.setUint32(12, h3, false);
+      odv.setUint32(16, h4, false); odv.setUint32(20, h5, false);
+      odv.setUint32(24, h6, false); odv.setUint32(28, h7, false);
+      return out;
+    }
+
+    function concatBytes(...arrays) {
+      let total = 0;
+      for (const a of arrays) total += a.length;
+      const out = new Uint8Array(total);
+      let pos = 0;
+      for (const a of arrays) { out.set(a, pos); pos += a.length; }
+      return out;
+    }
+
+    function hmacSha256(keyBytes, dataBytes) {
+      let k = keyBytes;
+      if (k.length > 64) k = sha256Bytes(k);
+      const kPad = new Uint8Array(64);
+      kPad.set(k);
+      const iPad = new Uint8Array(64);
+      const oPad = new Uint8Array(64);
+      for (let i = 0; i < 64; i++) {
+        iPad[i] = kPad[i] ^ 0x36;
+        oPad[i] = kPad[i] ^ 0x5c;
+      }
+      return sha256Bytes(concatBytes(oPad, sha256Bytes(concatBytes(iPad, dataBytes))));
+    }
+
+    function utf8ToBytes(str) {
+      return new TextEncoder().encode(str);
+    }
+
+    function bytesToUtf8(bytes) {
+      return new TextDecoder().decode(bytes);
+    }
+
+    function hexToBytes(hex) {
+      const clean = hex.replace(/\s+/g, '');
+      const out = new Uint8Array(clean.length / 2);
+      for (let i = 0; i < out.length; i++) out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+      return out;
+    }
+
+    function bytesToBigInt(bytes) {
+      let res = 0n;
+      for (let i = 0; i < bytes.length; i++) res = (res << 8n) | BigInt(bytes[i]);
+      return res;
+    }
+
+    function bigIntToBytes32(num) {
+      const out = new Uint8Array(32);
+      let v = num;
+      for (let i = 31; i >= 0; i--) {
+        out[i] = Number(v & 0xffn);
+        v >>= 8n;
+      }
+      return out;
+    }
+
+    function bytesToBase64Url(bytes) {
+      let bin = '';
+      for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+      return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    }
+
+    function base64UrlToBytes(str) {
+      let b64 = str.replace(/-/g, '+').replace(/_/g, '/');
+      while (b64.length % 4) b64 += '=';
+      const bin = atob(b64);
+      const out = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+      return out;
+    }
+
+    // NIST P-256 (prime256v1 / secp256r1) parameters
+    const P256_P  = 0xffffffff00000001000000000000000000000000ffffffffffffffffffffffffn;
+    const P256_A  = 0xffffffff00000001000000000000000000000000fffffffffffffffffffffffcn;
+    const P256_N  = 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551n;
+    const P256_GX = 0x6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296n;
+    const P256_GY = 0x4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5n;
+
+    function mod(a, m) {
+      const r = a % m;
+      return r >= 0n ? r : r + m;
+    }
+
+    function modInv(a, m) {
+      let lm = 1n, hm = 0n;
+      let low = mod(a, m), high = m;
+      while (low > 1n) {
+        const q = high / low;
+        const nm = hm - lm * q;
+        const n = high - low * q;
+        hm = lm; high = low;
+        lm = nm; low = n;
+      }
+      return mod(lm, m);
+    }
+
+    function pointAdd(p1, p2) {
+      if (!p1) return p2;
+      if (!p2) return p1;
+      const [x1, y1] = p1;
+      const [x2, y2] = p2;
+      if (x1 === x2) {
+        if (mod(y1 + y2, P256_P) === 0n) return null;
+        const lam = mod((3n * x1 * x1 + P256_A) * modInv(2n * y1, P256_P), P256_P);
+        const x3 = mod(lam * lam - 2n * x1, P256_P);
+        const y3 = mod(lam * (x1 - x3) - y1, P256_P);
+        return [x3, y3];
+      }
+      const lam = mod((y2 - y1) * modInv(x2 - x1, P256_P), P256_P);
+      const x3 = mod(lam * lam - x1 - x2, P256_P);
+      const y3 = mod(lam * (x1 - x3) - y1, P256_P);
+      return [x3, y3];
+    }
+
+    function pointMul(k, pt) {
+      let res = null;
+      let addend = pt;
+      let scalar = k;
+      while (scalar > 0n) {
+        if (scalar & 1n) res = pointAdd(res, addend);
+        addend = pointAdd(addend, addend);
+        scalar >>= 1n;
+      }
+      return res;
+    }
+
+    // RFC 6979 deterministic nonce k for ECDSA P-256 + SHA-256
+    function rfc6979GenerateK(privScalar, hashBytes) {
+      const xBytes = bigIntToBytes32(privScalar);
+      const h1Int = mod(bytesToBigInt(hashBytes), P256_N);
+      const h1Bytes = bigIntToBytes32(h1Int);
+
+      let V = new Uint8Array(32).fill(0x01);
+      let K = new Uint8Array(32).fill(0x00);
+
+      K = hmacSha256(K, concatBytes(V, new Uint8Array([0x00]), xBytes, h1Bytes));
+      V = hmacSha256(K, V);
+      K = hmacSha256(K, concatBytes(V, new Uint8Array([0x01]), xBytes, h1Bytes));
+      V = hmacSha256(K, V);
+
+      while (true) {
+        V = hmacSha256(K, V);
+        const candidate = bytesToBigInt(V);
+        if (candidate >= 1n && candidate < P256_N) return candidate;
+        K = hmacSha256(K, concatBytes(V, new Uint8Array([0x00])));
+        V = hmacSha256(K, V);
+      }
+    }
+
+    function ecdsaP256Sign(messageStr, privHex) {
+      const d = BigInt('0x' + privHex);
+      const hash = sha256Bytes(utf8ToBytes(messageStr));
+      const z = bytesToBigInt(hash);
+      const k = rfc6979GenerateK(d, hash);
+      const R = pointMul(k, [P256_GX, P256_GY]);
+      const r = mod(R[0], P256_N);
+      let s = mod(modInv(k, P256_N) * (z + r * d), P256_N);
+      if (r === 0n || s === 0n) throw new Error('Gagal membuat tanda tangan ECDSA.');
+      // Low-S normalization
+      if (s > (P256_N >> 1n)) s = P256_N - s;
+      // IEEE P1363 format (64 bytes: r || s) -> cocok langsung dengan Node crypto.verify dsaEncoding: 'ieee-p1363'
+      return concatBytes(bigIntToBytes32(r), bigIntToBytes32(s));
+    }
+
+    function ecdsaP256Verify(messageStr, sigBytes, pubXHex, pubYHex) {
+      if (!sigBytes || sigBytes.length !== 64) return false;
+      const r = bytesToBigInt(sigBytes.slice(0, 32));
+      const s = bytesToBigInt(sigBytes.slice(32, 64));
+      if (r < 1n || r >= P256_N || s < 1n || s >= P256_N) return false;
+      const hash = sha256Bytes(utf8ToBytes(messageStr));
+      const z = bytesToBigInt(hash);
+      const w = modInv(s, P256_N);
+      const u1 = mod(z * w, P256_N);
+      const u2 = mod(r * w, P256_N);
+      const Q = [BigInt('0x' + pubXHex), BigInt('0x' + pubYHex)];
+      const pt = pointAdd(pointMul(u1, [P256_GX, P256_GY]), pointMul(u2, Q));
+      if (!pt) return false;
+      return mod(pt[0], P256_N) === r;
+    }
+
+    // =========================================================================
+    // 2. LOGIKA UI GENERATOR LISENSI
+    // =========================================================================
+    const HISTORY_KEY = 'lisa_admin_license_history_v1';
+    let selectedYears = 1; // 0 = LIFETIME
+    let lastGeneratedRecord = null;
+
+    function formatIsoDateLocal(d) {
+      const yyyy = d.getFullYear();
+      const mm = String(d.getMonth() + 1).padStart(2, '0');
+      const dd = String(d.getDate()).padStart(2, '0');
+      return `${yyyy}-${mm}-${dd}`;
+    }
+
+    function formatIdDate(isoStr) {
+      if (!isoStr || isoStr === 'LIFETIME') return 'PERMANEN (SEUMUR HIDUP)';
+      const parts = isoStr.split('-');
+      if (parts.length !== 3) return isoStr;
+      const months = ['Jan','Feb','Mar','Apr','Mei','Jun','Jul','Agu','Sep','Okt','Nov','Des'];
+      const mIdx = parseInt(parts[1], 10) - 1;
+      return `${parseInt(parts[2], 10)} ${months[mIdx] || parts[1]} ${parts[0]}`;
+    }
+
+    function addYearsIso(startIso, years) {
+      const parts = startIso.split('-').map(Number);
+      const d = new Date(parts[0], (parts[1] || 1) - 1, parts[2] || 1);
+      d.setFullYear(d.getFullYear() + years);
+      return formatIsoDateLocal(d);
+    }
+
+    function normalizeMachineId(raw) {
+      return String(raw || '').toUpperCase().replace(/[^A-Z0-9-]/g, '').trim();
+    }
+
+    function normalizeMachineIdField() {
+      const el = document.getElementById('machineIdInput');
+      const clean = normalizeMachineId(el.value);
+      if (el.value !== clean) el.value = clean;
+    }
+
+    function selectYears(y) {
+      selectedYears = y;
+      document.querySelectorAll('.year-btn').forEach(btn => {
+        const val = parseInt(btn.getAttribute('data-years'), 10);
+        btn.classList.toggle('active', val === y);
+      });
+      const customEl = document.getElementById('customYearsInput');
+      if (y === 0) {
+        customEl.value = '';
+        customEl.placeholder = 'Permanen';
+      } else {
+        customEl.value = String(y);
+      }
+      updatePreview();
+    }
+
+    function onCustomYearsInput() {
+      const val = parseInt(document.getElementById('customYearsInput').value, 10);
+      if (!isNaN(val) && val >= 1 && val <= 99) {
+        selectedYears = val;
+        document.querySelectorAll('.year-btn').forEach(btn => {
+          const bVal = parseInt(btn.getAttribute('data-years'), 10);
+          btn.classList.toggle('active', bVal === val);
+        });
+      }
+      updatePreview();
+    }
+
+    function updatePreview() {
+      const mId = normalizeMachineId(document.getElementById('machineIdInput').value);
+      const client = document.getElementById('clientNameInput').value.trim();
+      const startIso = document.getElementById('startDateInput').value || formatIsoDateLocal(new Date());
+
+      document.getElementById('prevMachine').textContent = mId || '-';
+      document.getElementById('prevClient').textContent = client || '-';
+      if (selectedYears === 0) {
+        document.getElementById('prevDuration').textContent = 'PERMANEN (LIFETIME)';
+        document.getElementById('prevExpiry').textContent = 'TIDAK PERNAH KADALUARSA';
+      } else {
+        const expIso = addYearsIso(startIso, selectedYears);
+        document.getElementById('prevDuration').textContent = `${selectedYears} Tahun`;
+        document.getElementById('prevExpiry').textContent = `${formatIdDate(expIso)} (${expIso})`;
+      }
+    }
+
+    function showGenAlert(type, msg) {
+      const el = document.getElementById('genAlert');
+      el.className = `alert show ${type}`;
+      el.textContent = msg;
+    }
+
+    function generateLicenseToken() {
+      const keyObj = window.LISA_ADMIN_SIGNING_KEY;
+      if (!keyObj || !keyObj.privHex || !keyObj.pubXHex || !keyObj.pubYHex) {
+        showGenAlert('err', 'File KUNCI_RAHASIA_ADMIN.js tidak ditemukan! Pastikan berada di folder yang sama.');
+        return;
+      }
+
+      const machineId = normalizeMachineId(document.getElementById('machineIdInput').value);
+      const clientName = document.getElementById('clientNameInput').value.trim();
+      const startIso = document.getElementById('startDateInput').value || formatIsoDateLocal(new Date());
+
+      if (!machineId || machineId.length < 8) {
+        showGenAlert('err', 'Machine ID wajib diisi dengan benar (contoh: LBP-XXXX-XXXX-XXXX-XXXX).');
+        return;
+      }
+      if (!clientName) {
+        showGenAlert('err', 'Nama Perusahaan / Plant wajib diisi agar catatan lisensi jelas.');
+        return;
+      }
+
+      const expiryIso = selectedYears === 0 ? 'LIFETIME' : addYearsIso(startIso, selectedYears);
+      const randHex = Array.from(crypto.getRandomValues(new Uint8Array(2)))
+        .map(b => b.toString(16).padStart(2, '0').toUpperCase())
+        .join('');
+      const serialRef = `SN-${startIso.slice(0, 4)}-${randHex}`;
+
+      const payload = {
+        v: 1,
+        m: machineId,
+        c: clientName,
+        i: startIso,
+        e: expiryIso,
+        y: selectedYears,
+        s: serialRef
+      };
+
+      try {
+        const payloadB64 = bytesToBase64Url(utf8ToBytes(JSON.stringify(payload)));
+        const signingInput = `LBP1.${payloadB64}`;
+        const sigBytes = ecdsaP256Sign(signingInput, keyObj.privHex);
+        const verified = ecdsaP256Verify(signingInput, sigBytes, keyObj.pubXHex, keyObj.pubYHex);
+        if (!verified) {
+          throw new Error('Self-verification tanda tangan digital gagal.');
+        }
+
+        const token = `${signingInput}.${bytesToBase64Url(sigBytes)}`;
+        document.getElementById('tokenOutput').value = token;
+        document.getElementById('tokenMetaBox').classList.remove('hidden');
+        document.getElementById('outSerial').textContent = serialRef;
+        document.getElementById('outVerify').textContent = 'TERVERIFIKASI ASLI (ECDSA P-256)';
+        document.getElementById('outExpiry').textContent =
+          expiryIso === 'LIFETIME' ? 'PERMANEN (LIFETIME)' : `${formatIdDate(expiryIso)} (${selectedYears} Tahun)`;
+
+        lastGeneratedRecord = {
+          createdAt: new Date().toLocaleString('id-ID'),
+          serial: serialRef,
+          machineId,
+          clientName,
+          years: selectedYears,
+          expiry: expiryIso,
+          token
+        };
+
+        saveToHistory(lastGeneratedRecord);
+        showGenAlert('ok', `Kode lisensi ${serialRef} berhasil dibuat & terverifikasi untuk ${machineId}!`);
+      } catch (err) {
+        showGenAlert('err', 'Gagal membuat lisensi: ' + (err.message || err));
+      }
+    }
+
+    function copyTextFallback(text, successMsg) {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(
+          () => showGenAlert('ok', successMsg),
+          () => fallbackExecCopy(text, successMsg)
+        );
+      } else {
+        fallbackExecCopy(text, successMsg);
+      }
+    }
+
+    function fallbackExecCopy(text, successMsg) {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+      showGenAlert('ok', successMsg);
+    }
+
+    function copyTokenOnly() {
+      const token = document.getElementById('tokenOutput').value.trim();
+      if (!token) { showGenAlert('err', 'Belum ada kode lisensi yang dibuat.'); return; }
+      copyTextFallback(token, 'Kode lisensi berhasil disalin ke clipboard!');
+    }
+
+    function copyWhatsAppMessage() {
+      const token = document.getElementById('tokenOutput').value.trim();
+      if (!token || !lastGeneratedRecord) { showGenAlert('err', 'Belum ada kode lisensi yang dibuat.'); return; }
+      const expText = lastGeneratedRecord.expiry === 'LIFETIME'
+        ? 'PERMANEN (Seumur Hidup)'
+        : `${formatIdDate(lastGeneratedRecord.expiry)} (${lastGeneratedRecord.years} Tahun)`;
+      const msg =
+        `*LISENSI RESMI LISA BATCH PLANT HMI*\n` +
+        `Plant/Klien : ${lastGeneratedRecord.clientName}\n` +
+        `Machine ID  : ${lastGeneratedRecord.machineId}\n` +
+        `No. Seri    : ${lastGeneratedRecord.serial}\n` +
+        `Berlaku s/d : ${expText}\n\n` +
+        `Silakan salin & tempel kode aktivasi berikut ke aplikasi HMI:\n\n` +
+        `${token}`;
+      copyTextFallback(msg, 'Format pesan WhatsApp + Kode Lisensi berhasil disalin!');
+    }
+
+    function downloadLicFile() {
+      const token = document.getElementById('tokenOutput').value.trim();
+      if (!token || !lastGeneratedRecord) { showGenAlert('err', 'Belum ada kode lisensi yang dibuat.'); return; }
+      const slug = lastGeneratedRecord.clientName.replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 32) || 'PLANT';
+      const filename = `LISENSI_${slug}_${lastGeneratedRecord.serial}.lic`;
+      const blob = new Blob([token + '\n'], { type: 'text/plain;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      showGenAlert('ok', `File ${filename} berhasil disimpan.`);
+    }
+
+    // =========================================================================
+    // 3. TAB VERIFIKASI TOKEN
+    // =========================================================================
+    function runVerifyToken() {
+      const keyObj = window.LISA_ADMIN_SIGNING_KEY;
+      const box = document.getElementById('verifyResult');
+      const raw = document.getElementById('verifyInput').value.trim().replace(/\s+/g, '');
+      box.classList.remove('hidden');
+
+      if (!raw) {
+        box.innerHTML = '<strong style="color:#fda4af;">Tempel kode token terlebih dahulu.</strong>';
+        return;
+      }
+      const parts = raw.split('.');
+      if (parts.length !== 3 || parts[0] !== 'LBP1') {
+        box.innerHTML = '<strong style="color:#fda4af;">FORMAT TIDAK VALID — Harus diawali LBP1.xxx.yyy</strong>';
+        return;
+      }
+      try {
+        const signingInput = `${parts[0]}.${parts[1]}`;
+        const sigBytes = base64UrlToBytes(parts[2]);
+        const isValidSig = keyObj && ecdsaP256Verify(signingInput, sigBytes, keyObj.pubXHex, keyObj.pubYHex);
+        const payload = JSON.parse(bytesToUtf8(base64UrlToBytes(parts[1])));
+        const todayIso = formatIsoDateLocal(new Date());
+        const isExpired = payload.e !== 'LIFETIME' && payload.e < todayIso;
+
+        box.innerHTML = `
+          <div class="summary-line"><span>TANDA TANGAN DIGITAL:</span><strong style="color:${isValidSig ? '#6ee7b7' : '#fda4af'}">${isValidSig ? 'ASLI & VALID (ECDSA P-256)' : 'PALSU / TELAH DIMODIFIKASI!'}</strong></div>
+          <div class="summary-line"><span>STATUS MASA AKTIF:</span><strong style="color:${isExpired ? '#fda4af' : '#6ee7b7'}">${payload.e === 'LIFETIME' ? 'PERMANEN (LIFETIME)' : (isExpired ? 'SUDAH EXPIRED' : 'MASIH AKTIF')}</strong></div>
+          <div class="summary-line"><span>MACHINE ID:</span><strong>${payload.m || '-'}</strong></div>
+          <div class="summary-line"><span>NAMA PLANT / KLIEN:</span><strong>${payload.c || '-'}</strong></div>
+          <div class="summary-line"><span>NO. SERI:</span><strong>${payload.s || '-'}</strong></div>
+          <div class="summary-line"><span>TANGGAL TERBIT:</span><strong>${formatIdDate(payload.i)}</strong></div>
+          <div class="summary-line"><span>BERLAKU SAMPAI:</span><strong style="color:#fcd34d;">${formatIdDate(payload.e)}</strong></div>
+        `;
+      } catch (e) {
+        box.innerHTML = `<strong style="color:#fda4af;">Token rusak atau tidak bisa dibaca (${e.message}).</strong>`;
+      }
+    }
+
+    // =========================================================================
+    // 4. RIWAYAT LISENSI
+    // =========================================================================
+    function loadHistory() {
+      try {
+        const raw = localStorage.getItem(HISTORY_KEY);
+        const list = raw ? JSON.parse(raw) : [];
+        return Array.isArray(list) ? list : [];
+      } catch { return []; }
+    }
+
+    function saveToHistory(rec) {
+      const list = loadHistory();
+      list.unshift(rec);
+      try { localStorage.setItem(HISTORY_KEY, JSON.stringify(list.slice(0, 300))); } catch {}
+      renderHistory();
+    }
+
+    function renderHistory() {
+      const list = loadHistory();
+      document.getElementById('historyCount').textContent = String(list.length);
+      const tbody = document.getElementById('historyTbody');
+      if (list.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:#64748b;padding:24px;">Belum ada riwayat lisensi di browser laptop ini.</td></tr>';
+        return;
+      }
+      tbody.innerHTML = list.map((item, idx) => `
+        <tr>
+          <td>${item.createdAt || '-'}</td>
+          <td style="color:#00ffd0;font-weight:700;">${item.serial || '-'}</td>
+          <td>${item.machineId}</td>
+          <td>${item.clientName}</td>
+          <td>${item.expiry === 'LIFETIME'
+            ? '<span class="pill life">PERMANEN</span>'
+            : `<span class="pill exp">${item.expiry} (${item.years} Thn)</span>`}</td>
+          <td>
+            <button type="button" class="btn-secondary" style="padding:5px 8px;font-size:10px;" onclick="copyHistoryToken(${idx})">Salin Kode</button>
+          </td>
+        </tr>
+      `).join('');
+    }
+
+    function copyHistoryToken(idx) {
+      const list = loadHistory();
+      if (!list[idx]) return;
+      copyTextFallback(list[idx].token, `Kode lisensi ${list[idx].serial} berhasil disalin!`);
+      alert(`Kode lisensi ${list[idx].serial} (${list[idx].clientName}) berhasil disalin!`);
+    }
+
+    function exportHistoryJson() {
+      const list = loadHistory();
+      const blob = new Blob([JSON.stringify(list, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `Riwayat_Lisensi_LisaHMI_${formatIsoDateLocal(new Date())}.json`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
+    function clearHistory() {
+      if (!confirm('Hapus riwayat tampilan di browser ini? (Kode yang sudah diberikan ke klien tetap aktif)')) return;
+      localStorage.removeItem(HISTORY_KEY);
+      renderHistory();
+    }
+
+    function switchTab(tab) {
+      document.getElementById('panelGen').classList.toggle('hidden', tab !== 'gen');
+      document.getElementById('panelVerify').classList.toggle('hidden', tab !== 'verify');
+      document.getElementById('panelHistory').classList.toggle('hidden', tab !== 'history');
+      document.getElementById('tabBtnGen').classList.toggle('active', tab === 'gen');
+      document.getElementById('tabBtnVerify').classList.toggle('active', tab === 'verify');
+      document.getElementById('tabBtnHistory').classList.toggle('active', tab === 'history');
+    }
+
+    // Init
+    (function init() {
+      document.getElementById('startDateInput').value = formatIsoDateLocal(new Date());
+      const badge = document.getElementById('keyStatusBadge');
+      const k = window.LISA_ADMIN_SIGNING_KEY;
+      if (k && k.privHex && k.pubXHex && k.pubYHex) {
+        badge.className = 'badge ok';
+        badge.innerHTML = '<span class="dot"></span><span>KUNCI RAHASIA SIAP (ECDSA P-256)</span>';
+      } else {
+        badge.className = 'badge err';
+        badge.innerHTML = '<span class="dot"></span><span>KUNCI_RAHASIA_ADMIN.js TIDAK DITEMUKAN!</span>';
+      }
+      updatePreview();
+      renderHistory();
+    })();
+  </script>
+</body>
+</html>

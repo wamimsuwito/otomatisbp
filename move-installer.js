@@ -1,5 +1,5 @@
 // move-installer.js
-// Utility to locate all compiled Windows installers (.exe for x64 & ia32) and place them cleanly in the dist/ folder
+// Utility to locate compiled Windows 64-bit installer (.exe x64) and place it cleanly in the dist/ folder
 import fs from 'fs';
 import path from 'path';
 

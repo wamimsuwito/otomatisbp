@@ -1,5 +1,5 @@
 // prepare-electron.js
-// Pre-downloads and verifies Electron runtime zip binaries (x64 & ia32) using fast CDN mirrors
+// Pre-downloads and verifies Electron runtime zip binary (x64 64-bit only) using fast CDN mirrors
 // with GitHub fallback so electron-builder avoids GitHub connection timeouts on Windows.
 import fs from 'fs';
 import path from 'path';
@@ -225,13 +225,12 @@ async function ensureElectronZip(version, arch, cacheDir, checksums) {
 }
 
 async function main() {
-  const requestedArches = process.argv.slice(2).filter((a) => a === 'x64' || a === 'ia32');
-  const arches = requestedArches.length > 0 ? requestedArches : ['x64', 'ia32'];
+  const arches = ['x64'];
   const version = getElectronVersion();
   const cacheDir = getElectronCacheDir();
   const checksums = getExpectedChecksums();
 
-  console.log(`HMI Packager: Checking Electron v${version} binaries (${arches.join(', ')})...`);
+  console.log(`HMI Packager: Checking Electron v${version} 64-bit binary (${arches.join(', ')})...`);
   for (const arch of arches) {
     await ensureElectronZip(version, arch, cacheDir, checksums);
   }

@@ -1,4 +1,5 @@
 const { app, BrowserWindow, Menu, ipcMain, screen, session, safeStorage, dialog, shell } = require('electron');
+const { execSync } = require('child_process');
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
@@ -2333,12 +2334,998 @@ function setupArchiveStorageIpcHandlers() {
   });
 }
 
+// ============================================================================
+// 8. NODE-LOCKED OFFLINE LICENSE VERIFICATION (ECDSA P-256 PUBLIC KEY ONLY)
+//    Aplikasi HMI hanya menyimpan Public Key -> hanya bisa memverifikasi token,
+//    tidak mungkin dipakai untuk membuat/memalsukan kode lisensi baru.
+// ============================================================================
+const LICENSE_PUBLIC_KEY_PEM = [
+  '-----BEGIN PUBLIC KEY-----',
+  'MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEDG7Hcncns0gQbsSFAs/gins5goAM',
+  'WmrjrnXcJ2TyhN5e/Rfvcw16vpJzjH/4C0ugIn2J+1a5TflP2dfe0qZMqA==',
+  '-----END PUBLIC KEY-----',
+].join('\n');
+
+const LICENSE_FILE_NAME = 'lisa_hmi_license.dat';
+const LICENSE_CLOCK_FILE_NAME = 'lisa_hmi_clock.dat';
+let cachedHardwareMachineId = null;
+
+function safeExecTrim(cmd) {
+  try {
+    return execSync(cmd, {
+      encoding: 'utf8',
+      timeout: 3500,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+  } catch {
+    return '';
+  }
+}
+
+function getHardwareMachineId() {
+  if (cachedHardwareMachineId) return cachedHardwareMachineId;
+
+  const parts = [];
+  if (process.platform === 'win32') {
+    // 1. Windows Cryptography MachineGuid (stabil, tidak berubah meski ganti LAN/Wi-Fi/Hardisk D:)
+    const regOut = safeExecTrim('reg query "HKLM\\SOFTWARE\\Microsoft\\Cryptography" /v MachineGuid');
+    const regMatch = regOut.match(/MachineGuid\s+REG_SZ\s+([^\r\n]+)/i);
+    if (regMatch && regMatch[1]) {
+      parts.push('MG:' + regMatch[1].trim().toUpperCase());
+    }
+
+    // 2. Motherboard / BIOS System UUID
+    let boardUuid = safeExecTrim('powershell -NoProfile -Command "(Get-CimInstance Win32_ComputerSystemProduct).UUID"');
+    if (!boardUuid) {
+      const wmicOut = safeExecTrim('wmic csproduct get uuid');
+      const lines = wmicOut.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !/^uuid$/i.test(l));
+      boardUuid = lines[0] || '';
+    }
+    if (boardUuid && !/^FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF$/i.test(boardUuid)) {
+      parts.push('UUID:' + boardUuid.trim().toUpperCase());
+    }
+
+    // 3. CPU ProcessorId
+    let cpuId = safeExecTrim('powershell -NoProfile -Command "(Get-CimInstance Win32_Processor | Select-Object -First 1).ProcessorId"');
+    if (!cpuId) {
+      const wmicCpu = safeExecTrim('wmic cpu get processorid');
+      const lines = wmicCpu.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !/^processorid$/i.test(l));
+      cpuId = lines[0] || '';
+    }
+    if (cpuId) {
+      parts.push('CPU:' + cpuId.trim().toUpperCase());
+    }
+  } else {
+    try {
+      if (fs.existsSync('/etc/machine-id')) {
+        parts.push('MID:' + fs.readFileSync('/etc/machine-id', 'utf8').trim().toUpperCase());
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  // Fallback jika semua query hardware diblokir kebijakan OS
+  if (parts.length === 0) {
+    const cpuModel = (os.cpus() && os.cpus()[0] && os.cpus()[0].model) || 'CPU';
+    parts.push('FALLBACK:' + os.hostname() + '|' + os.arch() + '|' + cpuModel);
+  }
+
+  const fingerprint = parts.join('|');
+  const hashHex = crypto
+    .createHash('sha256')
+    .update('LISA-BP-HMI-MACHINE-V1::' + fingerprint)
+    .digest('hex')
+    .toUpperCase()
+    .slice(0, 16);
+
+  cachedHardwareMachineId = `LBP-${hashHex.slice(0, 4)}-${hashHex.slice(4, 8)}-${hashHex.slice(8, 12)}-${hashHex.slice(12, 16)}`;
+  return cachedHardwareMachineId;
+}
+
+function getLicenseStoragePath() {
+  return path.join(app.getPath('userData'), LICENSE_FILE_NAME);
+}
+
+function getClockGuardPath() {
+  return path.join(app.getPath('userData'), LICENSE_CLOCK_FILE_NAME);
+}
+
+function readEncryptedFileText(filePath) {
+  try {
+    if (!fs.existsSync(filePath)) return null;
+    const rawBuf = fs.readFileSync(filePath);
+    if (!rawBuf || rawBuf.length === 0) return null;
+    const rawStr = rawBuf.toString('utf8').trim();
+    if (rawStr.startsWith('ENC:')) {
+      if (safeStorage && typeof safeStorage.isEncryptionAvailable === 'function' && safeStorage.isEncryptionAvailable()) {
+        const encBuf = Buffer.from(rawStr.slice(4), 'base64');
+        return safeStorage.decryptString(encBuf);
+      }
+      return null;
+    }
+    return rawStr;
+  } catch {
+    return null;
+  }
+}
+
+function writeEncryptedFileText(filePath, plainText) {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  if (safeStorage && typeof safeStorage.isEncryptionAvailable === 'function' && safeStorage.isEncryptionAvailable()) {
+    const encBuf = safeStorage.encryptString(plainText);
+    fs.writeFileSync(filePath, 'ENC:' + encBuf.toString('base64'), 'utf8');
+  } else {
+    fs.writeFileSync(filePath, plainText, 'utf8');
+  }
+}
+
+function readStoredLicenseToken() {
+  const txt = readEncryptedFileText(getLicenseStoragePath());
+  return txt ? txt.trim() : '';
+}
+
+function saveStoredLicenseToken(token) {
+  writeEncryptedFileText(getLicenseStoragePath(), String(token || '').trim());
+}
+
+function clearStoredLicenseToken() {
+  try {
+    const p = getLicenseStoragePath();
+    if (fs.existsSync(p)) fs.unlinkSync(p);
+  } catch {
+    // ignore
+  }
+}
+
+function checkAndUpdateClockGuard() {
+  const nowMs = Date.now();
+  const clockPath = getClockGuardPath();
+  let lastSeenMs = 0;
+  try {
+    const raw = readEncryptedFileText(clockPath);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && Number.isFinite(Number(parsed.lastSeenMs))) {
+        lastSeenMs = Number(parsed.lastSeenMs);
+      }
+    }
+  } catch {
+    // ignore
+  }
+
+  // Toleransi perubahan zona waktu / koreksi jam wajar hingga 48 jam
+  const MAX_ROLLBACK_MS = 48 * 60 * 60 * 1000;
+  if (lastSeenMs > 0 && nowMs + MAX_ROLLBACK_MS < lastSeenMs) {
+    return { ok: false, lastSeenMs, nowMs };
+  }
+
+  if (nowMs > lastSeenMs) {
+    try {
+      writeEncryptedFileText(clockPath, JSON.stringify({ lastSeenMs: nowMs }));
+    } catch {
+      // ignore
+    }
+  }
+  return { ok: true, lastSeenMs: Math.max(nowMs, lastSeenMs), nowMs };
+}
+
+function formatLocalIsoDate(d = new Date()) {
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+function computeDaysRemaining(expiresIso) {
+  if (!expiresIso || expiresIso === 'LIFETIME') return null;
+  const parts = String(expiresIso).split('-').map(Number);
+  if (parts.length !== 3 || parts.some(isNaN)) return null;
+  const now = new Date();
+  const todayUtc = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+  const expUtc = Date.UTC(parts[0], parts[1] - 1, parts[2]);
+  return Math.ceil((expUtc - todayUtc) / (24 * 60 * 60 * 1000));
+}
+
+function verifyLicenseTokenString(rawToken, expectedMachineId) {
+  const clean = String(rawToken || '').replace(/\s+/g, '').trim();
+  if (!clean) {
+    return {
+      valid: false,
+      status: 'MISSING',
+      reason: 'Aplikasi belum diaktivasi. Masukkan kode lisensi dari pemilik aplikasi.',
+      license: null,
+    };
+  }
+
+  const parts = clean.split('.');
+  if (parts.length !== 3 || parts[0] !== 'LBP1') {
+    return {
+      valid: false,
+      status: 'INVALID_FORMAT',
+      reason: 'Format kode lisensi tidak dikenali. Pastikan menyalin seluruh kode mulai dari LBP1...',
+      license: null,
+    };
+  }
+
+  const signingInput = `${parts[0]}.${parts[1]}`;
+  let sigBuf;
+  let payload;
+  try {
+    sigBuf = Buffer.from(parts[2], 'base64url');
+    if (sigBuf.length !== 64) {
+      return {
+        valid: false,
+        status: 'INVALID_SIGNATURE',
+        reason: 'Tanda tangan digital kode lisensi tidak lengkap atau rusak.',
+        license: null,
+      };
+    }
+    const payloadJson = Buffer.from(parts[1], 'base64url').toString('utf8');
+    payload = JSON.parse(payloadJson);
+  } catch {
+    return {
+      valid: false,
+      status: 'INVALID_FORMAT',
+      reason: 'Isi kode lisensi rusak atau terpotong saat disalin.',
+      license: null,
+    };
+  }
+
+  let sigOk = false;
+  try {
+    sigOk = crypto.verify(
+      'sha256',
+      Buffer.from(signingInput, 'utf8'),
+      { key: LICENSE_PUBLIC_KEY_PEM, dsaEncoding: 'ieee-p1363' },
+      sigBuf
+    );
+  } catch {
+    sigOk = false;
+  }
+
+  if (!sigOk) {
+    return {
+      valid: false,
+      status: 'INVALID_SIGNATURE',
+      reason: 'Kode lisensi tidak asli atau telah dimodifikasi (verifikasi tanda tangan digital gagal).',
+      license: null,
+    };
+  }
+
+  const tokenMachineId = String(payload.m || '').toUpperCase().trim();
+  const isLifetime = String(payload.e || '').toUpperCase() === 'LIFETIME';
+  const expiresAt = isLifetime ? 'LIFETIME' : String(payload.e || '').trim();
+  const daysRemaining = isLifetime ? null : computeDaysRemaining(expiresAt);
+
+  const licenseInfo = {
+    clientName: String(payload.c || 'Plant Terdaftar'),
+    serial: String(payload.s || '-'),
+    machineId: tokenMachineId,
+    issuedAt: String(payload.i || '-'),
+    expiresAt,
+    years: Number(payload.y) || 0,
+    isLifetime,
+    daysRemaining,
+  };
+
+  if (!tokenMachineId || tokenMachineId !== String(expectedMachineId || '').toUpperCase().trim()) {
+    return {
+      valid: false,
+      status: 'MACHINE_MISMATCH',
+      reason: `Kode lisensi ini dibuat untuk komputer lain (${tokenMachineId || '-'}), bukan untuk Machine ID komputer ini (${expectedMachineId}).`,
+      license: licenseInfo,
+    };
+  }
+
+  if (!isLifetime) {
+    const clockCheck = checkAndUpdateClockGuard();
+    if (!clockCheck.ok) {
+      return {
+        valid: false,
+        status: 'CLOCK_TAMPERED',
+        reason: 'Tanggal/jam sistem Windows terdeteksi dimundurkan. Perbaiki jam komputer Anda agar sesuai tanggal sebenarnya.',
+        license: licenseInfo,
+      };
+    }
+
+    const todayIso = formatLocalIsoDate(new Date());
+    if (!expiresAt || todayIso > expiresAt) {
+      return {
+        valid: false,
+        status: 'EXPIRED',
+        reason: `Masa berlaku lisensi telah habis pada tanggal ${expiresAt}. Silakan minta kode perpanjangan ke pemilik aplikasi.`,
+        license: licenseInfo,
+      };
+    }
+  }
+
+  return {
+    valid: true,
+    status: 'VALID',
+    reason: null,
+    license: licenseInfo,
+  };
+}
+
+function getCurrentLicenseStatus() {
+  const machineId = getHardwareMachineId();
+  const storedToken = readStoredLicenseToken();
+  const result = verifyLicenseTokenString(storedToken, machineId);
+  return {
+    ok: true,
+    isElectron: true,
+    machineId,
+    ...result,
+  };
+}
+
+function setupLicenseIpcHandlers() {
+  ipcMain.handle('license:get-status', () => {
+    return getCurrentLicenseStatus();
+  });
+
+  ipcMain.handle('license:activate', (_event, rawToken) => {
+    const machineId = getHardwareMachineId();
+    const cleanToken = String(rawToken || '').replace(/\s+/g, '').trim();
+    const verification = verifyLicenseTokenString(cleanToken, machineId);
+    if (!verification.valid) {
+      return {
+        ok: false,
+        isElectron: true,
+        machineId,
+        ...verification,
+      };
+    }
+    try {
+      saveStoredLicenseToken(cleanToken);
+      return {
+        ok: true,
+        isElectron: true,
+        machineId,
+        ...verification,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        isElectron: true,
+        machineId,
+        valid: false,
+        status: 'STORAGE_ERROR',
+        reason: `Gagal menyimpan file lisensi: ${err?.message || err}`,
+        license: verification.license,
+      };
+    }
+  });
+
+  ipcMain.handle('license:import-file', async () => {
+    try {
+      const parentWin = BrowserWindow.getFocusedWindow() || mainWindow || undefined;
+      const picked = await dialog.showOpenDialog(parentWin, {
+        title: 'Pilih File Lisensi (.lic)',
+        properties: ['openFile'],
+        filters: [
+          { name: 'File Lisensi HMI (*.lic, *.txt)', extensions: ['lic', 'txt'] },
+          { name: 'Semua File', extensions: ['*'] },
+        ],
+      });
+      if (picked.canceled || !picked.filePaths || picked.filePaths.length === 0) {
+        return { ok: false, canceled: true, ...getCurrentLicenseStatus() };
+      }
+      const rawContent = fs.readFileSync(picked.filePaths[0], 'utf8');
+      const machineId = getHardwareMachineId();
+      const cleanToken = String(rawContent || '').replace(/\s+/g, '').trim();
+      const verification = verifyLicenseTokenString(cleanToken, machineId);
+      if (!verification.valid) {
+        return {
+          ok: false,
+          canceled: false,
+          isElectron: true,
+          machineId,
+          ...verification,
+        };
+      }
+      saveStoredLicenseToken(cleanToken);
+      return {
+        ok: true,
+        canceled: false,
+        isElectron: true,
+        machineId,
+        ...verification,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        canceled: false,
+        isElectron: true,
+        machineId: getHardwareMachineId(),
+        valid: false,
+        status: 'READ_ERROR',
+        reason: `Gagal membaca file lisensi: ${err?.message || err}`,
+        license: null,
+      };
+    }
+  });
+
+  ipcMain.handle('license:remove', () => {
+    clearStoredLicenseToken();
+    return getCurrentLicenseStatus();
+  });
+}
+
+// ============================================================================
+// 9. TELEGRAM BOT ENGINE TERINTEGRASI (TANPA ESP32 - LANGSUNG VIA HTTPS NODE)
+//    Mendukung per-plant Bot Token (terenkripsi safeStorage), Whitelist Pengirim,
+//    Auto-Discover /myid, Long-Polling Anti-Stale, dan Laporan Real-Time ke HMI
+// ============================================================================
+const TELEGRAM_CONFIG_FILENAME = 'lisa_telegram_bot.json';
+const DEFAULT_TELEGRAM_CONFIG = {
+  enabled: false,
+  botToken: '',
+  botUsername: '',
+  whitelist: [],
+  minPressurePsi: 60,
+  preWarningSec: 8,
+  compressorTimeoutMin: 5,
+  dumpWaitBeforeHornSec: 20,
+  hornRepeatIntervalSec: 15,
+  dumpAlertTelegramMin: 3,
+};
+
+let tgConfig = { ...DEFAULT_TELEGRAM_CONFIG, whitelist: [] };
+let tgPollSessionId = 0;
+let tgPollStartedAtMs = 0;
+let tgPollReq = null;
+let tgPollTimer = null;
+let tgLastUpdateId = 0;
+let tgDiscoveredSenders = [];
+let tgActivityLogs = [];
+let tgBotStatus = {
+  state: 'OFF', // 'OFF' | 'CONNECTING' | 'CONNECTED' | 'ERROR'
+  botUsername: '',
+  botFirstName: '',
+  lastError: null,
+  lastPollAt: null,
+};
+
+function getTelegramConfigPath() {
+  return path.join(app.getPath('userData'), TELEGRAM_CONFIG_FILENAME);
+}
+
+function sanitizeTelegramConfig(input) {
+  const src = input && typeof input === 'object' ? input : {};
+  const rawWhitelist = Array.isArray(src.whitelist) ? src.whitelist : [];
+  const seenIds = new Set();
+  const cleanWhitelist = [];
+  for (const item of rawWhitelist) {
+    if (!item || typeof item !== 'object') continue;
+    const chatId = String(item.chatId || '').trim();
+    if (!chatId || seenIds.has(chatId)) continue;
+    seenIds.add(chatId);
+    cleanWhitelist.push({
+      chatId,
+      name: String(item.name || 'Pengirim').trim().slice(0, 60),
+      username: String(item.username || '').trim().slice(0, 50),
+      addedAt: String(item.addedAt || new Date().toISOString()),
+    });
+  }
+  const clampNum = (v, min, max, fallback) => {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.min(max, Math.max(min, n));
+  };
+  return {
+    enabled: Boolean(src.enabled),
+    botToken: String(src.botToken || '').trim(),
+    botUsername: String(src.botUsername || '').trim(),
+    whitelist: cleanWhitelist,
+    minPressurePsi: clampNum(src.minPressurePsi, 10, 150, 60),
+    preWarningSec: clampNum(src.preWarningSec, 0, 60, 8),
+    compressorTimeoutMin: clampNum(src.compressorTimeoutMin, 1, 30, 5),
+    dumpWaitBeforeHornSec: clampNum(src.dumpWaitBeforeHornSec, 5, 180, 20),
+    hornRepeatIntervalSec: clampNum(src.hornRepeatIntervalSec, 5, 120, 15),
+    dumpAlertTelegramMin: clampNum(src.dumpAlertTelegramMin, 1, 30, 3),
+  };
+}
+
+function loadTelegramConfigFromDisk() {
+  try {
+    const filePath = getTelegramConfigPath();
+    if (!fs.existsSync(filePath)) {
+      tgConfig = { ...DEFAULT_TELEGRAM_CONFIG, whitelist: [] };
+      return tgConfig;
+    }
+    const raw = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    let botToken = '';
+    if (raw.encryptedBotToken && safeStorage && safeStorage.isEncryptionAvailable()) {
+      try {
+        botToken = safeStorage.decryptString(Buffer.from(raw.encryptedBotToken, 'base64'));
+      } catch {
+        botToken = String(raw.botToken || '');
+      }
+    } else {
+      botToken = String(raw.botToken || '');
+    }
+    tgConfig = sanitizeTelegramConfig({ ...raw, botToken });
+  } catch (err) {
+    console.warn('[TelegramBot] Gagal membaca konfigurasi:', err?.message || err);
+    tgConfig = { ...DEFAULT_TELEGRAM_CONFIG, whitelist: [] };
+  }
+  return tgConfig;
+}
+
+function saveTelegramConfigToDisk(nextCfg) {
+  const clean = sanitizeTelegramConfig(nextCfg);
+  const toWrite = {
+    enabled: clean.enabled,
+    botUsername: clean.botUsername,
+    whitelist: clean.whitelist,
+    minPressurePsi: clean.minPressurePsi,
+    preWarningSec: clean.preWarningSec,
+    compressorTimeoutMin: clean.compressorTimeoutMin,
+    dumpWaitBeforeHornSec: clean.dumpWaitBeforeHornSec,
+    hornRepeatIntervalSec: clean.hornRepeatIntervalSec,
+    dumpAlertTelegramMin: clean.dumpAlertTelegramMin,
+  };
+  if (clean.botToken) {
+    if (safeStorage && safeStorage.isEncryptionAvailable()) {
+      toWrite.encryptedBotToken = safeStorage.encryptString(clean.botToken).toString('base64');
+    } else {
+      toWrite.botToken = clean.botToken;
+    }
+  }
+  const filePath = getTelegramConfigPath();
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(filePath, JSON.stringify(toWrite, null, 2), 'utf8');
+  tgConfig = clean;
+  return tgConfig;
+}
+
+function broadcastTelegramStatus() {
+  broadcastToAllWindows('telegram:status-update', {
+    status: { ...tgBotStatus },
+    discoveredSenders: [...tgDiscoveredSenders],
+    activityLogs: [...tgActivityLogs],
+  });
+}
+
+function appendTelegramLog(direction, chatId, senderName, text, status = 'INFO') {
+  const entry = {
+    id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    timestamp: new Date().toISOString(),
+    direction, // 'IN' | 'OUT' | 'SYSTEM'
+    chatId: String(chatId || ''),
+    senderName: String(senderName || ''),
+    text: String(text || '').slice(0, 400),
+    status, // 'OK' | 'REJECTED' | 'ERROR' | 'INFO'
+  };
+  tgActivityLogs.unshift(entry);
+  if (tgActivityLogs.length > 80) tgActivityLogs = tgActivityLogs.slice(0, 80);
+  broadcastTelegramStatus();
+}
+
+function recordDiscoveredTelegramSender(chatId, name, username, lastText) {
+  const idStr = String(chatId || '').trim();
+  if (!idStr) return;
+  const filtered = tgDiscoveredSenders.filter((s) => s.chatId !== idStr);
+  filtered.unshift({
+    chatId: idStr,
+    name: String(name || 'Pengirim').slice(0, 60),
+    username: String(username || '').slice(0, 50),
+    lastText: String(lastText || '').slice(0, 120),
+    seenAt: new Date().toISOString(),
+  });
+  tgDiscoveredSenders = filtered.slice(0, 15);
+  broadcastToAllWindows('telegram:discovered-sender', tgDiscoveredSenders);
+  broadcastTelegramStatus();
+}
+
+function telegramApiRequest(botToken, method, bodyObj = null, timeoutMs = 35000, onReqCreated = null) {
+  return new Promise((resolve, reject) => {
+    const cleanToken = String(botToken || '').trim();
+    if (!cleanToken) {
+      reject(new Error('Bot Token Telegram belum diisi.'));
+      return;
+    }
+    const payload = bodyObj ? JSON.stringify(bodyObj) : '';
+    const options = {
+      hostname: 'api.telegram.org',
+      port: 443,
+      path: `/bot${encodeURIComponent(cleanToken)}/${method}`,
+      method: bodyObj ? 'POST' : 'GET',
+      headers: bodyObj
+        ? {
+            'Content-Type': 'application/json',
+            'Content-Length': Buffer.byteLength(payload),
+          }
+        : {},
+      timeout: timeoutMs,
+    };
+
+    const req = https.request(options, (res) => {
+      let data = '';
+      res.setEncoding('utf8');
+      res.on('data', (chunk) => {
+        data += chunk;
+      });
+      res.on('end', () => {
+        try {
+          const parsed = JSON.parse(data || '{}');
+          if (parsed && parsed.ok) {
+            resolve(parsed.result);
+          } else {
+            const desc = (parsed && parsed.description) || `HTTP ${res.statusCode}`;
+            const err = new Error(desc);
+            err.statusCode = res.statusCode;
+            reject(err);
+          }
+        } catch {
+          reject(new Error(`Respon Telegram tidak valid (HTTP ${res.statusCode})`));
+        }
+      });
+    });
+
+    if (typeof onReqCreated === 'function') {
+      onReqCreated(req);
+    }
+
+    req.on('timeout', () => {
+      req.destroy(new Error('Koneksi ke server Telegram timeout'));
+    });
+
+    req.on('error', (err) => {
+      reject(err);
+    });
+
+    if (bodyObj) {
+      req.write(payload);
+    }
+    req.end();
+  });
+}
+
+async function sendTelegramMessage(chatId, text, tokenOverride = null) {
+  const token = String(tokenOverride || tgConfig.botToken || '').trim();
+  const targetId = String(chatId || '').trim();
+  if (!token || !targetId || !text) {
+    return { ok: false, error: 'Token, Chat ID, atau pesan kosong.' };
+  }
+  try {
+    await telegramApiRequest(
+      token,
+      'sendMessage',
+      {
+        chat_id: targetId,
+        text: String(text).slice(0, 3900),
+      },
+      15000
+    );
+    appendTelegramLog('OUT', targetId, 'Bot HMI', String(text), 'OK');
+    return { ok: true, error: null };
+  } catch (err) {
+    const errMsg = err?.message || String(err);
+    appendTelegramLog('OUT', targetId, 'Bot HMI', `Gagal kirim: ${errMsg}`, 'ERROR');
+    return { ok: false, error: errMsg };
+  }
+}
+
+function stopTelegramPolling() {
+  tgPollSessionId += 1;
+  if (tgPollTimer) {
+    clearTimeout(tgPollTimer);
+    tgPollTimer = null;
+  }
+  if (tgPollReq) {
+    try {
+      tgPollReq.destroy();
+    } catch {}
+    tgPollReq = null;
+  }
+  tgBotStatus = {
+    ...tgBotStatus,
+    state: 'OFF',
+    lastError: null,
+  };
+  broadcastTelegramStatus();
+}
+
+function scheduleNextTelegramPoll(sessionId, delayMs) {
+  if (sessionId !== tgPollSessionId) return;
+  if (tgPollTimer) clearTimeout(tgPollTimer);
+  tgPollTimer = setTimeout(() => {
+    pollTelegramUpdatesLoop(sessionId);
+  }, delayMs);
+}
+
+async function handleIncomingTelegramUpdate(update) {
+  if (!update || typeof update !== 'object') return;
+  const msg = update.message || update.edited_message;
+  if (!msg || !msg.chat || typeof msg.text !== 'string') return;
+
+  const text = msg.text.trim();
+  if (!text) return;
+
+  // Keselamatan Industri: Abaikan pesan lama (> 45 detik sebelum bot mulai aktif)
+  // agar komputer yang baru dinyalakan tidak mengeksekusi perintah loading kemarin!
+  const msgTimeMs = typeof msg.date === 'number' ? msg.date * 1000 : Date.now();
+  if (tgPollStartedAtMs > 0 && msgTimeMs < tgPollStartedAtMs - 45000) {
+    return;
+  }
+
+  const chatId = String(msg.chat.id);
+  const fromId = String((msg.from && msg.from.id) || msg.chat.id);
+  const senderName =
+    [msg.from && msg.from.first_name, msg.from && msg.from.last_name].filter(Boolean).join(' ').trim() ||
+    (msg.from && msg.from.username) ||
+    msg.chat.title ||
+    'Pengirim Telegram';
+  const username = (msg.from && msg.from.username) || '';
+  const lower = text.toLowerCase();
+
+  const whitelistEntry = (tgConfig.whitelist || []).find(
+    (w) => String(w.chatId).trim() === chatId || String(w.chatId).trim() === fromId
+  );
+
+  // Perintah bantu /start atau /myid: selalu dibalas dengan Chat ID agar mudah didaftarkan Admin
+  if (lower.startsWith('/start') || lower.startsWith('/myid') || lower === 'myid' || lower === 'id') {
+    recordDiscoveredTelegramSender(chatId, senderName, username, text);
+    appendTelegramLog('IN', chatId, senderName, text, 'INFO');
+    const regStatus = whitelistEntry
+      ? `✅ Status: TERDAFTAR sebagai "${whitelistEntry.name}"`
+      : '⚠️ Status: BELUM TERDAFTAR di Whitelist Plant';
+    const reply =
+      `🤖 Bot Batching Plant HMI Aktif\n` +
+      `👤 Nama: ${senderName}${username ? ` (@${username})` : ''}\n` +
+      `🆔 Chat ID Anda: ${chatId}\n` +
+      `${regStatus}\n\n` +
+      `Contoh perintah:\n` +
+      `• loading k225 slump 10 volume 5m3 silo 2\n` +
+      `• loading k225 slump 10 volume 5m3\n` +
+      `• pemanasan (atau warm up)\n` +
+      `• cuci mixer (atau cleaning)\n` +
+      `• status\n` +
+      `• stop / batal`;
+    await sendTelegramMessage(chatId, reply);
+    return;
+  }
+
+  // Periksa Whitelist
+  if (!whitelistEntry) {
+    recordDiscoveredTelegramSender(chatId, senderName, username, text);
+    appendTelegramLog('IN', chatId, senderName, `${text} [DITOLAK: TIDAK DI WHITELIST]`, 'REJECTED');
+    await sendTelegramMessage(
+      chatId,
+      `⛔ Akses Ditolak.\nAkun Anda belum terdaftar pada Whitelist HMI Plant.\n\n` +
+        `🆔 Chat ID Anda: ${chatId}\n` +
+        `Silakan berikan Chat ID ini ke Admin Batching Plant untuk diizinkan di menu Admin → Bot Telegram.`
+    );
+    return;
+  }
+
+  // Pengirim terverifikasi -> teruskan ke Main HMI Window untuk validasi JMF, Pre-Start Kompresor & Eksekusi
+  appendTelegramLog('IN', chatId, whitelistEntry.name || senderName, text, 'OK');
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('telegram:incoming-command', {
+      chatId,
+      fromId,
+      senderName: whitelistEntry.name || senderName,
+      username,
+      text,
+      messageId: msg.message_id || 0,
+      receivedAt: new Date().toISOString(),
+    });
+  } else {
+    await sendTelegramMessage(chatId, '⚠️ Layar HMI utama sedang tidak siap. Silakan coba beberapa saat lagi.');
+  }
+}
+
+async function pollTelegramUpdatesLoop(sessionId) {
+  if (sessionId !== tgPollSessionId) return;
+  if (!tgConfig.enabled || !tgConfig.botToken) {
+    stopTelegramPolling();
+    return;
+  }
+
+  try {
+    const updates = await telegramApiRequest(
+      tgConfig.botToken,
+      'getUpdates',
+      {
+        offset: tgLastUpdateId > 0 ? tgLastUpdateId + 1 : undefined,
+        timeout: 25,
+        allowed_updates: ['message'],
+      },
+      35000,
+      (req) => {
+        tgPollReq = req;
+      }
+    );
+    tgPollReq = null;
+    if (sessionId !== tgPollSessionId) return;
+
+    tgBotStatus = {
+      ...tgBotStatus,
+      state: 'CONNECTED',
+      lastError: null,
+      lastPollAt: Date.now(),
+    };
+    broadcastTelegramStatus();
+
+    if (Array.isArray(updates) && updates.length > 0) {
+      for (const upd of updates) {
+        if (typeof upd.update_id === 'number' && upd.update_id >= tgLastUpdateId) {
+          tgLastUpdateId = upd.update_id;
+        }
+        try {
+          await handleIncomingTelegramUpdate(upd);
+        } catch (handlerErr) {
+          console.error('[TelegramBot] Error handle update:', handlerErr);
+        }
+      }
+    }
+
+    scheduleNextTelegramPoll(sessionId, 300);
+  } catch (err) {
+    tgPollReq = null;
+    if (sessionId !== tgPollSessionId) return;
+    const msg = err?.message || String(err);
+    const isConflict = err?.statusCode === 409 || msg.includes('Conflict');
+    tgBotStatus = {
+      ...tgBotStatus,
+      state: 'ERROR',
+      lastError: isConflict
+        ? 'Token Bot sedang dipakai di komputer/plant lain (409 Conflict). Gunakan token berbeda per plant!'
+        : msg,
+    };
+    broadcastTelegramStatus();
+    scheduleNextTelegramPoll(sessionId, isConflict ? 10000 : 5000);
+  }
+}
+
+async function startTelegramPolling() {
+  stopTelegramPolling();
+  if (!tgConfig.enabled || !tgConfig.botToken) {
+    return;
+  }
+  const sessionId = ++tgPollSessionId;
+  tgPollStartedAtMs = Date.now();
+  tgBotStatus = {
+    state: 'CONNECTING',
+    botUsername: tgConfig.botUsername || '',
+    botFirstName: '',
+    lastError: null,
+    lastPollAt: null,
+  };
+  broadcastTelegramStatus();
+
+  try {
+    const me = await telegramApiRequest(tgConfig.botToken, 'getMe', null, 12000);
+    if (sessionId !== tgPollSessionId) return;
+    const username = me && me.username ? `@${me.username}` : '';
+    tgBotStatus = {
+      state: 'CONNECTED',
+      botUsername: username,
+      botFirstName: (me && me.first_name) || '',
+      lastError: null,
+      lastPollAt: Date.now(),
+    };
+    if (username && tgConfig.botUsername !== username) {
+      saveTelegramConfigToDisk({ ...tgConfig, botUsername: username });
+    }
+    appendTelegramLog('SYSTEM', '-', 'System', `Bot Telegram aktif & terhubung (${username || 'OK'})`, 'OK');
+    broadcastTelegramStatus();
+    pollTelegramUpdatesLoop(sessionId);
+  } catch (err) {
+    if (sessionId !== tgPollSessionId) return;
+    const errMsg = err?.message || String(err);
+    tgBotStatus = {
+      ...tgBotStatus,
+      state: 'ERROR',
+      lastError: `Gagal menghubungkan Bot: ${errMsg}`,
+    };
+    appendTelegramLog('SYSTEM', '-', 'System', `Gagal hubung Bot: ${errMsg}`, 'ERROR');
+    broadcastTelegramStatus();
+    // Tetap coba hubung ulang berkala jika internet baru menyala
+    scheduleNextTelegramPoll(sessionId, 8000);
+  }
+}
+
+function setupTelegramBotIpcHandlers() {
+  loadTelegramConfigFromDisk();
+
+  ipcMain.handle('telegram:get-config', () => {
+    return {
+      ok: true,
+      config: { ...tgConfig, whitelist: [...tgConfig.whitelist] },
+      status: { ...tgBotStatus },
+      discoveredSenders: [...tgDiscoveredSenders],
+      activityLogs: [...tgActivityLogs],
+    };
+  });
+
+  ipcMain.handle('telegram:save-config', async (_event, nextConfig) => {
+    try {
+      const saved = saveTelegramConfigToDisk(nextConfig);
+      if (saved.enabled && saved.botToken) {
+        await startTelegramPolling();
+      } else {
+        stopTelegramPolling();
+      }
+      return {
+        ok: true,
+        config: { ...tgConfig, whitelist: [...tgConfig.whitelist] },
+        status: { ...tgBotStatus },
+        discoveredSenders: [...tgDiscoveredSenders],
+        activityLogs: [...tgActivityLogs],
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err?.message || String(err),
+        config: { ...tgConfig, whitelist: [...tgConfig.whitelist] },
+        status: { ...tgBotStatus },
+      };
+    }
+  });
+
+  ipcMain.handle('telegram:test-connection', async (_event, tokenInput) => {
+    const token = String(tokenInput || tgConfig.botToken || '').trim();
+    if (!token) {
+      return { ok: false, error: 'Masukkan Bot Token dari @BotFather terlebih dahulu.' };
+    }
+    try {
+      const me = await telegramApiRequest(token, 'getMe', null, 12000);
+      return {
+        ok: true,
+        botUsername: me && me.username ? `@${me.username}` : '',
+        botFirstName: (me && me.first_name) || '',
+        botId: (me && me.id) || null,
+        error: null,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        botUsername: '',
+        botFirstName: '',
+        error: err?.message || String(err),
+      };
+    }
+  });
+
+  ipcMain.handle('telegram:send-message', async (_event, payload) => {
+    const { chatId, text } = payload || {};
+    return sendTelegramMessage(chatId, text);
+  });
+
+  ipcMain.handle('telegram:get-status', () => {
+    return {
+      status: { ...tgBotStatus },
+      discoveredSenders: [...tgDiscoveredSenders],
+      activityLogs: [...tgActivityLogs],
+    };
+  });
+
+  ipcMain.handle('telegram:clear-logs', () => {
+    tgActivityLogs = [];
+    broadcastTelegramStatus();
+    return { ok: true };
+  });
+
+  // Mulai polling otomatis jika sebelumnya sudah diaktifkan & token tersedia
+  if (tgConfig.enabled && tgConfig.botToken) {
+    startTelegramPolling();
+  }
+}
+
 app.on('ready', () => {
   Menu.setApplicationMenu(null);
   setupSerialPortHandlers();
   setupScaleIndicatorIpcHandlers();
   setupCloudSyncIpcHandlers();
   setupArchiveStorageIpcHandlers();
+  setupLicenseIpcHandlers();
+  setupTelegramBotIpcHandlers();
   createMainWindow();
   createMimicWindow();
 
@@ -2352,6 +3339,7 @@ app.on('ready', () => {
 });
 
 app.on('before-quit', async () => {
+  stopTelegramPolling();
   for (const ch of SCALE_CHANNELS) {
     scaleConnections[ch].manualDisconnect = true;
     await closeScalePortOnly(scaleConnections[ch]);

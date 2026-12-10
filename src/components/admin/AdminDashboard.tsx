@@ -19,6 +19,7 @@ import { DriverArmadaManagement } from "./DriverArmadaManagement";
 import { CustomerManagement } from "./CustomerManagement";
 import { CloudSyncPanel } from "./CloudSyncPanel";
 import { MasterExportImportView } from "./MasterExportImportView";
+import { TelegramBotConfig } from "./TelegramBotConfig";
 import { getSyncStats, savePlantIdentity, getPlantIdentity, queueForCloudSync } from "../../lib/syncService";
 import {
   BookOpen,
@@ -41,7 +42,8 @@ import {
   Save,
   CheckCircle2,
   Scale,
-  StickyNote
+  StickyNote,
+  KeyRound
 } from "lucide-react";
 
 interface BatchLog {
@@ -436,6 +438,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     "Pengaturan Perusahaan",
     "Kalibrasi Slump",
     "Pengaturan Plant",
+    "Bot Telegram",
     "Tanpa Operator"
   ];
 
@@ -540,6 +543,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             setDriverBtnPressed={setDriverBtnPressed || (() => {})}
             airPressure={airPressure}
             operationMode={operationMode}
+          />
+        );
+
+      case "Bot Telegram":
+        return (
+          <TelegramBotConfig
+            operationMode={operationMode}
+            airPressure={airPressure}
+            onReturnToHmi={onLogout}
           />
         );
 
@@ -1983,6 +1995,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <span>Sticky Note BP1-BP3</span>
             </button>
           )}
+          <button
+            type="button"
+            onClick={() => window.dispatchEvent(new Event("open_license_manager"))}
+            className="px-2.5 py-1 rounded-[4px] bg-emerald-950/70 hover:bg-emerald-900/80 border border-emerald-500/40 text-emerald-200 font-sans font-bold text-[10px] uppercase flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0"
+            title="Lihat Machine ID, Masa Aktif, atau Perpanjang Lisensi Aplikasi"
+          >
+            <KeyRound size={12} className="text-[#00ffd0]" />
+            <span>Lisensi HMI</span>
+          </button>
           {/* Current visual active menu breadcrumb */}
           <div className="flex items-center gap-1.5 font-mono text-[9px] text-slate-400 uppercase font-black bg-slate-900/60 px-2 py-1 rounded-[4px] border border-slate-850">
             <Compass size={10} className="text-cyan-400" />

@@ -82,7 +82,12 @@
  * - Pin 45 : Relay 3  (Konveyor Bawah / Bottom Conveyor)
  * - Pin 47 : Relay 4  (Kompressor Angin)
  * - Pin 49 : Relay 24 (Pintu Waiting Hopper Gate)
- * - Pin 51 : Relay 27 (Spare 5)
+ * - Pin 51 : Relay 27 (Spare 5 / Gate Semen 2)
+ * - Pin 53 : Relay Alarm Pre-Start Bot Telegram (Pola 2 dtk ON / 2 dtk OFF via perintah TG_ALARM:ON/OFF)
+ *
+ * E. INPUT KONFIRMASI TRUK SIAP (BOT TELEGRAM & TANPA OPERATOR)
+ * - Pin A4 (D58) : Sensor Keberadaan Truk (INPUT_PULLUP, aktif LOW)
+ * - Pin A5 (D59) : Tombol Fisik Konfirmasi Truk Siap (INPUT_PULLUP, tekan ke GND = LOW, dilengkapi latch cepat)
  */
 
 // Konfigurasi Jenis Modul Relai (true = Low-Level Trigger / Active LOW: ON=LOW / OFF=HIGH)
@@ -141,6 +146,19 @@ uint8_t rfidBeepPulsesLeft = 0;
 bool rfidBeepStateOn = false;
 unsigned long rfidBeepNextToggleMs = 0;
 unsigned int rfidBeepStepMs = 90;
+
+// --- RELAY ALARM PRE-START BOT TELEGRAM (PIN 53: BLINK 2s/2s ATAU SOLID ON) ---
+const int TELEGRAM_ALARM_PIN = 53;
+const unsigned long TG_ALARM_INTERVAL_MS = 2000UL;
+bool tgAlarmEnabled = false;
+bool tgAlarmBlinkMode = true;
+bool tgAlarmPinOn = false;
+unsigned long tgAlarmLastToggleMs = 0;
+
+// --- LATCH CEPAT TOMBOL FISIK KONFIRMASI TRUK SIAP (PIN A5) ---
+bool driverBtnLatched = false;
+unsigned long driverBtnLastLatchMs = 0;
+const unsigned long DRIVER_BTN_DEBOUNCE_MS = 120UL;
 
 // Safety Watchdog (Otomatis MATI jika koneksi terputus)
 unsigned long lastHeartbeatTime = 0;
@@ -280,6 +298,43 @@ void checkAndProcessWiegandRfid() {
   Serial.println("}");
 }
 
+void setTelegramAlarmEnabled(bool enable, bool blinkMode = true) {
+  tgAlarmEnabled = enable;
+  tgAlarmBlinkMode = blinkMode;
+  if (enable) {
+    tgAlarmPinOn = true;
+    tgAlarmLastToggleMs = millis();
+    digitalWrite(TELEGRAM_ALARM_PIN, ACTIVE_LOW_RELAYS ? LOW : HIGH);
+  } else {
+    tgAlarmPinOn = false;
+    digitalWrite(TELEGRAM_ALARM_PIN, ACTIVE_LOW_RELAYS ? HIGH : LOW);
+  }
+}
+
+void stepTelegramAlarm() {
+  if (!tgAlarmEnabled || !tgAlarmBlinkMode) return;
+  unsigned long now = millis();
+  if (now - tgAlarmLastToggleMs >= TG_ALARM_INTERVAL_MS) {
+    tgAlarmLastToggleMs = now;
+    tgAlarmPinOn = !tgAlarmPinOn;
+    if (ACTIVE_LOW_RELAYS) {
+      digitalWrite(TELEGRAM_ALARM_PIN, tgAlarmPinOn ? LOW : HIGH);
+    } else {
+      digitalWrite(TELEGRAM_ALARM_PIN, tgAlarmPinOn ? HIGH : LOW);
+    }
+  }
+}
+
+void pollDriverConfirmButton() {
+  if (digitalRead(A5) == LOW) {
+    unsigned long now = millis();
+    if (!driverBtnLatched && (now - driverBtnLastLatchMs >= DRIVER_BTN_DEBOUNCE_MS)) {
+      driverBtnLatched = true;
+      driverBtnLastLatchMs = now;
+    }
+  }
+}
+
 void setup() {
   // Inisialisasi komunikasi Serial dengan Baud Rate tinggi
   Serial.begin(115200);
@@ -315,6 +370,10 @@ void setup() {
     pinMode(buttonPins[i], INPUT_PULLUP);
   }
   
+  // Konfigurasi Pin Alarm Pre-Start Bot Telegram (Pin 53) dalam kondisi OFF saat boot
+  digitalWrite(TELEGRAM_ALARM_PIN, ACTIVE_LOW_RELAYS ? HIGH : LOW);
+  pinMode(TELEGRAM_ALARM_PIN, OUTPUT);
+
   pinMode(LED_INDICATOR, OUTPUT);
   digitalWrite(LED_INDICATOR, LOW);
   
@@ -325,6 +384,7 @@ void setup() {
   Serial.print("PIN CONFIGURATION: 22 TO 53. TOTAL RELAY: ");
   Serial.println(NUM_RELAYS);
   Serial.println("RFID WIEGAND KR500E READY ON PIN A8 (D0) & A9 (D1)");
+  Serial.println("TELEGRAM PRE-START ALARM READY ON PIN 53 (2s ON / 2s OFF) & TRUCK BTN ON PIN A5");
 }
 
 // Buffer penerimaan serial non-blocking agar respon relay 0ms tanpa delay readStringUntil
@@ -350,6 +410,27 @@ void processSerialCommand(String inputLine) {
   if (inputLine == "RFID_ACK:ERR") {
     lastHeartbeatTime = millis();
     triggerRfidFeedback(false);
+    return;
+  }
+
+  if (inputLine == "TG_ALARM:ON") {
+    lastHeartbeatTime = millis();
+    setTelegramAlarmEnabled(true, true);
+    Serial.println("ACK_TG_ALARM:ON");
+    return;
+  }
+
+  if (inputLine == "TG_ALARM:SOLID") {
+    lastHeartbeatTime = millis();
+    setTelegramAlarmEnabled(true, false);
+    Serial.println("ACK_TG_ALARM:SOLID");
+    return;
+  }
+
+  if (inputLine == "TG_ALARM:OFF") {
+    lastHeartbeatTime = millis();
+    setTelegramAlarmEnabled(false, true);
+    Serial.println("ACK_TG_ALARM:OFF");
     return;
   }
 
@@ -383,6 +464,8 @@ void loop() {
   // --- PROSES PEMBACAAN KARTU RFID WIEGAND KR500E & FEEDBACK LED/BUZZER ---
   checkAndProcessWiegandRfid();
   stepRfidFeedback();
+  stepTelegramAlarm();
+  pollDriverConfirmButton();
 
   // --- KOMUNIKASI SERIAL USB (NON-BLOCKING): TERIMA PERINTAH DARI HMI ---
   while (Serial.available() > 0) {
@@ -410,7 +493,7 @@ void loop() {
   
   // --- HARDWARE SAFETY WATCHDOG DISCONNECT CHECKS ---
   if (millis() - lastHeartbeatTime > TIMEOUT_THRESHOLD_MS) {
-    bool hasActiveOutputs = false;
+    bool hasActiveOutputs = tgAlarmEnabled;
     for (int i = 0; i < NUM_RELAYS; i++) {
       if (currentStates[i]) {
         hasActiveOutputs = true;
@@ -448,9 +531,11 @@ void transmitTelemetry() {
   }
   if (pressureCompressor < 0.0) pressureCompressor = 0.0;
 
-  // 3. Membaca Sensor Keberadaan Truk (Pin A4) & Tombol Driver (Pin A5)
+  // 3. Membaca Sensor Keberadaan Truk (Pin A4) & Tombol Konfirmasi Truk/Driver (Pin A5 + latch cepat)
   bool isTruckOnLoading = (digitalRead(A4) == LOW);
-  bool isDriverReleasePressed = (digitalRead(A5) == LOW);
+  bool isDriverEdge = driverBtnLatched;
+  bool isDriverReleasePressed = (digitalRead(A5) == LOW) || driverBtnLatched;
+  driverBtnLatched = false;
   
   // 4. Membaca tombol-tombol fisik panel operator (Pin 3 - 21, A2, A3)
   // Bentuk JSON manual yang sangat ringan tanpa modul eksternal ArduinoJson agar hemat memori SRAM Mega
@@ -463,6 +548,8 @@ void transmitTelemetry() {
   Serial.print(isTruckOnLoading ? "1" : "0");
   Serial.print(",\"driver\":");
   Serial.print(isDriverReleasePressed ? "1" : "0");
+  Serial.print(",\"driver_edge\":");
+  Serial.print(isDriverEdge ? "1" : "0");
   Serial.print(",\"btn\":{");
   
   for (int i = 0; i < NUM_BUTTONS; i++) {
@@ -523,6 +610,7 @@ void emergencySafetyShutdown() {
     currentStates[i] = false;
     digitalWrite(relayPins[i], ACTIVE_LOW_RELAYS ? HIGH : LOW);
   }
+  setTelegramAlarmEnabled(false);
   
   // Led berkedip ekstrim cepat tanda shutdown aktif
   digitalWrite(LED_INDICATOR, HIGH);

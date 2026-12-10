@@ -99,3 +99,303 @@
   transform-origin: 0px 0px;
 }
 
+/* ==========================================================================
+   MULTI-THEME HMI SYSTEM (Instan tanpa restart & menjaga warna keselamatan)
+   ========================================================================== */
+
+/* 1. WOOD (KAYU HANGAT) - Tekstur serat kayu walnut/jati gelap + aksen emas */
+html[data-hmi-theme="wood"],
+html[data-hmi-theme="wood"] body,
+html[data-hmi-theme="wood"] #root,
+html[data-hmi-theme="wood"] .hmi-root-shell {
+  background-color: #19100a !important;
+  background-image:
+    repeating-linear-gradient(
+      90deg,
+      rgba(255, 198, 128, 0.03) 0px,
+      rgba(255, 198, 128, 0.03) 2px,
+      transparent 2px,
+      transparent 11px
+    ),
+    repeating-linear-gradient(
+      88deg,
+      rgba(120, 62, 24, 0.14) 0px,
+      rgba(68, 34, 14, 0.08) 18px,
+      rgba(165, 95, 42, 0.07) 36px
+    ),
+    linear-gradient(160deg, #21140c 0%, #140c07 100%) !important;
+}
+
+html[data-hmi-theme="wood"] #TopCompanyHeader {
+  background: linear-gradient(180deg, #2d1c11 0%, #1f130c 100%) !important;
+  border-color: rgba(217, 119, 6, 0.5) !important;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.55) !important;
+}
+
+html[data-hmi-theme="wood"] .hmi-workspace-frame {
+  background:
+    repeating-linear-gradient(
+      92deg,
+      rgba(255, 204, 138, 0.028) 0px,
+      rgba(255, 204, 138, 0.028) 2px,
+      transparent 2px,
+      transparent 14px
+    ),
+    linear-gradient(180deg, #22150d 0%, #160d08 100%) !important;
+  border-color: rgba(245, 158, 11, 0.72) !important;
+}
+
+html[data-hmi-theme="wood"] .hmi-scada-canvas {
+  background:
+    radial-gradient(circle at 50% 35%, rgba(161, 88, 36, 0.16) 0%, rgba(18, 11, 7, 0.96) 75%),
+    repeating-linear-gradient(
+      90deg,
+      rgba(255, 194, 120, 0.022) 0px,
+      rgba(255, 194, 120, 0.022) 2px,
+      transparent 2px,
+      transparent 16px
+    ),
+    #140c07 !important;
+}
+
+html[data-hmi-theme="wood"] .bg-\[\#0b1329\],
+html[data-hmi-theme="wood"] .bg-\[\#0c1220\],
+html[data-hmi-theme="wood"] .bg-\[\#0c111e\],
+html[data-hmi-theme="wood"] .bg-\[\#0c152c\],
+html[data-hmi-theme="wood"] .bg-\[\#0d1730\] {
+  background-color: #26180f !important;
+}
+
+html[data-hmi-theme="wood"] .bg-\[\#070b13\],
+html[data-hmi-theme="wood"] .bg-\[\#070d1a\],
+html[data-hmi-theme="wood"] .bg-\[\#080e1d\],
+html[data-hmi-theme="wood"] .bg-\[\#060b16\],
+html[data-hmi-theme="wood"] .bg-\[\#05080e\],
+html[data-hmi-theme="wood"] .bg-\[\#05080c\],
+html[data-hmi-theme="wood"] .bg-\[\#090d16\] {
+  background-color: #180f09 !important;
+}
+
+html[data-hmi-theme="wood"] #TopCompanyHeader .text-\[\#00e5ff\],
+html[data-hmi-theme="wood"] #TopCompanyHeader .text-\[\#00ffd0\] {
+  color: #fbbf24 !important;
+}
+
+/* 2. NATURE (ALAM / HUTAN SEJUK) - Hijau lumut/hutan gelap + aksen zamrud */
+html[data-hmi-theme="nature"],
+html[data-hmi-theme="nature"] body,
+html[data-hmi-theme="nature"] #root,
+html[data-hmi-theme="nature"] .hmi-root-shell {
+  background-color: #06140d !important;
+  background-image:
+    radial-gradient(circle at 18% 20%, rgba(16, 185, 129, 0.12) 0%, transparent 45%),
+    radial-gradient(circle at 82% 80%, rgba(5, 150, 105, 0.14) 0%, transparent 50%),
+    linear-gradient(160deg, #091d13 0%, #040e09 100%) !important;
+}
+
+html[data-hmi-theme="nature"] #TopCompanyHeader {
+  background: linear-gradient(180deg, #0e281b 0%, #091b12 100%) !important;
+  border-color: rgba(52, 211, 153, 0.4) !important;
+}
+
+html[data-hmi-theme="nature"] .hmi-workspace-frame {
+  background:
+    radial-gradient(circle at 85% 15%, rgba(52, 211, 153, 0.08) 0%, transparent 45%),
+    linear-gradient(180deg, #0a1f14 0%, #05110b 100%) !important;
+  border-color: rgba(52, 211, 153, 0.72) !important;
+}
+
+html[data-hmi-theme="nature"] .hmi-scada-canvas {
+  background:
+    radial-gradient(circle at 50% 35%, rgba(16, 185, 129, 0.11) 0%, rgba(5, 17, 11, 0.96) 75%),
+    #06130c !important;
+}
+
+html[data-hmi-theme="nature"] .bg-\[\#0b1329\],
+html[data-hmi-theme="nature"] .bg-\[\#0c1220\],
+html[data-hmi-theme="nature"] .bg-\[\#0c111e\],
+html[data-hmi-theme="nature"] .bg-\[\#0c152c\],
+html[data-hmi-theme="nature"] .bg-\[\#0d1730\] {
+  background-color: #0d2418 !important;
+}
+
+html[data-hmi-theme="nature"] .bg-\[\#070b13\],
+html[data-hmi-theme="nature"] .bg-\[\#070d1a\],
+html[data-hmi-theme="nature"] .bg-\[\#080e1d\],
+html[data-hmi-theme="nature"] .bg-\[\#060b16\],
+html[data-hmi-theme="nature"] .bg-\[\#05080e\],
+html[data-hmi-theme="nature"] .bg-\[\#05080c\],
+html[data-hmi-theme="nature"] .bg-\[\#090d16\] {
+  background-color: #07170f !important;
+}
+
+html[data-hmi-theme="nature"] #TopCompanyHeader .text-\[\#00e5ff\],
+html[data-hmi-theme="nature"] #TopCompanyHeader .text-\[\#00ffd0\] {
+  color: #34d399 !important;
+}
+
+/* 3. OCEAN (SAMUDRA) - Biru laut dalam yang sejuk + aksen biru aqua */
+html[data-hmi-theme="ocean"],
+html[data-hmi-theme="ocean"] body,
+html[data-hmi-theme="ocean"] #root,
+html[data-hmi-theme="ocean"] .hmi-root-shell {
+  background-color: #041221 !important;
+  background-image:
+    radial-gradient(circle at 20% 10%, rgba(56, 189, 248, 0.16) 0%, transparent 45%),
+    radial-gradient(circle at 80% 90%, rgba(14, 165, 233, 0.15) 0%, transparent 50%),
+    linear-gradient(175deg, #071e36 0%, #030e1a 100%) !important;
+}
+
+html[data-hmi-theme="ocean"] #TopCompanyHeader {
+  background: linear-gradient(180deg, #0b2947 0%, #071c33 100%) !important;
+  border-color: rgba(56, 189, 248, 0.45) !important;
+}
+
+html[data-hmi-theme="ocean"] .hmi-workspace-frame {
+  background: linear-gradient(180deg, #08213a 0%, #041322 100%) !important;
+  border-color: rgba(56, 189, 248, 0.8) !important;
+}
+
+html[data-hmi-theme="ocean"] .hmi-scada-canvas {
+  background:
+    radial-gradient(circle at 50% 30%, rgba(14, 165, 233, 0.15) 0%, rgba(4, 18, 33, 0.96) 75%),
+    #041322 !important;
+}
+
+html[data-hmi-theme="ocean"] .bg-\[\#0b1329\],
+html[data-hmi-theme="ocean"] .bg-\[\#0c1220\],
+html[data-hmi-theme="ocean"] .bg-\[\#0c111e\],
+html[data-hmi-theme="ocean"] .bg-\[\#0c152c\],
+html[data-hmi-theme="ocean"] .bg-\[\#0d1730\] {
+  background-color: #0b2540 !important;
+}
+
+html[data-hmi-theme="ocean"] .bg-\[\#070b13\],
+html[data-hmi-theme="ocean"] .bg-\[\#070d1a\],
+html[data-hmi-theme="ocean"] .bg-\[\#080e1d\],
+html[data-hmi-theme="ocean"] .bg-\[\#060b16\],
+html[data-hmi-theme="ocean"] .bg-\[\#05080e\],
+html[data-hmi-theme="ocean"] .bg-\[\#05080c\],
+html[data-hmi-theme="ocean"] .bg-\[\#090d16\] {
+  background-color: #06182b !important;
+}
+
+html[data-hmi-theme="ocean"] #TopCompanyHeader .text-\[\#00e5ff\],
+html[data-hmi-theme="ocean"] #TopCompanyHeader .text-\[\#00ffd0\] {
+  color: #38bdf8 !important;
+}
+
+/* 4. INDUSTRIAL CARBON (BAJA) - Pola serat karbon gelap + aksen oranye alat berat */
+html[data-hmi-theme="carbon"],
+html[data-hmi-theme="carbon"] body,
+html[data-hmi-theme="carbon"] #root,
+html[data-hmi-theme="carbon"] .hmi-root-shell {
+  background-color: #101215 !important;
+  background-image:
+    repeating-linear-gradient(
+      45deg,
+      rgba(255, 255, 255, 0.025) 0px,
+      rgba(255, 255, 255, 0.025) 2px,
+      transparent 2px,
+      transparent 8px
+    ),
+    repeating-linear-gradient(
+      -45deg,
+      rgba(255, 255, 255, 0.02) 0px,
+      rgba(255, 255, 255, 0.02) 2px,
+      transparent 2px,
+      transparent 8px
+    ),
+    linear-gradient(180deg, #171a1f 0%, #0d0f12 100%) !important;
+}
+
+html[data-hmi-theme="carbon"] #TopCompanyHeader {
+  background: linear-gradient(180deg, #22262d 0%, #16191e 100%) !important;
+  border-color: rgba(251, 146, 60, 0.5) !important;
+}
+
+html[data-hmi-theme="carbon"] .hmi-workspace-frame {
+  background:
+    repeating-linear-gradient(
+      45deg,
+      rgba(255, 255, 255, 0.018) 0px,
+      rgba(255, 255, 255, 0.018) 2px,
+      transparent 2px,
+      transparent 10px
+    ),
+    linear-gradient(180deg, #181b20 0%, #101216 100%) !important;
+  border-color: rgba(249, 115, 22, 0.78) !important;
+}
+
+html[data-hmi-theme="carbon"] .hmi-scada-canvas {
+  background:
+    radial-gradient(circle at 50% 40%, rgba(249, 115, 22, 0.07) 0%, rgba(16, 18, 22, 0.97) 75%),
+    #111317 !important;
+}
+
+html[data-hmi-theme="carbon"] .bg-\[\#0b1329\],
+html[data-hmi-theme="carbon"] .bg-\[\#0c1220\],
+html[data-hmi-theme="carbon"] .bg-\[\#0c111e\],
+html[data-hmi-theme="carbon"] .bg-\[\#0c152c\],
+html[data-hmi-theme="carbon"] .bg-\[\#0d1730\] {
+  background-color: #1e2228 !important;
+}
+
+html[data-hmi-theme="carbon"] .bg-\[\#070b13\],
+html[data-hmi-theme="carbon"] .bg-\[\#070d1a\],
+html[data-hmi-theme="carbon"] .bg-\[\#080e1d\],
+html[data-hmi-theme="carbon"] .bg-\[\#060b16\],
+html[data-hmi-theme="carbon"] .bg-\[\#05080e\],
+html[data-hmi-theme="carbon"] .bg-\[\#05080c\],
+html[data-hmi-theme="carbon"] .bg-\[\#090d16\] {
+  background-color: #13161a !important;
+}
+
+html[data-hmi-theme="carbon"] #TopCompanyHeader .text-\[\#00e5ff\],
+html[data-hmi-theme="carbon"] #TopCompanyHeader .text-\[\#00ffd0\] {
+  color: #fb923c !important;
+}
+
+/* 5. DAYLIGHT (SIANG TERANG) - Ruang kontrol terang kontras tinggi; kanvas SCADA tetap blueprint slate agar angka SVG tetap tajam */
+html[data-hmi-theme="daylight"],
+html[data-hmi-theme="daylight"] body,
+html[data-hmi-theme="daylight"] #root,
+html[data-hmi-theme="daylight"] .hmi-root-shell {
+  background: linear-gradient(180deg, #dce6f2 0%, #cfdceb 100%) !important;
+}
+
+html[data-hmi-theme="daylight"] #TopCompanyHeader {
+  background: linear-gradient(180deg, #ffffff 0%, #eef4fa 100%) !important;
+  border-color: #94a3b8 !important;
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.12) !important;
+}
+
+html[data-hmi-theme="daylight"] #TopCompanyHeader .text-\[\#00e5ff\],
+html[data-hmi-theme="daylight"] #TopCompanyHeader .text-\[\#00ffd0\] {
+  color: #0369a1 !important;
+  text-shadow: none !important;
+  filter: none !important;
+}
+
+html[data-hmi-theme="daylight"] #TopCompanyHeader .text-slate-400,
+html[data-hmi-theme="daylight"] #TopCompanyHeader .text-slate-300,
+html[data-hmi-theme="daylight"] #TopCompanyHeader .text-slate-500\/60 {
+  color: #334155 !important;
+}
+
+html[data-hmi-theme="daylight"] #TopCompanyHeader .text-cyan-300\/90 {
+  color: #0369a1 !important;
+}
+
+html[data-hmi-theme="daylight"] .hmi-workspace-frame {
+  background: linear-gradient(180deg, #eef3f9 0%, #e2ebf5 100%) !important;
+  border-color: #0284c7 !important;
+  box-shadow: 0 10px 30px rgba(15, 23, 42, 0.15) !important;
+}
+
+html[data-hmi-theme="daylight"] .hmi-scada-canvas {
+  background: linear-gradient(180deg, #1b2a3d 0%, #132030 100%) !important;
+  border: 1px solid #94a3b8 !important;
+}
+
+
