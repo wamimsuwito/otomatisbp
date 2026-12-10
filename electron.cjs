@@ -3080,8 +3080,10 @@ async function handleIncomingTelegramUpdate(update) {
       `🆔 Chat ID Anda: ${chatId}\n` +
       `${regStatus}\n\n` +
       `Contoh perintah:\n` +
-      `• loading k225 slump 10 volume 5m3 silo 2\n` +
-      `• loading k225 slump 10 volume 5m3\n` +
+      `• loading k225 slump 10 volume 5m3 silo 2 d1\n` +
+      `• k225 5 slump 10 (atau tambah d1/d2 / silo 2)\n` +
+      `• bel (klakson ON 2 detik)\n` +
+      `• pause / lanjut\n` +
       `• pemanasan (atau warm up)\n` +
       `• cuci mixer (atau cleaning)\n` +
       `• status\n` +

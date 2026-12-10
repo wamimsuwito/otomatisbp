@@ -36,6 +36,7 @@ export interface MimicPanelState {
   isRunning: boolean;
   isPaused?: boolean;
   isPowerOn?: boolean;
+  isTelegramUtilityActive?: boolean;
   batchingMode?: "MANUAL" | "SEMI_AUTO" | "AUTO";
   operationMode?: "SIMULASI" | "PRODUKSI";
   productionState?: string;
@@ -86,6 +87,7 @@ const DEFAULT_MIMIC_STATE: MimicPanelState = {
   isRunning: false,
   isPaused: false,
   isPowerOn: false,
+  isTelegramUtilityActive: false,
   batchingMode: "MANUAL",
   operationMode: "SIMULASI",
   productionState: "IDLE",
@@ -815,7 +817,8 @@ export const MimicControlPanel: React.FC<MimicControlPanelProps> = ({
 
   const isBottomConveyorLit =
     !!panelState.conveyorBottomActive &&
-    !(panelState.isAuto && ((!panelState.isRunning && !panelState.isPaused) || panelState.productionState === "COMPLETE"));
+    (!!panelState.isTelegramUtilityActive ||
+      !(panelState.isAuto && ((!panelState.isRunning && !panelState.isPaused) || panelState.productionState === "COMPLETE")));
 
   const formatJogTag = (key: string): string | undefined => {
     if (panelState.isPaused) return undefined;

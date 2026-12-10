@@ -62,12 +62,16 @@ export type ParsedTelegramCommand =
   | { kind: 'CANCEL' }
   | { kind: 'WARMUP' }
   | { kind: 'CLEANING' }
+  | { kind: 'BELL' }
+  | { kind: 'PAUSE' }
+  | { kind: 'RESUME' }
   | {
       kind: 'LOADING';
       recipeQuery: string;
       slump: string; // e.g. "10" or "12"
       volume: number; // e.g. 5 or 3.5
       siloNumber: number | null; // null => pakai silo terakhir yang digunakan
+      dumpSemen: 1 | 2 | null; // D1 => 1, D2 => 2, null => pakai yang sedang aktif
     }
   | { kind: 'INVALID'; error: string };
 
@@ -296,12 +300,16 @@ export function subscribeLocalTelegramLogs(
 /**
  * Mem-parse perintah teks Telegram secara fleksibel.
  * Contoh valid:
- *  - "loading k225 slump 10 volume 5m3 silo 2"
- *  - "loading k225 slump 10 volume 5m3"
- *  - "loading K-300 slump 12cm vol 3.5 m3 silo 1"
- *  - "loading fc 25 slump 10 volume 4,5m3"
- *  - "status"
- *  - "batal"
+ *  - "loading k225 slump 10 volume 5m3 silo 2 d1"
+ *  - "loading k225 slump 10 volume 5m3 d2"
+ *  - "k225 5 slump 10"
+ *  - "k225 5 slump 10 d2"
+ *  - "k300 3.5 slump 12 silo 1 d1"
+ *  - "bel" (klakson ON 2 detik)
+ *  - "pause" / "lanjut"
+ *  - "pemanasan" / "warm up"
+ *  - "cuci mixer" / "cleaning"
+ *  - "status" / "stop" / "batal"
  */
 export function parseTelegramCommand(rawText: string): ParsedTelegramCommand {
   const cleaned = String(rawText || '')
@@ -315,6 +323,38 @@ export function parseTelegramCommand(rawText: string): ParsedTelegramCommand {
 
   if (lower === 'status' || lower === '/status' || lower === 'cek status') {
     return { kind: 'STATUS' };
+  }
+
+  if (
+    lower === 'bel' ||
+    lower === '/bel' ||
+    lower === 'bell' ||
+    lower === '/bell' ||
+    lower === 'klakson' ||
+    lower === '/klakson'
+  ) {
+    return { kind: 'BELL' };
+  }
+
+  if (
+    lower === 'pause' ||
+    lower === '/pause' ||
+    lower === 'jeda' ||
+    lower === '/jeda'
+  ) {
+    return { kind: 'PAUSE' };
+  }
+
+  if (
+    lower === 'lanjut' ||
+    lower === '/lanjut' ||
+    lower === 'lanjutkan' ||
+    lower === 'resume' ||
+    lower === '/resume' ||
+    lower === 'continue' ||
+    lower === '/continue'
+  ) {
+    return { kind: 'RESUME' };
   }
 
   if (
@@ -357,45 +397,39 @@ export function parseTelegramCommand(rawText: string): ParsedTelegramCommand {
     return { kind: 'CLEANING' };
   }
 
-  if (!/^\/?loading\b/i.test(cleaned)) {
+  // Izinkan perintah loading baik DENGAN kata "loading" maupun TANPA kata "loading"
+  // selama mengandung indikator order beton (slump / volume / m3).
+  const hasLoadingPrefix = /^\/?loading\b/i.test(cleaned);
+  const hasSlumpToken = /\b(?:slump|sl)\s*[:=]?\s*\d+(?:[.,]\d+)?\s*(?:cm)?\b/i.test(cleaned);
+  const hasExplicitVolToken =
+    /\b(?:volume|vol)\s*[:=]?\s*\d+(?:[.,]\d+)?\s*(?:m3|m³|kubik|kbk)?\b/i.test(cleaned) ||
+    /\b\d+(?:[.,]\d+)?\s*(?:m3|m³|kubik|kbk)\b/i.test(cleaned);
+
+  if (!hasLoadingPrefix && !hasSlumpToken && !hasExplicitVolToken) {
     return {
       kind: 'INVALID',
       error:
-        'Format tidak dikenali.\nGunakan:\n• loading k225 slump 10 volume 5m3 silo 2\n• loading k225 slump 10 volume 5m3\n• pemanasan / warm up\n• cuci mixer / cleaning\n• status\n• stop / batal',
+        'Format tidak dikenali.\nGunakan:\n• loading k225 slump 10 volume 5m3 silo 2 d1\n• k225 5 slump 10 (atau tambah d1/d2 / silo 2)\n• bel (klakson 2 dtk)\n• pause / lanjut\n• pemanasan / warm up\n• cuci mixer / cleaning\n• status / stop / batal',
     };
   }
 
-  // Ambil segmen setelah kata "loading"
+  // Ambil segmen setelah kata "loading" (jika ada)
   const body = cleaned.replace(/^\/?loading\b[:\s-]*/i, '').trim();
 
-  // Ekstrak Slump (opsional "cm")
-  const slumpMatch = body.match(/\bslump\s*[:=]?\s*(\d+(?:[.,]\d+)?)\s*(?:cm)?\b/i);
+  // Ekstrak Slump (mendukung "slump 10", "slump 10cm", "sl 12")
+  const slumpRegex = /\b(?:slump|sl)\s*[:=]?\s*(\d+(?:[.,]\d+)?)\s*(?:cm)?\b/i;
+  const slumpMatch = body.match(slumpRegex);
   if (!slumpMatch) {
     return {
       kind: 'INVALID',
-      error: 'Parameter SLUMP tidak ditemukan.\nContoh: loading k225 slump 10 volume 5m3 silo 2',
+      error: 'Parameter SLUMP tidak ditemukan.\nContoh: k225 5 slump 10  atau  loading k225 slump 10 volume 5m3 silo 2 d1',
     };
   }
   const slumpVal = slumpMatch[1].replace(',', '.');
 
-  // Ekstrak Volume (mendukung "volume 5m3", "volume 5 m3", "vol 3.5", "volume 4,5m³")
-  const volMatch = body.match(/\b(?:volume|vol)\s*[:=]?\s*(\d+(?:[.,]\d+)?)\s*(?:m3|m³|kubik)?\b/i);
-  if (!volMatch) {
-    return {
-      kind: 'INVALID',
-      error: 'Parameter VOLUME tidak ditemukan.\nContoh: loading k225 slump 10 volume 5m3 silo 2',
-    };
-  }
-  const volume = parseFloat(volMatch[1].replace(',', '.'));
-  if (!Number.isFinite(volume) || volume <= 0 || volume > 25) {
-    return {
-      kind: 'INVALID',
-      error: `Volume "${volMatch[1]}" tidak valid. Masukkan volume antara 0.25 sampai 25 m³.`,
-    };
-  }
-
   // Ekstrak Silo Semen (OPSIONAL — jika tidak ditulis, gunakan silo terakhir dipakai)
-  const siloMatch = body.match(/\bsilo\s*(?:semen\s*)?[:=#-]?\s*(\d+)\b/i);
+  const siloRegex = /\bsilo\s*(?:semen\s*)?[:=#-]?\s*(\d+)\b/i;
+  const siloMatch = body.match(siloRegex);
   let siloNumber: number | null = null;
   if (siloMatch) {
     const parsedSilo = parseInt(siloMatch[1], 10);
@@ -408,18 +442,96 @@ export function parseTelegramCommand(rawText: string): ParsedTelegramCommand {
     siloNumber = parsedSilo;
   }
 
-  // Ekstrak Nama Mutu / JMF dengan membuang fragmen slump, volume, dan silo
-  const recipeQuery = body
-    .replace(/\bslump\s*[:=]?\s*\d+(?:[.,]\d+)?\s*(?:cm)?\b/gi, '')
-    .replace(/\b(?:volume|vol)\s*[:=]?\s*\d+(?:[.,]\d+)?\s*(?:m3|m³|kubik)?\b/gi, '')
-    .replace(/\bsilo\s*(?:semen\s*)?[:=#-]?\s*\d+\b/gi, '')
+  // Ekstrak Dumping Semen D1 / D2 (OPSIONAL — jika tidak ditulis, gunakan yang sedang aktif)
+  const dumpSemenRegex = /\b(?:d\s*([12])|dump(?:ing)?\s*(?:semen\s*)?([12]))\b/i;
+  const dumpMatch = body.match(dumpSemenRegex);
+  let dumpSemen: 1 | 2 | null = null;
+  if (dumpMatch) {
+    const rawDump = dumpMatch[1] || dumpMatch[2];
+    dumpSemen = rawDump === '2' ? 2 : 1;
+  }
+
+  // Buang fragmen slump, silo, dan D1/D2 terlebih dahulu agar ekstraksi volume & mutu bersih
+  let remainder = body
+    .replace(new RegExp(slumpRegex.source, 'gi'), ' ')
+    .replace(new RegExp(siloRegex.source, 'gi'), ' ')
+    .replace(new RegExp(dumpSemenRegex.source, 'gi'), ' ')
     .replace(/\s+/g, ' ')
     .trim();
 
+  // Ekstrak Volume:
+  // 1) Format eksplisit: "volume 5m3", "vol 3.5", "volume 4,5 kubik"
+  // 2) Format satuan tanpa kata volume: "5m3", "3.5 m³", "4 kubik"
+  // 3) Format singkat tanpa kata volume/m3: misal "k225 5" atau "fc 25 6"
+  let volume: number | null = null;
+  let rawVolStr = '';
+
+  const volKeywordRegex = /\b(?:volume|vol)\s*[:=]?\s*(\d+(?:[.,]\d+)?)\s*(?:m3|m³|kubik|kbk)?\b/i;
+  const volUnitRegex = /\b(\d+(?:[.,]\d+)?)\s*(?:m3|m³|kubik|kbk)\b/i;
+
+  const volKwMatch = remainder.match(volKeywordRegex);
+  if (volKwMatch) {
+    rawVolStr = volKwMatch[1];
+    volume = parseFloat(rawVolStr.replace(',', '.'));
+    remainder = remainder.replace(volKeywordRegex, ' ').replace(/\s+/g, ' ').trim();
+  } else {
+    const volUnitMatch = remainder.match(volUnitRegex);
+    if (volUnitMatch) {
+      rawVolStr = volUnitMatch[1];
+      volume = parseFloat(rawVolStr.replace(',', '.'));
+      remainder = remainder.replace(volUnitRegex, ' ').replace(/\s+/g, ' ').trim();
+    } else {
+      // Cari angka berdiri sendiri sebagai volume (prioritas token angka terakhir yang <= 25,
+      // sehingga nama mutu seperti "k 225 5" atau "fc 25 6" tetap memisahkan mutu & volume dengan akurat)
+      const tokens = remainder.split(' ').filter(Boolean);
+      const numericIndices: number[] = [];
+      tokens.forEach((tok, idx) => {
+        if (/^\d+(?:[.,]\d+)?$/.test(tok)) {
+          numericIndices.push(idx);
+        }
+      });
+
+      let chosenIdx = -1;
+      for (let i = numericIndices.length - 1; i >= 0; i--) {
+        const idx = numericIndices[i];
+        const prevTok = idx > 0 ? tokens[idx - 1].toLowerCase() : '';
+        const val = parseFloat(tokens[idx].replace(',', '.'));
+        // Jika angka berada tepat setelah prefix mutu huruf saja (misal "fc 25" atau "k 225") DAN hanya ada 1 angka, jangan salah ambil sebagai volume
+        const looksLikeGradeNumber =
+          /^(?:k|fc|fs|b|mutu)$/.test(prevTok) && numericIndices.length === 1;
+        if (!looksLikeGradeNumber && Number.isFinite(val) && val > 0 && val <= 25) {
+          chosenIdx = idx;
+          break;
+        }
+      }
+
+      if (chosenIdx !== -1) {
+        rawVolStr = tokens[chosenIdx];
+        volume = parseFloat(rawVolStr.replace(',', '.'));
+        tokens.splice(chosenIdx, 1);
+        remainder = tokens.join(' ').trim();
+      }
+    }
+  }
+
+  if (volume === null || !Number.isFinite(volume)) {
+    return {
+      kind: 'INVALID',
+      error: 'Parameter VOLUME tidak ditemukan.\nContoh: k225 5 slump 10  atau  loading k225 slump 10 volume 5m3 silo 2',
+    };
+  }
+  if (volume <= 0 || volume > 25) {
+    return {
+      kind: 'INVALID',
+      error: `Volume "${rawVolStr}" tidak valid. Masukkan volume antara 0.25 sampai 25 m³.`,
+    };
+  }
+
+  const recipeQuery = remainder.replace(/\s+/g, ' ').trim();
   if (!recipeQuery) {
     return {
       kind: 'INVALID',
-      error: 'Nama Mutu / JMF tidak ditemukan.\nContoh: loading k225 slump 10 volume 5m3 silo 2',
+      error: 'Nama Mutu / JMF tidak ditemukan.\nContoh: k225 5 slump 10  atau  loading k225 slump 10 volume 5m3 silo 2',
     };
   }
 
@@ -429,6 +541,7 @@ export function parseTelegramCommand(rawText: string): ParsedTelegramCommand {
     slump: slumpVal,
     volume,
     siloNumber,
+    dumpSemen,
   };
 }
 

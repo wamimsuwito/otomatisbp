@@ -396,11 +396,20 @@ export const TelegramBotConfig: React.FC<TelegramBotConfigProps> = ({
             </div>
             <div className="font-mono text-slate-300 space-y-1 text-[10.5px]">
               <div>
-                • <span className="text-emerald-300">loading k225 slump 10 volume 5m3 silo 2</span>
+                • <span className="text-emerald-300">loading k225 slump 10 volume 5m3 silo 2 d1</span>{" "}
+                <span className="text-slate-500">(lengkap + pilih Dump Semen D1/D2)</span>
               </div>
               <div>
-                • <span className="text-emerald-300">loading k225 slump 10 volume 5m3</span>{" "}
-                <span className="text-slate-500">(otomatis pakai silo terakhir)</span>
+                • <span className="text-emerald-300">k225 5 slump 10</span> / <span className="text-emerald-300">k225 5 slump 10 d2</span>{" "}
+                <span className="text-slate-500">(format singkat, silo & D1/D2 opsional)</span>
+              </div>
+              <div>
+                • <span className="text-yellow-300">bel</span>{" "}
+                <span className="text-slate-500">(nyalakan klakson selama 2 detik)</span>
+              </div>
+              <div>
+                • <span className="text-purple-300">pause</span> / <span className="text-purple-300">lanjut</span>{" "}
+                <span className="text-slate-500">(jeda & lanjutkan produksi yang berjalan)</span>
               </div>
               <div>
                 • <span className="text-orange-300">pemanasan</span> / <span className="text-orange-300">warm up</span>{" "}
@@ -412,7 +421,7 @@ export const TelegramBotConfig: React.FC<TelegramBotConfigProps> = ({
               </div>
               <div>
                 • <span className="text-amber-300">status</span>{" "}
-                <span className="text-slate-500">(cek status plant, tekanan PSI & proses aktif)</span>
+                <span className="text-slate-500">(cek status plant, tekanan PSI, silo & dump aktif)</span>
               </div>
               <div>
                 • <span className="text-rose-300">stop</span> / <span className="text-rose-300">batal</span>{" "}
@@ -729,8 +738,12 @@ export const TelegramBotConfig: React.FC<TelegramBotConfigProps> = ({
               />
               <div className="flex flex-wrap gap-1.5">
                 {[
-                  "loading k225 slump 10 volume 5m3 silo 2",
-                  "loading k225 slump 10 volume 5m3",
+                  "loading k225 slump 10 volume 5m3 silo 2 d1",
+                  "k225 5 slump 10 d2",
+                  "k225 5 slump 10",
+                  "bel",
+                  "pause",
+                  "lanjut",
                   "pemanasan",
                   "cuci mixer",
                   "status",

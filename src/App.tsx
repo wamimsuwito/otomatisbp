@@ -617,10 +617,12 @@ const ScadaDiagram = ({
   todayProductionSummary = { operators: [], mutuTotals: [], grandTotalVolume: 0, totalBatches: 0 },
   todayDateLabel = '',
   aggVibratorConfig = { triggerKg: 300, onSec: 3, offSec: 1 },
-  onOpenVibratorConfig
+  onOpenVibratorConfig,
+  isTelegramUtilityActive = false
 }: { 
   aggVibratorConfig?: { triggerKg: number; onSec: number; offSec: number };
   onOpenVibratorConfig?: () => void;
+  isTelegramUtilityActive?: boolean;
   todayProductionSummary?: TodayProductionSummary;
   todayDateLabel?: string;
   multiStageInfo?: BatchMultiStageState | null;
@@ -1077,10 +1079,10 @@ const ScadaDiagram = ({
     ? (isRunning ? screwSemenActive : false)
     : (screwSemenActive || !!joggingSemen));
   const isAir = isAuto
-    ? (isRunning ? valveWaterActive : false)
+    ? ((isRunning || isTelegramUtilityActive) ? valveWaterActive : false)
     : (valveWaterActive || !!joggingAir);
   const isAggregat = isAuto
-    ? (isRunning && productionState !== 'COMPLETE' && mixerState !== 'complete' && !isDone ? (conveyorBottomActive || conveyorUpperActive || isPasirActive || isBatuActive) : false)
+    ? (((isRunning && productionState !== 'COMPLETE' && mixerState !== 'complete' && !isDone) || isTelegramUtilityActive) ? (conveyorBottomActive || conveyorUpperActive || isPasirActive || isBatuActive) : false)
     : (conveyorBottomActive || conveyorUpperActive || isPasirActive || isBatuActive);
 
   // Extract cement silo number
@@ -1094,10 +1096,10 @@ const ScadaDiagram = ({
   const isWaterDischargeOpen = gateWaterHopperOpen;
 
   const isBottomConvRunning = isAuto
-    ? (isRunning && conveyorBottomActive && productionState !== 'COMPLETE' && mixerState !== 'complete' && !isDone)
+    ? (conveyorBottomActive && (isTelegramUtilityActive || (isRunning && productionState !== 'COMPLETE' && mixerState !== 'complete' && !isDone)))
     : conveyorBottomActive;
   const isUpperConvRunning = isAuto
-    ? (isRunning && conveyorUpperActive && productionState !== 'COMPLETE' && mixerState !== 'complete' && !isDone)
+    ? (conveyorUpperActive && (isTelegramUtilityActive || (isRunning && productionState !== 'COMPLETE' && mixerState !== 'complete' && !isDone)))
     : conveyorUpperActive;
 
   // Single-source of truth variables for concrete level
@@ -7862,6 +7864,7 @@ export default function App() {
     slump: string;
     siloSemen: string;
     siloNumber: number;
+    dumpSemen: 1 | 2 | null;
     mixingTime: number;
     startedAtMs: number;
     minPressurePsi: number;
@@ -10533,6 +10536,7 @@ export default function App() {
     sopir: string;
     modeOverride?: 'MANUAL' | 'SEMI_AUTO' | 'AUTO';
     fromTelegram?: boolean;
+    dumpSemenOverride?: 1 | 2 | null;
   }) => {
     if (isRunningRef.current || isRunning) return;
     if (telegramUtilityRef.current) {
@@ -10542,6 +10546,11 @@ export default function App() {
         } dari Bot Telegram. Hentikan proses tersebut terlebih dahulu.`
       );
       return;
+    }
+
+    // Jika perintah Telegram menyertakan D1/D2, aktifkan pilihan Dump Semen tersebut
+    if (config.dumpSemenOverride === 1 || config.dumpSemenOverride === 2) {
+      setSelectedDumpSemenSync(config.dumpSemenOverride);
     }
 
     // Jika batch dimulai manual dari layar HMI (bukan Telegram), pastikan interlock Telegram tidak aktif
@@ -12059,16 +12068,116 @@ export default function App() {
       } else if (waitingTelegramTruckConfirm) {
         statusLine = `MENUNGGU KONFIRMASI TRUK DUMPING-1 (${waitingTelegramTruckSec} dtk)`;
       } else if (isRunningRef.current) {
-        statusLine = `PRODUKSI BERJALAN (${productionState})`;
+        statusLine = isPausedRef.current
+          ? `PRODUKSI DI-PAUSE (${productionState})`
+          : `PRODUKSI BERJALAN (${productionState})`;
       }
       const msg =
         `📊 STATUS PLANT (${batchingPlantName || batchingPlantCode})\n` +
         `• Mode Operasi: ${operationModeRef.current}\n` +
         `• Status: ${statusLine}\n` +
         `• Tekanan Kompresor: ${airPressureRef.current.toFixed(1)} PSI\n` +
-        `• Silo Terakhir: ${activeSiloSemenRef.current || 'Silo 1'}` +
+        `• Silo Terakhir: ${activeSiloSemenRef.current || 'Silo 1'}\n` +
+        `• Dump Semen Aktif: D${selectedDumpSemenRef.current}` +
         (ord ? `\n• Order Aktif: ${ord.recipeName} | ${ord.volume} m³ | Slump ${formatPrintoutSlump(ord.slump)}` : '');
       sendTelegramReply(cmd.chatId, msg, cmd.isLocalSimulation);
+      return;
+    }
+
+    if (parsed.kind === 'BELL') {
+      playKlakson(2000);
+      setRelayLogs((l) => [
+        {
+          id: 'TG-BEL-' + Math.random().toString(36).substring(7).toUpperCase(),
+          timestamp: new Date(),
+          message: `[TELEGRAM BEL] Klakson ON 2 detik diminta oleh ${cmd.senderName} (${operationModeRef.current}).`,
+          type: 'on',
+        },
+        ...l.slice(0, 48),
+      ]);
+      sendTelegramReply(
+        cmd.chatId,
+        `🔔 Klakson dibunyikan selama 2 detik (${operationModeRef.current}).`,
+        cmd.isLocalSimulation
+      );
+      return;
+    }
+
+    if (parsed.kind === 'PAUSE') {
+      if (!isRunningRef.current) {
+        sendTelegramReply(
+          cmd.chatId,
+          `ℹ️ Tidak ada proses produksi yang sedang berjalan untuk di-pause.`,
+          cmd.isLocalSimulation
+        );
+        return;
+      }
+      if (!isAutoRef.current) {
+        sendTelegramReply(
+          cmd.chatId,
+          `⚠️ Perintah "pause" hanya berlaku untuk produksi mode AUTO yang sedang berjalan.`,
+          cmd.isLocalSimulation
+        );
+        return;
+      }
+      if (isPausedRef.current) {
+        sendTelegramReply(
+          cmd.chatId,
+          `⏸️ Produksi saat ini sudah dalam status PAUSE. Kirim "lanjut" untuk melanjutkan.`,
+          cmd.isLocalSimulation
+        );
+        return;
+      }
+      setAutoPausedRef.current(true);
+      setRelayLogs((l) => [
+        {
+          id: 'TG-PSE-' + Math.random().toString(36).substring(7).toUpperCase(),
+          timestamp: new Date(),
+          message: `[TELEGRAM PAUSE] Produksi AUTO di-PAUSE oleh ${cmd.senderName}.`,
+          type: 'info',
+        },
+        ...l.slice(0, 48),
+      ]);
+      sendTelegramReply(
+        cmd.chatId,
+        `⏸️ PRODUKSI DI-PAUSE oleh ${cmd.senderName}.\nKirim "lanjut" untuk melanjutkan kembali proses mixing.`,
+        cmd.isLocalSimulation
+      );
+      return;
+    }
+
+    if (parsed.kind === 'RESUME') {
+      if (!isRunningRef.current) {
+        sendTelegramReply(
+          cmd.chatId,
+          `ℹ️ Tidak ada proses produksi yang sedang berjalan.`,
+          cmd.isLocalSimulation
+        );
+        return;
+      }
+      if (!isPausedRef.current) {
+        sendTelegramReply(
+          cmd.chatId,
+          `▶️ Produksi saat ini sedang berjalan (tidak dalam status PAUSE).`,
+          cmd.isLocalSimulation
+        );
+        return;
+      }
+      setAutoPausedRef.current(false);
+      setRelayLogs((l) => [
+        {
+          id: 'TG-RSM-' + Math.random().toString(36).substring(7).toUpperCase(),
+          timestamp: new Date(),
+          message: `[TELEGRAM LANJUT] Produksi AUTO dilanjutkan (RESUME) oleh ${cmd.senderName}.`,
+          type: 'on',
+        },
+        ...l.slice(0, 48),
+      ]);
+      sendTelegramReply(
+        cmd.chatId,
+        `▶️ PRODUKSI DILANJUTKAN (RESUME) oleh ${cmd.senderName}.`,
+        cmd.isLocalSimulation
+      );
       return;
     }
 
@@ -12281,6 +12390,12 @@ export default function App() {
     const slumpFormatted = `${parsed.slump} cm`;
     const cfg = telegramConfigRef.current;
 
+    // Jika ada perintah D1 atau D2, aktifkan pilihan Dump Semen tersebut; jika tidak, pakai yang sedang aktif
+    if (parsed.dumpSemen === 1 || parsed.dumpSemen === 2) {
+      setSelectedDumpSemenSync(parsed.dumpSemen);
+    }
+    const effectiveDumpSemen: 1 | 2 = parsed.dumpSemen ?? selectedDumpSemenRef.current;
+
     const nextPreStart: TelegramPreStartState = {
       chatId: cmd.chatId,
       senderName: cmd.senderName,
@@ -12291,6 +12406,7 @@ export default function App() {
       slump: slumpFormatted,
       siloSemen: targetSiloLabel,
       siloNumber: targetSiloNum,
+      dumpSemen: parsed.dumpSemen,
       mixingTime: activeMixingTime || 10,
       startedAtMs: Date.now(),
       minPressurePsi: cfg.minPressurePsi || 60,
@@ -12319,13 +12435,17 @@ export default function App() {
       {
         id: 'TG-CMD-' + Math.random().toString(36).substring(7).toUpperCase(),
         timestamp: new Date(),
-        message: `[TELEGRAM ORDER] ${cmd.senderName}: ${matchedRecipe.name} | Slump ${slumpFormatted} | ${parsed.volume} m³ (${computedCycles}x mix) | Silo ${targetSiloNum}. Kompresor ON & Alarm Pre-Start 2s/2s AKTIF.`,
+        message: `[TELEGRAM ORDER] ${cmd.senderName}: ${matchedRecipe.name} | Slump ${slumpFormatted} | ${parsed.volume} m³ (${computedCycles}x mix) | Silo ${targetSiloNum} | Dump Semen D${effectiveDumpSemen}. Kompresor ON & Alarm Pre-Start 2s/2s AKTIF.`,
         type: 'info',
       },
       ...l,
     ]);
 
     const siloNote = parsed.siloNumber === null ? `Silo ${targetSiloNum} (otomatis silo terakhir)` : `Silo ${targetSiloNum}`;
+    const dumpNote =
+      parsed.dumpSemen === null
+        ? `D${effectiveDumpSemen} (otomatis aktif saat ini)`
+        : `D${effectiveDumpSemen} (sesuai perintah)`;
     sendTelegramReply(
       cmd.chatId,
       `⏳ PERINTAH DITERIMA (${operationModeRef.current})\n` +
@@ -12333,7 +12453,8 @@ export default function App() {
         `• Mutu: ${matchedRecipe.name}\n` +
         `• Slump: ${formatPrintoutSlump(slumpFormatted)}\n` +
         `• Volume: ${parsed.volume} m³ (${computedCycles}x mixing)\n` +
-        `• Silo Semen: ${siloNote}\n\n` +
+        `• Silo Semen: ${siloNote}\n` +
+        `• Dump Semen: ${dumpNote}\n\n` +
         `🔧 Kompresor dinyalakan & Alarm Pre-Start (2 dtk ON / 2 dtk OFF) aktif.\n` +
         `💨 Tekanan angin saat ini: ${airPressureRef.current.toFixed(1)} PSI (target min ${nextPreStart.minPressurePsi} PSI).\n` +
         `Mixing otomatis dimulai setelah tekanan angin tercapai. Ketik "batal" untuk membatalkan.`,
@@ -12438,12 +12559,13 @@ export default function App() {
           ? `\n🚛 Truk sudah terkonfirmasi via RFID (${standbyNow.noKendaraan} — ${standbyNow.namaDriver}).`
           : `\n⏳ Dumping ke-1 memerlukan konfirmasi truk (Tap RFID / Tombol Fisik Pin A5 / Tombol HMI).`;
 
+        const activeDumpNum: 1 | 2 = ps.dumpSemen ?? selectedDumpSemenRef.current;
         sendTelegramReply(
           ps.chatId,
           `🚀 MIXING OTOMATIS DIMULAI!\n` +
             `• Tekanan Angin: ${airPressureRef.current.toFixed(1)} PSI (Alarm Pre-Start OFF)\n` +
             `• Mutu: ${ps.recipe.name} | Slump: ${formatPrintoutSlump(ps.slump)}\n` +
-            `• Volume: ${ps.volume} m³ (${ps.mixingCycles}x mixing) | Silo ${ps.siloNumber}` +
+            `• Volume: ${ps.volume} m³ (${ps.mixingCycles}x mixing) | Silo ${ps.siloNumber} | Dump D${activeDumpNum}` +
             rfidLine,
           ps.isLocalSimulation
         );
@@ -12462,6 +12584,7 @@ export default function App() {
             sopir: '',
             modeOverride: 'AUTO',
             fromTelegram: true,
+            dumpSemenOverride: ps.dumpSemen,
           });
         }
       }
@@ -12577,7 +12700,7 @@ export default function App() {
         ...relayActuatorSnapshotRef.current,
         ...patch,
       };
-      flushRelaysToSerialRef.current(false);
+      flushRelaysToSerialRef.current(true);
     };
 
     const tick = () => {
@@ -12654,7 +12777,8 @@ export default function App() {
         }
 
         if (u.phase === 'WARMUP_COMPRESSOR' && phaseElapsedMs >= 5000) {
-          setConveyorUpperActiveSync(true);
+          setConveyorUpperActiveSync(true, true);
+          flushRelaysToSerialRef.current(true);
           transition('WARMUP_CONV_UPPER', 'Konveyor Atas ON (jeda 5 dtk → Konveyor Bawah)', 4, {
             countdownSec: totalRemainingSec,
           });
@@ -12663,9 +12787,11 @@ export default function App() {
 
         if (u.phase === 'WARMUP_CONV_UPPER' && phaseElapsedMs >= 5000) {
           // Aktifkan Konveyor Bawah langsung tanpa memicu hopper gate di System 2
+          manualConveyorHadMaterialRef.current = false;
+          manualConveyorZeroTimerRef.current = 0;
           conveyorBottomActiveRef.current = true;
           setConveyorBottomActive(true);
-          flushRelaysToSerialRef.current(false);
+          flushRelaysToSerialRef.current(true);
           transition('WARMUP_CONV_LOWER', 'Semua Unit Berjalan (Pemanasan 3 Menit)', 5, {
             countdownSec: totalRemainingSec,
           });
@@ -13589,7 +13715,7 @@ export default function App() {
     }
 
     // 1B. KONVEYOR BAWAH POSTRUN SETELAH TIMBANGAN AGGREGATE "0" (SYSTEM_2: 2 DETIK; SYSTEM_1/3: 10 DETIK)
-    if (!isAutoRef.current && conveyorBottomActiveRef.current) {
+    if (!isAutoRef.current && conveyorBottomActiveRef.current && telegramUtilityRef.current?.mode !== 'WARMUP') {
       const pasirVal = scalesRef.current.pasir.actual;
       const batuVal = scalesRef.current.batu.actual;
       if (batchingPlantModeRef.current === 'SYSTEM_2' && batchingModeRef.current === 'SEMI_AUTO') {
@@ -19041,6 +19167,7 @@ export default function App() {
       isPaused,
       isDone,
       isPowerOn,
+      isTelegramUtilityActive: Boolean(telegramUtilityRef.current),
       batchId: batchIdRef.current || batchId,
       batchingPlantCode,
       batchingPlantName,
@@ -19398,12 +19525,14 @@ export default function App() {
     semiAutoDosing,
     batchingMode,
     operationMode,
-    scales
+    scales,
+    telegramUtility
   ]);
 
   // Safety guard: pastikan konveyor bawah dan atas berhenti total saat mode AUTO selesai atau tidak berjalan
+  // (kecuali saat rutin Bot Telegram PEMANASAN/CUCI MIXER sedang aktif)
   useEffect(() => {
-    if (isAuto && (!isRunning || productionState === 'COMPLETE' || isDone)) {
+    if (isAuto && !telegramUtility && (!isRunning || productionState === 'COMPLETE' || isDone)) {
       if (conveyorBottomActive || conveyorBottomPhase !== 'STANDBY') {
         forceStopBottomConveyor();
       }
@@ -19411,7 +19540,7 @@ export default function App() {
         setConveyorUpperActiveSync(false);
       }
     }
-  }, [isAuto, isRunning, productionState, isDone, conveyorBottomActive, conveyorBottomPhase, conveyorUpperActive]);
+  }, [isAuto, isRunning, productionState, isDone, telegramUtility, conveyorBottomActive, conveyorBottomPhase, conveyorUpperActive]);
 
   // Safety guard: Silo Semen wajib OFF selama Discharge Timbangan Semen (Dump 1 / Dump 2) sedang ON
   useEffect(() => {
@@ -22656,6 +22785,7 @@ export default function App() {
                   todayDateLabel={todayDateLabel}
                   aggVibratorConfig={aggVibratorConfig}
                   onOpenVibratorConfig={openVibratorConfigModal}
+                  isTelegramUtilityActive={Boolean(telegramUtility)}
                 />
               </div>
 
@@ -22979,6 +23109,7 @@ export default function App() {
               isRunning,
               isPaused,
               isPowerOn,
+              isTelegramUtilityActive: Boolean(telegramUtility),
               batchingMode,
               operationMode,
               productionState,
