@@ -5560,6 +5560,9 @@ export default function App() {
   });
   const activeVolumeRef = useRef<number>(activeVolume);
   activeVolumeRef.current = activeVolume;
+  const [activeTopupVolume, setActiveTopupVolume] = useState<number>(0);
+  const activeTopupVolumeRef = useRef<number>(0);
+  activeTopupVolumeRef.current = activeTopupVolume;
   const [activeMixingCount, setActiveMixingCount] = useState<number>(() => {
     const saved = localStorage.getItem('active_mixing_count');
     return saved ? parseInt(saved, 10) : 1;
@@ -9474,6 +9477,24 @@ export default function App() {
     return { pasir, batu, semen, air, pasir1, pasir2, batu1, batu2 };
   };
 
+  // Hitung kebutuhan material 100% murni sesuai JMF (tanpa koreksi kelembapan/moisture) khusus porsi Topup
+  const computePureJmfTargets = (recipe: Recipe | null | undefined, volumeM3: number) => {
+    const vol = Math.max(0, Number(volumeM3) || 0);
+    if (vol <= 0) {
+      return { pasir: 0, batu: 0, semen: 0, air: 0, pasir1: 0, pasir2: 0, batu1: 0, batu2: 0 };
+    }
+    const jmfAgg = resolveRecipeAggregateTargets(recipe);
+    const pasir1 = jmfAgg.pasir1 <= 0 ? 0 : Math.round(jmfAgg.pasir1 * vol * 10) / 10;
+    const pasir2 = jmfAgg.pasir2 <= 0 ? 0 : Math.round(jmfAgg.pasir2 * vol * 10) / 10;
+    const batu1 = jmfAgg.batu1 <= 0 ? 0 : Math.round(jmfAgg.batu1 * vol * 10) / 10;
+    const batu2 = jmfAgg.batu2 <= 0 ? 0 : Math.round(jmfAgg.batu2 * vol * 10) / 10;
+    const pasir = Math.round((pasir1 + pasir2) * 10) / 10;
+    const batu = Math.round((batu1 + batu2) * 10) / 10;
+    const semen = Math.round((recipe?.targets?.semen ?? 400) * vol * 10) / 10;
+    const air = Math.round((recipe?.targets?.air ?? 180) * vol * 10) / 10;
+    return { pasir, batu, semen, air, pasir1, pasir2, batu1, batu2 };
+  };
+
   const createMultiStagePlan = (
     full: { pasir: number; batu: number; semen: number; air: number; pasir1: number; pasir2: number; batu1: number; batu2: number },
     caps: ScaleCapacitiesConfig,
@@ -10713,6 +10734,7 @@ export default function App() {
   const startBatch = (config: {
     recipe: Recipe;
     volume: number;
+    topupVolume?: number;
     mixingCycles: number;
     slump: string;
     siloSemen: string;
@@ -10774,11 +10796,26 @@ export default function App() {
       }
     }
 
-    // Validasi kecukupan stok semen di Silo aktif sebelum produksi dimulai
+    // Hitung volume mixing fisik (Target - Topup). Porsi Topup tidak di-mixing mesin, tapi dijumlahkan 100% JMF ke DB & Tiket.
+    const rawTargetVolume = Math.max(0.1, Number(config.volume) || 1);
+    const rawTopupVolume = Math.max(0, Number(config.topupVolume) || 0);
+    const effectiveTopupVolume =
+      rawTopupVolume > 0 && rawTopupVolume < rawTargetVolume
+        ? parseFloat(rawTopupVolume.toFixed(2))
+        : 0;
+    const physicalMixVolume = parseFloat(
+      Math.max(0.1, rawTargetVolume - effectiveTopupVolume).toFixed(2)
+    );
+    const topupLogSuffix =
+      effectiveTopupVolume > 0
+        ? ` [TOPUP ${effectiveTopupVolume} m³ JMF → Tiket/DB ${rawTargetVolume} m³]`
+        : '';
+
+    // Validasi kecukupan stok semen di Silo aktif hanya untuk volume yang benar-benar di-mixing
     const siloMatch = (config.siloSemen || activeSiloSemenRef.current || 'Silo 1').match(/(\d+)/);
     const siloNum = siloMatch ? Math.max(1, Math.min(6, parseInt(siloMatch[1], 10))) : 1;
     const availableSemenKg = siloWeights[siloNum - 1] ?? 0;
-    const requiredSemenKg = Math.round((config.recipe?.targets?.semen ?? 0) * (config.volume || 1));
+    const requiredSemenKg = Math.round((config.recipe?.targets?.semen ?? 0) * physicalMixVolume);
     if (requiredSemenKg > 0 && availableSemenKg < requiredSemenKg) {
       setAlarmMessage(
         `Semen pada Silo ${siloNum} tidak cukup (tersisa ${Math.round(availableSemenKg)} kg, butuh ${requiredSemenKg} kg), silakan pilih silo lain.`
@@ -10802,9 +10839,12 @@ export default function App() {
           normalizeMutuName(r.name).toLowerCase() === normalizeMutuName(config.recipe?.name).toLowerCase()
       ) || config.recipe;
 
-    // Save batch details
+    // Save batch details (activeVolume = volume fisik yang di-mixing; activeTopupVolume = porsi topup 100% JMF)
     setSelectedRecipe(resolvedRecipe);
-    setActiveVolume(config.volume);
+    setActiveVolume(physicalMixVolume);
+    activeVolumeRef.current = physicalMixVolume;
+    setActiveTopupVolume(effectiveTopupVolume);
+    activeTopupVolumeRef.current = effectiveTopupVolume;
     setActiveMixingCount(config.mixingCycles);
     setActiveSlump(config.slump);
     setActiveSiloSemen(config.siloSemen);
@@ -10834,12 +10874,12 @@ export default function App() {
       setStandbyRfidArmada(null);
     }
 
-    // Compute cycle mathematics
+    // Compute cycle mathematics based on physical mixing volume
     const totalC = config.mixingCycles || 1;
     setTotalCycles(totalC);
     totalCyclesRef.current = totalC;
 
-    const vPerCycle = parseFloat((config.volume / totalC).toFixed(2));
+    const vPerCycle = parseFloat((physicalMixVolume / totalC).toFixed(2));
     setVolumePerBatch(vPerCycle);
     volumePerBatchRef.current = vPerCycle;
     setVolumePerCycle(vPerCycle);
@@ -10847,7 +10887,7 @@ export default function App() {
     if (effectiveMode === 'MANUAL') {
       // Mode MANUAL Murni (Scale-Delta / Dumping-Only Recording tanpa tombol fisik ke Arduino)
       // Tidak menyalakan relay Arduino apa pun — hanya merekam material yang benar-benar ter-dumping dari START sampai SELESAI.
-      activeVolumeRef.current = config.volume;
+      activeVolumeRef.current = physicalMixVolume;
       setMultiStageSync(null);
       isRunningRef.current = true;
       setIsRunning(true);
@@ -10862,7 +10902,7 @@ export default function App() {
       targetBatchRef.current = totalC;
 
       // Set target total order pada 4 indikator timbangan, dan PERTAHANKAN berat aktual live loadcell saat PRODUKSI
-      const manualFullTargets = computeFullTargetsForCycle(resolvedRecipe, config.volume);
+      const manualFullTargets = computeFullTargetsForCycle(resolvedRecipe, physicalMixVolume);
       const initialScales: Record<MaterialType, ScaleData> = {} as any;
       (Object.keys(INITIAL_SCALES) as MaterialType[]).forEach(k => {
         const currentActual =
@@ -10948,7 +10988,7 @@ export default function App() {
         {
           id: 'START-MANUAL-' + Math.random().toString(36).substring(7).toUpperCase(),
           timestamp: new Date(),
-          message: `[REKAM MANUAL] DIMULAI (${resolvedRecipe.name} • ${config.volume} m³). Merekam otomatis material ter-dumping hingga tombol SELESAI ditekan.`,
+          message: `[REKAM MANUAL] DIMULAI (${resolvedRecipe.name} • Mixing ${physicalMixVolume} m³${topupLogSuffix}). Merekam otomatis material ter-dumping hingga tombol SELESAI ditekan.`,
           type: 'info'
         }
       ]);
@@ -11098,7 +11138,7 @@ export default function App() {
         {
           id: 'START-SEMI-' + Math.random().toString(36).substring(7).toUpperCase(),
           timestamp: new Date(),
-          message: `SESI PRODUKSI SEMI-OTOMATIS DIMULAI (Target: ${config.volume} m³, ${totalC} Mixing)`,
+          message: `SESI PRODUKSI SEMI-OTOMATIS DIMULAI (Mixing: ${physicalMixVolume} m³, ${totalC} Mixing${topupLogSuffix})`,
           type: 'info'
         }
       ]);
@@ -11126,7 +11166,7 @@ export default function App() {
     setTimeout(() => sendRealtimeStateSyncRef.current(), 0);
 
     const fullTargets = computeFullTargetsForCycle(resolvedRecipe, vPerCycle);
-    const orderTotalTargets = computeFullTargetsForCycle(resolvedRecipe, config.volume);
+    const orderTotalTargets = computeFullTargetsForCycle(resolvedRecipe, physicalMixVolume);
     orderTotalTargetsRef.current = { ...orderTotalTargets };
     nominalCycleTargetsRef.current = { ...fullTargets };
     plannedAccumTargetsRef.current = { pasir1: 0, pasir2: 0, batu1: 0, batu2: 0, semen: 0, air: 0 };
@@ -12100,6 +12140,8 @@ export default function App() {
     if (wasManual) {
       saveManualLog();
     }
+    activeTopupVolumeRef.current = 0;
+    setActiveTopupVolume(0);
     manualDumpTrackerRef.current.active = false;
 
     isRunningRef.current = false;
@@ -14306,28 +14348,44 @@ export default function App() {
 
       playKlakson(2000);
 
-      // Build consolidated log for entire multi-batch production
+      // Build consolidated log for entire multi-batch production (+ topup 100% JMF jika ada)
       const completedBatch = nextB;
       const volPerMix = volumePerBatchRef.current || volumePerBatch || 0.1;
-      const totalVol = parseFloat((completedBatch * volPerMix).toFixed(2));
+      const physicalVol = parseFloat((completedBatch * volPerMix).toFixed(2));
+      const topupVol = Math.max(0, Number(activeTopupVolumeRef.current) || 0);
+      const totalVol = parseFloat((physicalVol + topupVol).toFixed(2));
+      const topupJmf = computePureJmfTargets(selectedRecipe, topupVol);
 
       const startStr = manualStartTime || autoStartTime || new Date().toLocaleTimeString('id-ID');
       const endStr = new Date().toLocaleTimeString('id-ID');
 
-      const fullTotals = selectedRecipe
-        ? computeFullTargetsForCycle(selectedRecipe, totalVol)
+      const physicalTotals = selectedRecipe
+        ? computeFullTargetsForCycle(selectedRecipe, physicalVol)
         : {
-            pasir: Math.round(450 * totalVol),
-            batu: Math.round(450 * totalVol),
-            semen: Math.round(400 * totalVol),
-            air: Math.round(180 * totalVol),
-            pasir1: Math.round(315 * totalVol),
-            pasir2: Math.round(135 * totalVol),
-            batu1: Math.round(315 * totalVol),
-            batu2: Math.round(135 * totalVol)
+            pasir: Math.round(450 * physicalVol),
+            batu: Math.round(450 * physicalVol),
+            semen: Math.round(400 * physicalVol),
+            air: Math.round(180 * physicalVol),
+            pasir1: Math.round(315 * physicalVol),
+            pasir2: Math.round(135 * physicalVol),
+            batu1: Math.round(315 * physicalVol),
+            batu2: Math.round(135 * physicalVol)
           };
 
+      const fullTotals = {
+        pasir: Math.round((physicalTotals.pasir + topupJmf.pasir) * 10) / 10,
+        batu: Math.round((physicalTotals.batu + topupJmf.batu) * 10) / 10,
+        semen: Math.round((physicalTotals.semen + topupJmf.semen) * 10) / 10,
+        air: Math.round((physicalTotals.air + topupJmf.air) * 10) / 10,
+        pasir1: Math.round((physicalTotals.pasir1 + topupJmf.pasir1) * 10) / 10,
+        pasir2: Math.round((physicalTotals.pasir2 + topupJmf.pasir2) * 10) / 10,
+        batu1: Math.round((physicalTotals.batu1 + topupJmf.batu1) * 10) / 10,
+        batu2: Math.round((physicalTotals.batu2 + topupJmf.batu2) * 10) / 10,
+      };
+
       manualLogSavedRef.current = true;
+      activeTopupVolumeRef.current = 0;
+      setActiveTopupVolume(0);
 
       const consolidatedLog: BatchLog = {
         id: batchIdRef.current || batchId || `BP-${new Date().getFullYear()}${String(new Date().getMonth()+1).padStart(2,'0')}-${Math.round(Math.random()*8999 + 1000)}`,
@@ -14348,12 +14406,12 @@ export default function App() {
           air: Math.round(fullTotals.air)
         },
         actuals: {
-          pasir1: Math.round(semiAccumActualsRef.current.pasir1 * 10) / 10,
-          pasir2: Math.round(semiAccumActualsRef.current.pasir2 * 10) / 10,
-          batu1: Math.round(semiAccumActualsRef.current.batu1 * 10) / 10,
-          batu2: Math.round(semiAccumActualsRef.current.batu2 * 10) / 10,
-          semen: Math.round(semiAccumActualsRef.current.semen * 10) / 10,
-          air: Math.round(semiAccumActualsRef.current.air * 10) / 10
+          pasir1: Math.round((semiAccumActualsRef.current.pasir1 + topupJmf.pasir1) * 10) / 10,
+          pasir2: Math.round((semiAccumActualsRef.current.pasir2 + topupJmf.pasir2) * 10) / 10,
+          batu1: Math.round((semiAccumActualsRef.current.batu1 + topupJmf.batu1) * 10) / 10,
+          batu2: Math.round((semiAccumActualsRef.current.batu2 + topupJmf.batu2) * 10) / 10,
+          semen: Math.round((semiAccumActualsRef.current.semen + topupJmf.semen) * 10) / 10,
+          air: Math.round((semiAccumActualsRef.current.air + topupJmf.air) * 10) / 10
         },
         status: 'sukses',
         volume: totalVol,
@@ -14382,7 +14440,7 @@ export default function App() {
         {
           id: 'SEMI-FINAL-LOG-' + Math.random().toString(36).substring(7).toUpperCase(),
           timestamp: new Date(),
-          message: `[PRODUKSI SELESAI] Seluruh ${completedBatch} batch (${totalVol} m³) selesai. Tiket produksi dicetak!`,
+          message: `[PRODUKSI SELESAI] Seluruh ${completedBatch} batch (${totalVol} m³${topupVol > 0 ? ` = ${physicalVol} m³ real + ${topupVol} m³ JMF` : ''}) selesai. Tiket produksi dicetak!`,
           type: 'done'
         },
         ...prev
@@ -19681,20 +19739,44 @@ export default function App() {
       const hasCurrentBatchData = (curP1 + curP2 + curB1 + curB2 + curS + curA) > 0;
       const completedCycles = Math.max(1, currentBatchRef.current + (hasCurrentBatchData ? 1 : 0));
       const volPerMix = volumePerBatchRef.current || volumePerBatch || 0.1;
-      const totalVolumeProduksi = parseFloat((completedCycles * volPerMix).toFixed(2));
+      const physicalSemiVol = parseFloat((completedCycles * volPerMix).toFixed(2));
+      const topupVol = Math.max(0, Number(activeTopupVolumeRef.current) || 0);
+      const totalVolumeProduksi = parseFloat((physicalSemiVol + topupVol).toFixed(2));
+      const topupJmf = computePureJmfTargets(selectedRecipe, topupVol);
 
-      const fullTotals = selectedRecipe
-        ? computeFullTargetsForCycle(selectedRecipe, totalVolumeProduksi)
+      const physicalTotals = selectedRecipe
+        ? computeFullTargetsForCycle(selectedRecipe, physicalSemiVol)
         : {
-            pasir: Math.round(450 * totalVolumeProduksi * 10) / 10,
-            batu: Math.round(450 * totalVolumeProduksi * 10) / 10,
-            semen: Math.round(400 * totalVolumeProduksi * 10) / 10,
-            air: Math.round(180 * totalVolumeProduksi * 10) / 10,
-            pasir1: Math.round(315 * totalVolumeProduksi * 10) / 10,
-            pasir2: Math.round(135 * totalVolumeProduksi * 10) / 10,
-            batu1: Math.round(315 * totalVolumeProduksi * 10) / 10,
-            batu2: Math.round(135 * totalVolumeProduksi * 10) / 10,
+            pasir: Math.round(450 * physicalSemiVol * 10) / 10,
+            batu: Math.round(450 * physicalSemiVol * 10) / 10,
+            semen: Math.round(400 * physicalSemiVol * 10) / 10,
+            air: Math.round(180 * physicalSemiVol * 10) / 10,
+            pasir1: Math.round(315 * physicalSemiVol * 10) / 10,
+            pasir2: Math.round(135 * physicalSemiVol * 10) / 10,
+            batu1: Math.round(315 * physicalSemiVol * 10) / 10,
+            batu2: Math.round(135 * physicalSemiVol * 10) / 10,
           };
+
+      const fullTotals = {
+        pasir: Math.round((physicalTotals.pasir + topupJmf.pasir) * 10) / 10,
+        batu: Math.round((physicalTotals.batu + topupJmf.batu) * 10) / 10,
+        semen: Math.round((physicalTotals.semen + topupJmf.semen) * 10) / 10,
+        air: Math.round((physicalTotals.air + topupJmf.air) * 10) / 10,
+        pasir1: Math.round((physicalTotals.pasir1 + topupJmf.pasir1) * 10) / 10,
+        pasir2: Math.round((physicalTotals.pasir2 + topupJmf.pasir2) * 10) / 10,
+        batu1: Math.round((physicalTotals.batu1 + topupJmf.batu1) * 10) / 10,
+        batu2: Math.round((physicalTotals.batu2 + topupJmf.batu2) * 10) / 10,
+      };
+
+      const finalActP1 = Math.round((totalActP1 + topupJmf.pasir1) * 10) / 10;
+      const finalActP2 = Math.round((totalActP2 + topupJmf.pasir2) * 10) / 10;
+      const finalActB1 = Math.round((totalActB1 + topupJmf.batu1) * 10) / 10;
+      const finalActB2 = Math.round((totalActB2 + topupJmf.batu2) * 10) / 10;
+      const finalActSemen = Math.round((totalActSemen + topupJmf.semen) * 10) / 10;
+      const finalActAir = Math.round((totalActAir + topupJmf.air) * 10) / 10;
+
+      activeTopupVolumeRef.current = 0;
+      setActiveTopupVolume(0);
 
       const semiLog: BatchLog = {
         id: batchIdRef.current || batchId || Math.random().toString(36).substring(7).toUpperCase(),
@@ -19715,12 +19797,12 @@ export default function App() {
           air: Math.round(fullTotals.air * 10) / 10,
         },
         actuals: {
-          pasir1: totalActP1,
-          pasir2: totalActP2,
-          batu1: totalActB1,
-          batu2: totalActB2,
-          semen: totalActSemen,
-          air: totalActAir,
+          pasir1: finalActP1,
+          pasir2: finalActP2,
+          batu1: finalActB1,
+          batu2: finalActB2,
+          semen: finalActSemen,
+          air: finalActAir,
         },
         status: 'sukses',
         volume: totalVolumeProduksi,
@@ -19749,7 +19831,7 @@ export default function App() {
         {
           id: 'STOP-SEMI-REC-' + Math.random().toString(36).substring(7).toUpperCase(),
           timestamp: new Date(),
-          message: `[SEMI OTOMATIS] SESI SELESAI (${completedCycles}x Mixing / ${totalVolumeProduksi} m³). Pasir: ${totalActP1 + totalActP2} kg, Batu: ${totalActB1 + totalActB2} kg, Semen: ${totalActSemen} kg, Air: ${totalActAir} kg.`,
+          message: `[SEMI OTOMATIS] SESI SELESAI (${completedCycles}x Mixing / ${totalVolumeProduksi} m³${topupVol > 0 ? ` = ${physicalSemiVol} m³ real + ${topupVol} m³ JMF` : ''}). Pasir: ${finalActP1 + finalActP2} kg, Batu: ${finalActB1 + finalActB2} kg, Semen: ${finalActSemen} kg, Air: ${finalActAir} kg.`,
           type: 'done'
         },
         ...prev
@@ -19770,9 +19852,12 @@ export default function App() {
     const totalDumpedSemen = Math.max(0, Math.round(dumpSummary.semen.dumpedKg * 10) / 10);
     const totalDumpedAir = Math.max(0, Math.round(dumpSummary.air.dumpedKg * 10) / 10);
 
-    const totalVolumeProduksi = parseFloat(
+    const physicalManualVol = parseFloat(
       Math.max(0.1, Number(activeVolumeRef.current || activeVolume || 1.0)).toFixed(2)
     );
+    const manualTopupVol = Math.max(0, Number(activeTopupVolumeRef.current) || 0);
+    const totalVolumeProduksi = parseFloat((physicalManualVol + manualTopupVol).toFixed(2));
+    const manualTopupJmf = computePureJmfTargets(selectedRecipe, manualTopupVol);
 
     const jmfAggManualLog = resolveRecipeAggregateTargets(selectedRecipe);
     const recP1 = jmfAggManualLog.pasir1;
@@ -19781,37 +19866,49 @@ export default function App() {
     const recB2 = jmfAggManualLog.batu2;
 
     const manualOrderTargets = selectedRecipe
-      ? computeFullTargetsForCycle(selectedRecipe, totalVolumeProduksi)
+      ? computeFullTargetsForCycle(selectedRecipe, physicalManualVol)
       : {
-          pasir: Math.round((recP1 + recP2) * totalVolumeProduksi * 10) / 10,
-          batu: Math.round((recB1 + recB2) * totalVolumeProduksi * 10) / 10,
-          semen: Math.round(400 * totalVolumeProduksi * 10) / 10,
-          air: Math.round(180 * totalVolumeProduksi * 10) / 10,
-          pasir1: Math.round(recP1 * totalVolumeProduksi * 10) / 10,
-          pasir2: Math.round(recP2 * totalVolumeProduksi * 10) / 10,
-          batu1: Math.round(recB1 * totalVolumeProduksi * 10) / 10,
-          batu2: Math.round(recB2 * totalVolumeProduksi * 10) / 10,
+          pasir: Math.round((recP1 + recP2) * physicalManualVol * 10) / 10,
+          batu: Math.round((recB1 + recB2) * physicalManualVol * 10) / 10,
+          semen: Math.round(400 * physicalManualVol * 10) / 10,
+          air: Math.round(180 * physicalManualVol * 10) / 10,
+          pasir1: Math.round(recP1 * physicalManualVol * 10) / 10,
+          pasir2: Math.round(recP2 * physicalManualVol * 10) / 10,
+          batu1: Math.round(recB1 * physicalManualVol * 10) / 10,
+          batu2: Math.round(recB2 * physicalManualVol * 10) / 10,
         };
 
-    const targetPasir = manualOrderTargets.pasir;
-    const targetBatu = manualOrderTargets.batu;
-    const targetSemen = manualOrderTargets.semen;
-    const targetAir = manualOrderTargets.air;
-    const targetPasir1 = manualOrderTargets.pasir1;
-    const targetPasir2 = manualOrderTargets.pasir2;
-    const targetBatu1 = manualOrderTargets.batu1;
-    const targetBatu2 = manualOrderTargets.batu2;
-
-    // Aturan khusus Mode Manual:
+    // Aturan khusus Mode Manual pada porsi mixing nyata (physicalManualVol):
     // Pasir 2 & Batu 2 otomatis terisi sesuai spek (±20 kg), sisanya masuk semua ke Pasir 1 & Batu 1.
-    const pasirSplit = allocateManualAggregateSplit(totalDumpedPasir, targetPasir1, targetPasir2);
-    const batuSplit = allocateManualAggregateSplit(totalDumpedBatu, targetBatu1, targetBatu2);
-    const actP1 = pasirSplit.actual1;
-    const actP2 = pasirSplit.actual2;
-    const actB1 = batuSplit.actual1;
-    const actB2 = batuSplit.actual2;
-    const actSemen = totalDumpedSemen;
-    const actAir = totalDumpedAir;
+    const pasirSplit = allocateManualAggregateSplit(
+      totalDumpedPasir,
+      manualOrderTargets.pasir1,
+      manualOrderTargets.pasir2
+    );
+    const batuSplit = allocateManualAggregateSplit(
+      totalDumpedBatu,
+      manualOrderTargets.batu1,
+      manualOrderTargets.batu2
+    );
+
+    const targetPasir = Math.round((manualOrderTargets.pasir + manualTopupJmf.pasir) * 10) / 10;
+    const targetBatu = Math.round((manualOrderTargets.batu + manualTopupJmf.batu) * 10) / 10;
+    const targetSemen = Math.round((manualOrderTargets.semen + manualTopupJmf.semen) * 10) / 10;
+    const targetAir = Math.round((manualOrderTargets.air + manualTopupJmf.air) * 10) / 10;
+    const targetPasir1 = Math.round((manualOrderTargets.pasir1 + manualTopupJmf.pasir1) * 10) / 10;
+    const targetPasir2 = Math.round((manualOrderTargets.pasir2 + manualTopupJmf.pasir2) * 10) / 10;
+    const targetBatu1 = Math.round((manualOrderTargets.batu1 + manualTopupJmf.batu1) * 10) / 10;
+    const targetBatu2 = Math.round((manualOrderTargets.batu2 + manualTopupJmf.batu2) * 10) / 10;
+
+    const actP1 = Math.round((pasirSplit.actual1 + manualTopupJmf.pasir1) * 10) / 10;
+    const actP2 = Math.round((pasirSplit.actual2 + manualTopupJmf.pasir2) * 10) / 10;
+    const actB1 = Math.round((batuSplit.actual1 + manualTopupJmf.batu1) * 10) / 10;
+    const actB2 = Math.round((batuSplit.actual2 + manualTopupJmf.batu2) * 10) / 10;
+    const actSemen = Math.round((totalDumpedSemen + manualTopupJmf.semen) * 10) / 10;
+    const actAir = Math.round((totalDumpedAir + manualTopupJmf.air) * 10) / 10;
+
+    activeTopupVolumeRef.current = 0;
+    setActiveTopupVolume(0);
 
     const detectedCycles = Math.max(
       1,
@@ -19877,7 +19974,7 @@ export default function App() {
       {
         id: 'STOP-MANUAL-REC-' + Math.random().toString(36).substring(7).toUpperCase(),
         timestamp: new Date(),
-        message: `[REKAM MANUAL SELESAI] ${totalVolumeProduksi} m³ (${detectedCycles}x timbang) • PS1: ${actP1} kg, PS2: ${actP2} kg | BT1: ${actB1} kg, BT2: ${actB2} kg | SM: ${actSemen} kg | AIR: ${actAir} L`,
+        message: `[REKAM MANUAL SELESAI] ${totalVolumeProduksi} m³${manualTopupVol > 0 ? ` (${physicalManualVol} m³ real + ${manualTopupVol} m³ JMF)` : ''} (${detectedCycles}x timbang) • PS1: ${actP1} kg, PS2: ${actP2} kg | BT1: ${actB1} kg, BT2: ${actB2} kg | SM: ${actSemen} kg | AIR: ${actAir} L`,
         type: 'done'
       },
       ...prev
@@ -19901,7 +19998,11 @@ export default function App() {
     actualSemenRef.current = 0;
     actualAirRef.current = 0;
 
-    const v = activeVolume;
+    const v = activeVolumeRef.current || activeVolume;
+    const topupVol = Math.max(0, Number(activeTopupVolumeRef.current) || 0);
+    const recordedVolume = parseFloat((v + topupVol).toFixed(2));
+    const topupJmf = computePureJmfTargets(selectedRecipe, topupVol);
+
     const jmfAggSaveLog = resolveRecipeAggregateTargets(selectedRecipe);
     const recP1 = jmfAggSaveLog.pasir1;
     const recP2 = jmfAggSaveLog.pasir2;
@@ -19923,21 +20024,39 @@ export default function App() {
           }
     );
 
-    const targetPasir = orderTargets.pasir;
-    const targetPasir1 = orderTargets.pasir1;
-    const targetPasir2 = orderTargets.pasir2;
-    const targetBatu = orderTargets.batu;
-    const targetBatu1 = orderTargets.batu1;
-    const targetBatu2 = orderTargets.batu2;
-    const targetSemen = orderTargets.semen;
-    const targetAir = orderTargets.air;
+    const physTargetPasir1 = orderTargets.pasir1;
+    const physTargetPasir2 = orderTargets.pasir2;
+    const physTargetBatu1 = orderTargets.batu1;
+    const physTargetBatu2 = orderTargets.batu2;
+    const physTargetSemen = orderTargets.semen;
+    const physTargetAir = orderTargets.air;
 
-    const actP1 = targetPasir1 <= 0 && accumPasir1Ref.current <= 0 ? 0 : Math.round((accumPasir1Ref.current || targetPasir1) * 10) / 10;
-    const actP2 = targetPasir2 <= 0 && accumPasir2Ref.current <= 0 ? 0 : Math.round((accumPasir2Ref.current || targetPasir2) * 10) / 10;
-    const actB1 = targetBatu1 <= 0 && accumBatu1Ref.current <= 0 ? 0 : Math.round((accumBatu1Ref.current || targetBatu1) * 10) / 10;
-    const actB2 = targetBatu2 <= 0 && accumBatu2Ref.current <= 0 ? 0 : Math.round((accumBatu2Ref.current || targetBatu2) * 10) / 10;
-    const actS = Math.round((accumSemenRef.current || targetSemen) * 10) / 10;
-    const actA = Math.round((accumAirRef.current || targetAir) * 10) / 10;
+    const physActP1 = physTargetPasir1 <= 0 && accumPasir1Ref.current <= 0 ? 0 : Math.round((accumPasir1Ref.current || physTargetPasir1) * 10) / 10;
+    const physActP2 = physTargetPasir2 <= 0 && accumPasir2Ref.current <= 0 ? 0 : Math.round((accumPasir2Ref.current || physTargetPasir2) * 10) / 10;
+    const physActB1 = physTargetBatu1 <= 0 && accumBatu1Ref.current <= 0 ? 0 : Math.round((accumBatu1Ref.current || physTargetBatu1) * 10) / 10;
+    const physActB2 = physTargetBatu2 <= 0 && accumBatu2Ref.current <= 0 ? 0 : Math.round((accumBatu2Ref.current || physTargetBatu2) * 10) / 10;
+    const physActS = Math.round((accumSemenRef.current || physTargetSemen) * 10) / 10;
+    const physActA = Math.round((accumAirRef.current || physTargetAir) * 10) / 10;
+
+    // Gabungkan: (pemakaian real mixing fisik) + (pemakaian 100% JMF untuk volume topup)
+    const targetPasir = Math.round((orderTargets.pasir + topupJmf.pasir) * 10) / 10;
+    const targetPasir1 = Math.round((physTargetPasir1 + topupJmf.pasir1) * 10) / 10;
+    const targetPasir2 = Math.round((physTargetPasir2 + topupJmf.pasir2) * 10) / 10;
+    const targetBatu = Math.round((orderTargets.batu + topupJmf.batu) * 10) / 10;
+    const targetBatu1 = Math.round((physTargetBatu1 + topupJmf.batu1) * 10) / 10;
+    const targetBatu2 = Math.round((physTargetBatu2 + topupJmf.batu2) * 10) / 10;
+    const targetSemen = Math.round((physTargetSemen + topupJmf.semen) * 10) / 10;
+    const targetAir = Math.round((physTargetAir + topupJmf.air) * 10) / 10;
+
+    const actP1 = Math.round((physActP1 + topupJmf.pasir1) * 10) / 10;
+    const actP2 = Math.round((physActP2 + topupJmf.pasir2) * 10) / 10;
+    const actB1 = Math.round((physActB1 + topupJmf.batu1) * 10) / 10;
+    const actB2 = Math.round((physActB2 + topupJmf.batu2) * 10) / 10;
+    const actS = Math.round((physActS + topupJmf.semen) * 10) / 10;
+    const actA = Math.round((physActA + topupJmf.air) * 10) / 10;
+
+    activeTopupVolumeRef.current = 0;
+    setActiveTopupVolume(0);
 
     const newLog: BatchLog = {
       id: batchIdRef.current || batchId || Math.random().toString(36).substring(7).toUpperCase(),
@@ -19966,7 +20085,7 @@ export default function App() {
         air: actA
       },
       status: 'sukses',
-      volume: activeVolume,
+      volume: recordedVolume,
       mixingCycles: activeMixingCount,
       slump: activeSlump,
       siloSemen: activeSiloSemen,

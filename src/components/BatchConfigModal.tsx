@@ -34,6 +34,7 @@ interface BatchConfigModalProps {
   onConfirm: (config: {
     recipe: Recipe;
     volume: number;
+    topupVolume?: number;
     mixingCycles: number;
     slump: string;
     siloSemen: string;
@@ -194,6 +195,7 @@ export const BatchConfigModal: React.FC<BatchConfigModalProps> = ({
   // State variables for fields
   const [selectedRecipeId, setSelectedRecipeId] = useState<string>("");
   const [volume, setVolume] = useState<string>("");
+  const [topupVolume, setTopupVolume] = useState<string>("");
   const [jumlahMixing, setJumlahMixing] = useState<string>("");
   const [slump, setSlump] = useState<string>("12 cm");
   const [siloSemen, setSiloSemen] = useState<string>(() => {
@@ -338,24 +340,39 @@ export const BatchConfigModal: React.FC<BatchConfigModalProps> = ({
   // Manage whether volume-to-mixing auto-calculation has been manually overridden
   const [isMixingOverridden, setIsMixingOverridden] = useState(false);
 
-  // Auto calculate "Jumlah Mixing" from "Volume" unless overridden
+  const parsedVolume = parseFloat(volume);
+  const hasValidVolume = !isNaN(parsedVolume) && parsedVolume > 0;
+  const parsedTopup = topupVolume.trim() === "" ? 0 : parseFloat(topupVolume);
+  const isTopupInvalid =
+    topupVolume.trim() !== "" &&
+    (isNaN(parsedTopup) || parsedTopup < 0 || (hasValidVolume && parsedTopup >= parsedVolume));
+  const validTopupNum =
+    !isTopupInvalid && !isNaN(parsedTopup) && parsedTopup > 0
+      ? parseFloat(parsedTopup.toFixed(2))
+      : 0;
+  const effectiveMixVolume =
+    hasValidVolume && !isTopupInvalid
+      ? parseFloat(Math.max(0, parsedVolume - validTopupNum).toFixed(2))
+      : 0;
+
+  // Auto calculate "Jumlah Mixing" from physical mixing volume (Volume - Topup) unless overridden
   useEffect(() => {
     if (!isMixingOverridden) {
-      const volNum = parseFloat(volume);
-      if (!isNaN(volNum) && volNum > 0) {
+      if (effectiveMixVolume > 0) {
         const capMix = maxMixingCapacity > 0 ? maxMixingCapacity : 3.5;
-        const autoMixing = Math.ceil(volNum / capMix);
+        const autoMixing = Math.ceil(effectiveMixVolume / capMix);
         setJumlahMixing(autoMixing.toString());
       } else {
         setJumlahMixing("");
       }
     }
-  }, [volume, isMixingOverridden, maxMixingCapacity]);
+  }, [effectiveMixVolume, isMixingOverridden, maxMixingCapacity]);
 
   // Validation
   const missingFields: string[] = [];
   if (!selectedRecipeId) missingFields.push("Mutu Beton");
-  if (!volume || isNaN(parseFloat(volume)) || parseFloat(volume) <= 0) missingFields.push("Volume");
+  if (!volume || !hasValidVolume) missingFields.push("Volume");
+  if (isTopupInvalid) missingFields.push("Topup harus < Volume");
   if (!jumlahMixing || isNaN(parseInt(jumlahMixing)) || parseInt(jumlahMixing) <= 0) missingFields.push("Jumlah Mixing");
   if (!slump) missingFields.push("Slump");
   if (!siloSemen) missingFields.push("Pilih Silo Semen");
@@ -377,6 +394,7 @@ export const BatchConfigModal: React.FC<BatchConfigModalProps> = ({
     onConfirm({
       recipe,
       volume: parseFloat(volume),
+      topupVolume: validTopupNum,
       mixingCycles: parseInt(jumlahMixing),
       slump,
       siloSemen,
@@ -436,44 +454,93 @@ export const BatchConfigModal: React.FC<BatchConfigModalProps> = ({
             </div>
           </div>
 
-          {/* Volume and Jumlah Mixing Row */}
-          <div className="grid grid-cols-2 gap-3.5">
-            {/* Volume */}
-            <div className="space-y-1.5">
-              <label className="block text-slate-350 text-[11.5px] font-bold font-sans">
-                Volume (m³) <span className="text-red-500 font-black">*</span>
-              </label>
-              <input
-                type="text"
-                placeholder="Masukkan volume"
-                value={volume}
-                onChange={(e) => {
-                  const cleaned = e.target.value.replace(/[^0-9.]/g, "");
-                  setVolume(cleaned);
-                }}
-                className="w-full h-[38px] bg-[#070b13] border border-slate-800 hover:border-slate-700 focus:border-cyan-400 focus:shadow-[0_0_8px_rgba(34,211,238,0.25)] text-white text-[12px] font-mono rounded-[4px] px-3 outline-hidden transition-all placeholder:text-slate-600 placeholder:italic placeholder:font-sans"
-              />
+          {/* Volume Target, Topup, and Jumlah Mixing Row */}
+          <div className="space-y-2">
+            <div className="grid grid-cols-12 gap-2.5">
+              {/* Volume Target */}
+              <div className="col-span-5 space-y-1.5">
+                <label className="block text-slate-350 text-[11.5px] font-bold font-sans">
+                  Volume (m³) <span className="text-red-500 font-black">*</span>
+                </label>
+                <input
+                  type="text"
+                  placeholder="Target m³"
+                  value={volume}
+                  onChange={(e) => {
+                    const cleaned = e.target.value
+                      .replace(/[^0-9.]/g, "")
+                      .replace(/(\..*)\./g, "$1");
+                    setVolume(cleaned);
+                  }}
+                  className="w-full h-[38px] bg-[#070b13] border border-slate-800 hover:border-slate-700 focus:border-cyan-400 focus:shadow-[0_0_8px_rgba(34,211,238,0.25)] text-white text-[12px] font-mono rounded-[4px] px-2.5 outline-hidden transition-all placeholder:text-slate-600 placeholder:italic placeholder:font-sans"
+                />
+              </div>
+
+              {/* Topup (m³) */}
+              <div className="col-span-3 space-y-1.5">
+                <label
+                  className="block text-amber-300/90 text-[11.5px] font-bold font-sans truncate"
+                  title="Volume topup (sudah ada di mobil / dihitung 100% JMF)"
+                >
+                  Topup (m³)
+                </label>
+                <input
+                  type="text"
+                  placeholder="0"
+                  value={topupVolume}
+                  onChange={(e) => {
+                    const cleaned = e.target.value
+                      .replace(/[^0-9.]/g, "")
+                      .replace(/(\..*)\./g, "$1");
+                    setTopupVolume(cleaned);
+                  }}
+                  className={`w-full h-[38px] bg-[#070b13] border ${
+                    isTopupInvalid
+                      ? "border-rose-500 focus:border-rose-400"
+                      : validTopupNum > 0
+                        ? "border-amber-500/70 focus:border-amber-400 shadow-[0_0_6px_rgba(245,158,11,0.2)]"
+                        : "border-slate-800 hover:border-slate-700 focus:border-amber-400"
+                  } text-white text-[12px] font-mono rounded-[4px] px-2.5 outline-hidden transition-all placeholder:text-slate-600`}
+                />
+              </div>
+
+              {/* Jumlah Mixing */}
+              <div className="col-span-4 space-y-1.5">
+                <label className="block text-slate-350 text-[11.5px] font-bold font-sans truncate">
+                  Jml Mixing <span className="text-red-500 font-black">*</span>
+                </label>
+                <input
+                  type="text"
+                  value={jumlahMixing}
+                  onChange={(e) => {
+                    const cleaned = e.target.value.replace(/[^0-9]/g, "");
+                    setJumlahMixing(cleaned);
+                    setIsMixingOverridden(true);
+                  }}
+                  className="w-full h-[38px] bg-[#070b13] border border-slate-800 hover:border-slate-700 focus:border-cyan-400 focus:shadow-[0_0_8px_rgba(34,211,238,0.25)] text-white text-[12px] font-mono rounded-[4px] px-2.5 outline-hidden transition-all"
+                />
+                <span className="block text-[9px] font-sans text-slate-500 mt-0.5 select-none font-medium italic truncate">
+                  {validTopupNum > 0 ? `↑ auto dari ${effectiveMixVolume} m³` : "↑ auto dari volume"}
+                </span>
+              </div>
             </div>
 
-            {/* Jumlah Mixing */}
-            <div className="space-y-1.5">
-              <label className="block text-slate-350 text-[11.5px] font-bold font-sans">
-                Jumlah Mixing <span className="text-red-500 font-black">*</span>
-              </label>
-              <input
-                type="text"
-                value={jumlahMixing}
-                onChange={(e) => {
-                  const cleaned = e.target.value.replace(/[^0-9]/g, "");
-                  setJumlahMixing(cleaned);
-                  setIsMixingOverridden(true);
-                }}
-                className="w-full h-[38px] bg-[#070b13] border border-slate-800 hover:border-slate-700 focus:border-cyan-400 focus:shadow-[0_0_8px_rgba(34,211,238,0.25)] text-white text-[12px] font-mono rounded-[4px] px-3 outline-hidden transition-all"
-              />
-              <span className="block text-[9.5px] font-sans text-slate-500 mt-0.5 select-none font-medium italic">
-                ↑ auto dari volume
-              </span>
-            </div>
+            {validTopupNum > 0 && hasValidVolume && (
+              <div className="bg-amber-950/35 border border-amber-500/40 rounded-[4px] px-2.5 py-1.5 flex items-center justify-between gap-2 text-[10.5px] font-mono">
+                <span className="text-amber-300">
+                  Mixing nyata: <strong className="text-white">{effectiveMixVolume} m³</strong>
+                </span>
+                <span className="text-cyan-300">
+                  DB & Tiket: <strong className="text-white">{parsedVolume} m³</strong> (+{validTopupNum} JMF)
+                </span>
+              </div>
+            )}
+
+            {isTopupInvalid && (
+              <div className="bg-rose-950/40 border border-rose-500/50 rounded-[4px] px-2.5 py-1 text-[10px] font-sans font-bold text-rose-300">
+                Nilai Topup harus lebih kecil dari Volume Target.
+              </div>
+            )}
           </div>
 
           {/* Slump Dropdown */}
