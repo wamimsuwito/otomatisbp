@@ -89,7 +89,7 @@ const DEFAULT_MIMIC_STATE: MimicPanelState = {
   isPowerOn: false,
   isTelegramUtilityActive: false,
   batchingMode: "MANUAL",
-  operationMode: "SIMULASI",
+  operationMode: "PRODUKSI",
   productionState: "IDLE",
   hardwareButtons: {},
 };

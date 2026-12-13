@@ -259,7 +259,7 @@ export async function sendTelegramReply(chatId: string, text: string, isLocalSim
           timestamp: new Date().toISOString(),
           direction: 'OUT',
           chatId: chatId || 'SIM_LOCAL',
-          senderName: 'Bot HMI (Simulasi)',
+          senderName: 'Bot HMI',
           text,
           status: 'OK',
         } as TelegramActivityLog,

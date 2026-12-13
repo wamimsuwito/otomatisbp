@@ -86,7 +86,7 @@ let latestPlantState = {
   isPowerOn: false,
   batchingMode: 'MANUAL',
   batchingPlantMode: 'SYSTEM_1',
-  operationMode: 'SIMULASI',
+  operationMode: 'PRODUKSI',
   productionState: 'IDLE',
   semiAutoDosing: {
     pasir1: false,
@@ -1507,6 +1507,8 @@ function setupScaleIndicatorIpcHandlers() {
 
 // ============================================================================
 // 5B. NATIVE SERIALPORT MANAGER - ARDUINO MEGA 2560 KONTROLER (AUTO COM50)
+//     Heartbeat, Write Queue, Watchdog & Auto-Reconnect dikelola langsung di
+//     Main Process Node.js agar kebal throttling browser & tidak pernah putus palsu.
 // ============================================================================
 const arduinoNativeState = {
   portInstance: null,
@@ -1516,7 +1518,17 @@ const arduinoNativeState = {
   status: 'DISCONNECTED', // DISCONNECTED | CONNECTING | CONNECTED | RECONNECTING | ERROR
   error: null,
   manualDisconnect: false,
-  reconnectTimer: null
+  reconnectTimer: null,
+  heartbeatTimer: null,
+  connectInProgress: false,
+  connectedAt: 0,
+  lastRxAt: 0,
+  rxPacketsInBootWindow: 0,
+  periodicRxDetected: false,
+  consecutiveWriteErrors: 0,
+  pendingRelayFrame: null,
+  pendingControlWrites: [],
+  isWritePumpActive: false
 };
 
 function getArduinoNativeSnapshot() {
@@ -1548,8 +1560,27 @@ function clearArduinoReconnectTimer() {
   }
 }
 
+function stopArduinoNativeHeartbeat() {
+  if (arduinoNativeState.heartbeatTimer) {
+    clearInterval(arduinoNativeState.heartbeatTimer);
+    arduinoNativeState.heartbeatTimer = null;
+  }
+}
+
+function clearArduinoPendingWrites() {
+  arduinoNativeState.pendingRelayFrame = null;
+  while (arduinoNativeState.pendingControlWrites.length > 0) {
+    const item = arduinoNativeState.pendingControlWrites.shift();
+    try {
+      item?.resolve(false);
+    } catch {}
+  }
+}
+
 function closeArduinoPortOnly() {
   return new Promise((resolve) => {
+    stopArduinoNativeHeartbeat();
+    clearArduinoPendingWrites();
     const portObj = arduinoNativeState.portInstance;
     arduinoNativeState.portInstance = null;
     arduinoNativeState.buffer = '';
@@ -1591,13 +1622,164 @@ function scheduleArduinoReconnect(delayMs = 2000) {
   arduinoNativeState.reconnectTimer = setTimeout(() => {
     arduinoNativeState.reconnectTimer = null;
     if (arduinoNativeState.manualDisconnect) return;
-    if (arduinoNativeState.status === 'CONNECTED') return;
-    void connectArduinoNative(arduinoNativeState.portName, arduinoNativeState.baudRate, true);
+    if (arduinoNativeState.status === 'CONNECTED' && arduinoNativeState.portInstance?.isOpen) return;
+    void connectArduinoNative(arduinoNativeState.portName, arduinoNativeState.baudRate, true, true);
   }, delayMs);
+}
+
+function handleArduinoNativeUnexpectedDrop(reasonMsg, retryDelayMs = 1500) {
+  if (arduinoNativeState.manualDisconnect) return;
+  const portLabel = arduinoNativeState.portName || 'COM50';
+  arduinoNativeState.error = reasonMsg || 'Koneksi terputus';
+  arduinoNativeState.status = 'RECONNECTING';
+  broadcastArduinoStatus();
+  broadcastArduinoLog(
+    `Koneksi ${portLabel} terputus (${arduinoNativeState.error}). Menyambung ulang otomatis...`,
+    'warning'
+  );
+  void closeArduinoPortOnly().then(() => scheduleArduinoReconnect(retryDelayMs));
+}
+
+function startArduinoNativeHeartbeat() {
+  stopArduinoNativeHeartbeat();
+  arduinoNativeState.heartbeatTimer = setInterval(() => {
+    const sp = arduinoNativeState.portInstance;
+    if (arduinoNativeState.manualDisconnect || arduinoNativeState.status !== 'CONNECTED') {
+      stopArduinoNativeHeartbeat();
+      return;
+    }
+
+    if (!sp || !sp.isOpen) {
+      handleArduinoNativeUnexpectedDrop('Port COM tertutup secara tidak terduga');
+      return;
+    }
+
+    const now = Date.now();
+    const sinceConnect = now - arduinoNativeState.connectedAt;
+
+    // Beri jeda bootloader Arduino Mega (~1.6 dtk) kecuali Arduino sudah lebih dulu mengirim data
+    if (sinceConnect >= 1600 || arduinoNativeState.lastRxAt > arduinoNativeState.connectedAt) {
+      void writeArduinoNative('PING_HB\n');
+    }
+
+    // Watchdog RX silence hanya aktif jika firmware Arduino terbukti mengirim telemetri/PONG berkala
+    // (sehingga firmware yang diam saat idle TIDAK pernah diputus secara palsu!).
+    if (
+      arduinoNativeState.periodicRxDetected &&
+      sinceConnect > 12000 &&
+      now - arduinoNativeState.lastRxAt > 15000
+    ) {
+      handleArduinoNativeUnexpectedDrop('Tidak ada respon data >15 detik (USB macet)');
+    }
+  }, 1000);
+}
+
+function writeRawToArduinoPort(sp, text) {
+  return new Promise((resolve) => {
+    if (!sp || !sp.isOpen || arduinoNativeState.portInstance !== sp) {
+      resolve({ ok: false, fatal: true, errMsg: 'Port tidak terbuka' });
+      return;
+    }
+    let settled = false;
+    const finish = (result) => {
+      if (!settled) {
+        settled = true;
+        resolve(result);
+      }
+    };
+    // Guard timeout 3 detik agar driver CH340 yang macet tidak menggantung queue selamanya
+    const writeTimeout = setTimeout(() => {
+      finish({ ok: false, fatal: false, errMsg: 'Write timeout (>3 detik)' });
+    }, 3000);
+
+    try {
+      sp.write(String(text), 'utf8', (err) => {
+        clearTimeout(writeTimeout);
+        if (err) {
+          const msg = err?.message || String(err);
+          const isFatal = /not open|closed|access denied|file not found|device|disconnected|unplugged|io error/i.test(msg);
+          finish({ ok: false, fatal: isFatal, errMsg: msg });
+          return;
+        }
+        finish({ ok: true, fatal: false, errMsg: null });
+      });
+    } catch (err) {
+      clearTimeout(writeTimeout);
+      const msg = err?.message || String(err);
+      finish({ ok: false, fatal: true, errMsg: msg });
+    }
+  });
+}
+
+async function pumpArduinoNativeWriteQueue() {
+  if (arduinoNativeState.isWritePumpActive) return;
+  arduinoNativeState.isWritePumpActive = true;
+
+  try {
+    while (
+      arduinoNativeState.status === 'CONNECTED' &&
+      arduinoNativeState.portInstance &&
+      arduinoNativeState.portInstance.isOpen &&
+      (arduinoNativeState.pendingRelayFrame !== null || arduinoNativeState.pendingControlWrites.length > 0)
+    ) {
+      const sp = arduinoNativeState.portInstance;
+
+      if (arduinoNativeState.pendingRelayFrame !== null) {
+        const relayEntry = arduinoNativeState.pendingRelayFrame;
+        arduinoNativeState.pendingRelayFrame = null;
+        const res = await writeRawToArduinoPort(sp, relayEntry.text);
+        relayEntry.resolvers.forEach((fn) => {
+          try { fn(res.ok); } catch {}
+        });
+
+        if (res.ok) {
+          arduinoNativeState.consecutiveWriteErrors = 0;
+        } else {
+          arduinoNativeState.consecutiveWriteErrors += 1;
+          console.error('[Arduino Native] Relay write error:', res.errMsg);
+          if (res.fatal || arduinoNativeState.consecutiveWriteErrors >= 3) {
+            handleArduinoNativeUnexpectedDrop(`Gagal kirim data (${res.errMsg})`);
+            break;
+          }
+        }
+        continue;
+      }
+
+      const ctrl = arduinoNativeState.pendingControlWrites.shift();
+      if (ctrl) {
+        const res = await writeRawToArduinoPort(sp, ctrl.text);
+        try { ctrl.resolve(res.ok); } catch {}
+
+        if (res.ok) {
+          arduinoNativeState.consecutiveWriteErrors = 0;
+        } else {
+          arduinoNativeState.consecutiveWriteErrors += 1;
+          console.error('[Arduino Native] Control write error:', res.errMsg);
+          if (res.fatal || arduinoNativeState.consecutiveWriteErrors >= 3) {
+            handleArduinoNativeUnexpectedDrop(`Gagal kirim keepalive (${res.errMsg})`);
+            break;
+          }
+        }
+      }
+    }
+  } finally {
+    arduinoNativeState.isWritePumpActive = false;
+    if (
+      arduinoNativeState.status === 'CONNECTED' &&
+      arduinoNativeState.portInstance &&
+      arduinoNativeState.portInstance.isOpen &&
+      (arduinoNativeState.pendingRelayFrame !== null || arduinoNativeState.pendingControlWrites.length > 0)
+    ) {
+      setImmediate(() => {
+        void pumpArduinoNativeWriteQueue();
+      });
+    }
+  }
 }
 
 async function disconnectArduinoNative() {
   arduinoNativeState.manualDisconnect = true;
+  arduinoNativeState.connectInProgress = false;
   clearArduinoReconnectTimer();
   await closeArduinoPortOnly();
   arduinoNativeState.status = 'DISCONNECTED';
@@ -1607,7 +1789,7 @@ async function disconnectArduinoNative() {
   return getArduinoNativeSnapshot();
 }
 
-async function connectArduinoNative(portNameInput, baudRateInput, isAutoRetry = false) {
+async function connectArduinoNative(portNameInput, baudRateInput, isAutoRetry = false, forceReconnect = false) {
   if (!SerialPortClass) {
     return {
       nativeSupported: false,
@@ -1627,17 +1809,31 @@ async function connectArduinoNative(portNameInput, baudRateInput, isAutoRetry = 
     return { ...getArduinoNativeSnapshot(), ok: false };
   }
 
-  // Jika sudah tersambung pada port & baud yang sama, jangan reset koneksi Arduino
+  // Jika sedang dalam proses membuka port yang sama dan bukan forceReconnect, hindari bentrok open ganda
   if (
+    arduinoNativeState.connectInProgress &&
+    !forceReconnect &&
+    arduinoNativeState.portName.toUpperCase() === targetPort.toUpperCase()
+  ) {
+    broadcastArduinoStatus();
+    return { ...getArduinoNativeSnapshot(), ok: arduinoNativeState.status === 'CONNECTED' };
+  }
+
+  // Jika sudah tersambung sehat pada port & baud yang sama (dan bukan forceReconnect),
+  // jangan reset Arduino — tapi SELALU broadcast status agar UI Renderer tetap 100% sinkron!
+  if (
+    !forceReconnect &&
     arduinoNativeState.status === 'CONNECTED' &&
     arduinoNativeState.portInstance &&
     arduinoNativeState.portInstance.isOpen &&
     arduinoNativeState.portName.toUpperCase() === targetPort.toUpperCase() &&
     arduinoNativeState.baudRate === targetBaud
   ) {
+    broadcastArduinoStatus();
     return { ...getArduinoNativeSnapshot(), ok: true };
   }
 
+  arduinoNativeState.connectInProgress = true;
   arduinoNativeState.manualDisconnect = false;
   arduinoNativeState.portName = targetPort;
   arduinoNativeState.baudRate = targetBaud;
@@ -1664,6 +1860,11 @@ async function connectArduinoNative(portNameInput, baudRateInput, isAutoRetry = 
         dataBits: 8,
         parity: 'none',
         stopBits: 1,
+        rtscts: false,
+        xon: false,
+        xoff: false,
+        xany: false,
+        hupcl: false,
         autoOpen: false
       });
 
@@ -1672,6 +1873,14 @@ async function connectArduinoNative(portNameInput, baudRateInput, isAutoRetry = 
 
       sp.on('data', (chunk) => {
         if (arduinoNativeState.portInstance !== sp) return;
+        const now = Date.now();
+        arduinoNativeState.lastRxAt = now;
+        if (now - arduinoNativeState.connectedAt <= 12000) {
+          arduinoNativeState.rxPacketsInBootWindow += 1;
+          if (arduinoNativeState.rxPacketsInBootWindow >= 3) {
+            arduinoNativeState.periodicRxDetected = true;
+          }
+        }
         const text = Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk || '');
         arduinoNativeState.buffer += text;
         if (arduinoNativeState.buffer.length > 4096) {
@@ -1690,17 +1899,15 @@ async function connectArduinoNative(portNameInput, baudRateInput, isAutoRetry = 
       sp.on('error', (err) => {
         if (arduinoNativeState.portInstance !== sp) return;
         const msg = err?.message || String(err);
-        arduinoNativeState.error = msg;
         if (!arduinoNativeState.manualDisconnect) {
-          arduinoNativeState.status = 'RECONNECTING';
-          broadcastArduinoStatus();
-          broadcastArduinoLog(`Gangguan pada ${targetPort}: ${msg}. Menjadwalkan reconnect otomatis...`, 'warning');
-          void closeArduinoPortOnly().then(() => scheduleArduinoReconnect(1500));
+          handleArduinoNativeUnexpectedDrop(msg, 1500);
         }
       });
 
       sp.on('close', () => {
         if (arduinoNativeState.portInstance !== sp) return;
+        stopArduinoNativeHeartbeat();
+        clearArduinoPendingWrites();
         arduinoNativeState.portInstance = null;
         if (!arduinoNativeState.manualDisconnect) {
           arduinoNativeState.status = 'RECONNECTING';
@@ -1714,6 +1921,8 @@ async function connectArduinoNative(portNameInput, baudRateInput, isAutoRetry = 
       });
 
       sp.open((openErr) => {
+        arduinoNativeState.connectInProgress = false;
+
         if (arduinoNativeState.portInstance !== sp) {
           try {
             if (sp.isOpen) sp.close();
@@ -1739,13 +1948,29 @@ async function connectArduinoNative(portNameInput, baudRateInput, isAutoRetry = 
           return;
         }
 
+        // Stabilkan sinyal kontrol DTR/RTS pada adapter USB-Serial CH340/Mega2560
+        try {
+          if (typeof sp.set === 'function') {
+            sp.set({ dtr: true, rts: false }, () => {});
+          }
+        } catch {}
+
+        const now = Date.now();
         arduinoNativeState.status = 'CONNECTED';
         arduinoNativeState.error = null;
+        arduinoNativeState.connectedAt = now;
+        arduinoNativeState.lastRxAt = now;
+        arduinoNativeState.rxPacketsInBootWindow = 0;
+        arduinoNativeState.periodicRxDetected = false;
+        arduinoNativeState.consecutiveWriteErrors = 0;
+
+        startArduinoNativeHeartbeat();
         broadcastArduinoStatus();
         broadcastArduinoLog(`USB SERIAL TERHUBUNG LANGSUNG KE ARDUINO (${targetPort} @ ${targetBaud} bps)!`, 'success');
         resolve({ ...getArduinoNativeSnapshot(), ok: true });
       });
     } catch (err) {
+      arduinoNativeState.connectInProgress = false;
       const msg = err?.message || String(err);
       arduinoNativeState.portInstance = null;
       arduinoNativeState.error = msg;
@@ -1767,24 +1992,35 @@ function writeArduinoNative(text) {
       resolve(false);
       return;
     }
-    try {
-      sp.write(String(text), 'utf8', (err) => {
-        if (err) {
-          console.error('[Arduino Native] Write error:', err?.message || err);
-          resolve(false);
-          return;
-        }
-        resolve(true);
-      });
-    } catch (err) {
-      console.error('[Arduino Native] Write exception:', err?.message || err);
-      resolve(false);
+
+    const payload = String(text);
+
+    // Coalesce frame RELAY terbaru agar selalu menjadi prioritas utama dan tidak pernah antre lama
+    if (payload.startsWith('RELAY:')) {
+      if (arduinoNativeState.pendingRelayFrame) {
+        arduinoNativeState.pendingRelayFrame.text = payload;
+        arduinoNativeState.pendingRelayFrame.resolvers.push(resolve);
+      } else {
+        arduinoNativeState.pendingRelayFrame = { text: payload, resolvers: [resolve] };
+      }
+      void pumpArduinoNativeWriteQueue();
+      return;
     }
+
+    // Hindari penumpukan PING_HB ganda di antrean
+    if (payload === 'PING_HB\n' && arduinoNativeState.pendingControlWrites.some((w) => w.text === 'PING_HB\n')) {
+      resolve(true);
+      return;
+    }
+
+    arduinoNativeState.pendingControlWrites.push({ text: payload, resolve });
+    void pumpArduinoNativeWriteQueue();
   });
 }
 
 async function closeAllNativeSerialPortsForExit() {
   arduinoNativeState.manualDisconnect = true;
+  arduinoNativeState.connectInProgress = false;
   clearArduinoReconnectTimer();
   await closeArduinoPortOnly();
   for (const ch of SCALE_CHANNELS) {
@@ -1800,8 +2036,8 @@ function setupArduinoNativeIpcHandlers() {
   }));
 
   ipcMain.handle('arduino:connect', async (_event, payload) => {
-    const { portName, baudRate } = payload || {};
-    return connectArduinoNative(portName || 'COM50', baudRate || 115200, false);
+    const { portName, baudRate, forceReconnect } = payload || {};
+    return connectArduinoNative(portName || 'COM50', baudRate || 115200, false, Boolean(forceReconnect));
   });
 
   ipcMain.handle('arduino:disconnect', async () => {

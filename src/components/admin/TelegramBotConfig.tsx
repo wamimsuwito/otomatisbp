@@ -39,7 +39,7 @@ interface TelegramBotConfigProps {
 }
 
 export const TelegramBotConfig: React.FC<TelegramBotConfigProps> = ({
-  operationMode = "SIMULASI",
+  operationMode = "PRODUKSI",
   airPressure = 0,
   onReturnToHmi,
 }) => {
@@ -189,7 +189,7 @@ export const TelegramBotConfig: React.FC<TelegramBotConfigProps> = ({
     dispatchSimulatedTelegramCommand(trimmed, "Admin Uji Coba");
     setFeedback({
       type: "info",
-      text: `Perintah uji "${trimmed}" dikirim ke HMI (${operationMode}). Kembali ke layar HMI untuk memantau Kompresor, Alarm 2s/2s, dan Konfirmasi Truk!`,
+      text: `Perintah uji "${trimmed}" dikirim ke HMI. Kembali ke layar HMI untuk memantau Kompresor, Alarm 2s/2s, dan Konfirmasi Truk!`,
     });
   };
 

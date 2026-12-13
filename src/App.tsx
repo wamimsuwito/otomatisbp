@@ -635,7 +635,7 @@ const ScadaDiagram = ({
   onManualDeviceToggle,
   airPressure = 0,
   setAirPressure,
-  operationMode = 'SIMULASI',
+  operationMode = 'PRODUKSI',
   multiStageInfo = null,
   todayProductionSummary = { operators: [], mutuTotals: [], grandTotalVolume: 0, totalBatches: 0 },
   todayDateLabel = '',
@@ -6877,9 +6877,8 @@ export default function App() {
   const [alarmMessage, setAlarmMessage] = useState<string | null>(null);
   const [configTrigger, setConfigTrigger] = useState(0);
 
-  const [operationMode, setOperationMode] = useState<'SIMULASI' | 'PRODUKSI'>(() => {
-    return (localStorage.getItem('operation_mode') || 'SIMULASI') as 'SIMULASI' | 'PRODUKSI';
-  });
+  // Setiap kali aplikasi terbuka (termasuk auto-start saat Windows booting), selalu mulai di mode Real / Produksi ("R")
+  const [operationMode, setOperationMode] = useState<'SIMULASI' | 'PRODUKSI'>('PRODUKSI');
 
   const operationModeRef = useRef<'SIMULASI' | 'PRODUKSI'>(operationMode);
 
@@ -8511,7 +8510,7 @@ export default function App() {
       isRunning: Boolean(cur.isRunning),
       isPaused: Boolean(cur.isPaused),
       productionState: String(cur.productionState || 'IDLE'),
-      operationMode: cur.operationMode,
+      operationMode: 'PRODUKSI',
       batchingMode: cur.batchingMode,
       recipeName: cur.recipeName || '',
       volume: Number(cur.activeVolume) || 0,
@@ -12539,7 +12538,7 @@ export default function App() {
         : '';
       const msg =
         `📊 STATUS PLANT (${batchingPlantName || batchingPlantCode})\n` +
-        `• Mode Operasi: ${operationModeRef.current}\n` +
+        `• Mode: ${batchingModeRef.current}\n` +
         `• Status: ${statusLine}\n` +
         `• Tekanan Kompresor: ${airPressureRef.current.toFixed(1)} PSI\n` +
         `• Silo Terakhir: ${activeSiloSemenRef.current || 'Silo 1'}\n` +
@@ -12824,14 +12823,14 @@ export default function App() {
         {
           id: 'TG-BEL-' + Math.random().toString(36).substring(7).toUpperCase(),
           timestamp: new Date(),
-          message: `[TELEGRAM BEL] Klakson ON 2 detik diminta oleh ${cmd.senderName} (${operationModeRef.current}).`,
+          message: `[TELEGRAM BEL] Klakson ON 2 detik diminta oleh ${cmd.senderName}.`,
           type: 'on',
         },
         ...l.slice(0, 48),
       ]);
       sendTelegramReply(
         cmd.chatId,
-        `🔔 Klakson dibunyikan selama 2 detik (${operationModeRef.current}).`,
+        `🔔 Klakson dibunyikan selama 2 detik.`,
         cmd.isLocalSimulation
       );
       return;
@@ -13012,14 +13011,14 @@ export default function App() {
         {
           id: 'TG-WRM-ST-' + Math.random().toString(36).substring(7).toUpperCase(),
           timestamp: new Date(),
-          message: `[TELEGRAM PEMANASAN] Dimulai oleh ${cmd.senderName} (${operationModeRef.current}). Alarm ON 5 dtk -> Mixer/Kompresor -> Konveyor Atas -> Konveyor Bawah (Total 3 menit).`,
+          message: `[TELEGRAM PEMANASAN] Dimulai oleh ${cmd.senderName}. Alarm ON 5 dtk -> Mixer/Kompresor -> Konveyor Atas -> Konveyor Bawah (Total 3 menit).`,
           type: 'info',
         },
         ...l,
       ]);
       sendTelegramReply(
         cmd.chatId,
-        `🔥 PEMANASAN MESIN DIMULAI (${operationModeRef.current})\n` +
+        `🔥 PEMANASAN MESIN DIMULAI\n` +
           `━━━━━━━━━━━━━━━━━━━━\n` +
           `1. Alarm peringatan ON 5 detik\n` +
           `2. Mixer & Kompresor ON (mulai hitungan 3 menit)\n` +
@@ -13069,14 +13068,14 @@ export default function App() {
         {
           id: 'TG-CLN-ST-' + Math.random().toString(36).substring(7).toUpperCase(),
           timestamp: new Date(),
-          message: `[TELEGRAM CUCI MIXER] Dimulai oleh ${cmd.senderName} (${operationModeRef.current}). Siklus otomatis 2x bilas air @ 400 liter.`,
+          message: `[TELEGRAM CUCI MIXER] Dimulai oleh ${cmd.senderName}. Siklus otomatis 2x bilas air @ 400 liter.`,
           type: 'info',
         },
         ...l,
       ]);
       sendTelegramReply(
         cmd.chatId,
-        `🧼 CUCI MIXER OTOMATIS DIMULAI (${operationModeRef.current})\n` +
+        `🧼 CUCI MIXER OTOMATIS DIMULAI\n` +
           `━━━━━━━━━━━━━━━━━━━━\n` +
           `• Alarm ON 5 dtk → Kompresor ON (tanpa cek PSI)\n` +
           `• Jeda 5 dtk → Mixer ON + Tutup Pintu 5 dtk → Jeda 30 dtk\n` +
@@ -13301,8 +13300,8 @@ export default function App() {
       : `⏱️ Mixing otomatis langsung dimulai setelah alarm peringatan (${nextPreStart.preWarningSec} detik) selesai tanpa menunggu indikator tekanan angin.\nKetik "batal" untuk membatalkan.`;
 
     const headerTitle = isMass
-      ? `🚛 PERINTAH PRODUKSI MASAL DITERIMA (${operationModeRef.current})`
-      : `⏳ PERINTAH DITERIMA (${operationModeRef.current})`;
+      ? `🚛 PERINTAH PRODUKSI MASAL DITERIMA`
+      : `⏳ PERINTAH DITERIMA`;
 
     const volumeSection = isMass
       ? massSummaryLine
@@ -19479,7 +19478,6 @@ export default function App() {
                       `🏁 PRODUKSI MASAL SELESAI 100%!\n` +
                       `━━━━━━━━━━━━━━━━━━━━\n` +
                       `• Plant: ${batchingPlantName || batchingPlantCode}\n` +
-                      `• Mode: ${operationModeRef.current}\n` +
                       `• Mutu: ${finishedTgOrder.recipeName} | Slump: ${formatPrintoutSlump(finishedTgOrder.slump)}\n` +
                       `• Truk Terakhir: Truk ${completedTruckNum}/${totalTrucks} (${finishedTgOrder.volume} m³) — Tiket dicetak\n` +
                       `• Total Terkirim: ${newCompletedVol} / ${massQ.totalVolume} m³ (${totalTrucks} truk selesai)\n` +
@@ -19493,7 +19491,6 @@ export default function App() {
                     `✅ PROSES LOADING SELESAI!\n` +
                     `━━━━━━━━━━━━━━━━━━━━\n` +
                     `• Plant: ${batchingPlantName || batchingPlantCode}\n` +
-                    `• Mode: ${operationModeRef.current}\n` +
                     `• Mutu: ${finishedTgOrder.recipeName}\n` +
                     `• Slump: ${formatPrintoutSlump(finishedTgOrder.slump)}\n` +
                     `• Volume: ${finishedTgOrder.volume} m³ (${finishedTgOrder.mixingCycles}x mixing)\n` +
@@ -21674,7 +21671,7 @@ export default function App() {
                   )}
                 </span>
                 <span className="text-slate-400">
-                  Pengirim: {telegramUtility.senderName} ({operationMode})
+                  Pengirim: {telegramUtility.senderName}
                 </span>
               </div>
               <div className="w-full h-2 rounded-full bg-slate-800 overflow-hidden">

@@ -1014,7 +1014,7 @@ const ReadOnlyPlantZoomModal: React.FC<ReadOnlyPlantZoomModalProps> = ({ plant, 
               <span>Hari Ini: <strong className="text-[#00ffd0]">{plant.todayVolumeM3.toLocaleString("id-ID", { maximumFractionDigits: 2 })} m³</strong> ({plant.todayBatchCount} Batch)</span>
               {live && (
                 <>
-                  <span>• Mode: <strong className="text-slate-200">{live.operationMode} / {live.batchingMode}</strong></span>
+                  <span>• Mode: <strong className="text-slate-200">{live.batchingMode}</strong></span>
                   <span>• Tahap: <strong className="text-cyan-300">{live.productionState}</strong></span>
                 </>
               )}

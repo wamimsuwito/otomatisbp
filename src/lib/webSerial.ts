@@ -206,8 +206,10 @@ class WebSerialManager {
         this.lastReceivedTime = Date.now();
         this.hasBootSynced = false;
         this.lastSentFrame = "";
+        // Pada mode Native Electron, heartbeat PING_HB & watchdog dijalankan langsung di Main Process (Node.js)
+        // agar kebal throttling browser dan tidak pernah putus palsu saat idle.
+        this.stopHeartbeat();
         if (!isSecondarySlaveWindow()) {
-          this.startHeartbeat();
           this.scheduleBootFlush();
         }
       } else if (nextStatus !== "CONNECTED" && prevStatus === "CONNECTED") {
@@ -423,14 +425,15 @@ class WebSerialManager {
       } catch {}
 
       try {
-        const res = await api.arduinoConnect(targetPort, targetBaud);
+        const shouldForceReopen = this.status === "RECONNECTING" || this.status === "ERROR";
+        const res = await api.arduinoConnect(targetPort, targetBaud, shouldForceReopen);
         if (res?.ok && res?.status === "CONNECTED") {
           this.setStatus("CONNECTED");
           this.lastReceivedTime = Date.now();
           this.hasBootSynced = false;
           this.lastSentFrame = "";
+          this.stopHeartbeat();
           if (!isSecondarySlaveWindow()) {
-            this.startHeartbeat();
             this.scheduleBootFlush();
           }
           this.isAttemptingConnection = false;
@@ -636,7 +639,18 @@ class WebSerialManager {
       );
       const api = getElectronApi();
       try {
-        await api?.arduinoConnect?.(this.activePortName, this.activeBaudRate);
+        const res = await api?.arduinoConnect?.(this.activePortName, this.activeBaudRate, true);
+        if (res?.status) {
+          this.setStatus(res.status as SerialStatus);
+        }
+        if (res?.ok && res?.status === "CONNECTED") {
+          this.lastReceivedTime = Date.now();
+          this.hasBootSynced = false;
+          this.lastSentFrame = "";
+          if (!isSecondarySlaveWindow()) {
+            this.scheduleBootFlush();
+          }
+        }
       } catch {}
       return;
     }
@@ -783,7 +797,9 @@ class WebSerialManager {
             this.pendingRelayFrame = null;
             const ok = await api.arduinoWrite(frameToWrite);
             if (!ok) {
-              throw new Error(`Write gagal pada ${this.activePortName}`);
+              // Main Process mengelola retry/auto-reconnect jika port benar-benar putus; jangan paksa deadlock di renderer
+              this.lastSentFrame = "";
+              continue;
             }
             if (this.logCallbacks.size > 0) {
               this.addLog(`TX USB Kontroler (${this.activePortName}) -> ${frameToWrite.trim()}`, "tx");
@@ -795,9 +811,6 @@ class WebSerialManager {
           if (ctrl) {
             const ok = await api.arduinoWrite(ctrl.text);
             ctrl.resolve(Boolean(ok));
-            if (!ok) {
-              throw new Error(`Write perintah gagal pada ${this.activePortName}`);
-            }
           }
         }
         return;
@@ -888,6 +901,8 @@ class WebSerialManager {
    */
   private startHeartbeat() {
     this.stopHeartbeat();
+    // Pada Native Electron, heartbeat & watchdog dijalankan langsung di Main Process (electron.cjs)
+    if (this.useNativeElectron) return;
     this.lastReceivedTime = Date.now();
 
     const onTick = async () => {

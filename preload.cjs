@@ -53,7 +53,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   selectSerialPort: (portId) => ipcRenderer.send('serial:select-port-response', portId),
   onSerialPortsAvailable: (callback) => subscribeChannel('serial:ports-available', callback),
   arduinoIsNativeSupported: () => ipcRenderer.invoke('arduino:is-native-supported'),
-  arduinoConnect: (portName, baudRate) => ipcRenderer.invoke('arduino:connect', { portName, baudRate }),
+  arduinoConnect: (portName, baudRate, forceReconnect = false) =>
+    ipcRenderer.invoke('arduino:connect', { portName, baudRate, forceReconnect: Boolean(forceReconnect) }),
   arduinoDisconnect: () => ipcRenderer.invoke('arduino:disconnect'),
   arduinoWrite: (text) => ipcRenderer.invoke('arduino:write', text),
   arduinoGetStatus: () => ipcRenderer.invoke('arduino:get-status'),

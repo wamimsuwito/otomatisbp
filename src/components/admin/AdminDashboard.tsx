@@ -174,7 +174,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   setWaitingHopperWaterDelay,
   waitingHopperWaterPrecharge = 40,
   setWaitingHopperWaterPrecharge,
-  operationMode = 'SIMULASI',
+  operationMode = 'PRODUKSI',
   setOperationMode,
   scaleCapacities,
   setScaleCapacities,
