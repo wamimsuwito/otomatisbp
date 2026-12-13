@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, ipcMain, screen, session, safeStorage, dialog, shell } = require('electron');
+const { app, BrowserWindow, Menu, ipcMain, screen, session, safeStorage, dialog, shell, powerSaveBlocker } = require('electron');
 const { execSync } = require('child_process');
 const path = require('path');
 const fs = require('fs');
@@ -8,6 +8,13 @@ const express = require('express');
 const http = require('http');
 const https = require('https');
 const WebSocket = require('ws');
+
+// Cegah Chromium/Electron memperlambat timer heartbeat USB Serial Arduino Mega saat jendela tidak fokus / tertutup jendela lain
+app.commandLine.appendSwitch('disable-renderer-backgrounding');
+app.commandLine.appendSwitch('disable-background-timer-throttling');
+app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
+
+let powerSaveBlockerId = null;
 
 if (process.platform === 'win32' && typeof app.setAppUserModelId === 'function') {
   app.setAppUserModelId('com.farikariauperkasa.lisabatchingplant');
@@ -22,7 +29,8 @@ localApp.use(express.json());
 localApp.use((req, res, next) => {
   res.header('Access-Control-Allow-Origin', '*');
   res.header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-  res.header('Access-Control-Allow-Headers', 'Content-Type');
+  res.header('Access-Control-Allow-Headers', 'Content-Type, Cache-Control, Pragma, Accept, Authorization, X-Requested-With');
+  res.header('Access-Control-Allow-Private-Network', 'true');
   if (req.method === 'OPTIONS') return res.sendStatus(204);
   next();
 });
@@ -75,9 +83,20 @@ let latestPlantState = {
   isAuto: false,
   isRunning: false,
   isPaused: false,
+  isPowerOn: false,
   batchingMode: 'MANUAL',
+  batchingPlantMode: 'SYSTEM_1',
   operationMode: 'SIMULASI',
   productionState: 'IDLE',
+  semiAutoDosing: {
+    pasir1: false,
+    pasir2: false,
+    batu1: false,
+    batu2: false,
+    semen: false,
+    air: false,
+    admix: false
+  },
   hardwareButtons: {}
 };
 
@@ -161,9 +180,58 @@ function broadcastStateToWsClients(states) {
   });
 }
 
+// Safety Watchdog untuk Android / Tablet LAN:
+// Jika koneksi Wi-Fi putus mendadak saat operator menahan tombol momentary (Pasir, Batu, Pintu Mixer, Klakson),
+// server otomatis mengirim perintah OFF agar gate/pintu tidak nyangkut terbuka.
+const ALWAYS_HOLD_DEVICE_KEYS = new Set(['mixerDoorOpen', 'mixerDoorClose', 'klakson']);
+const MANUAL_HOLD_DEVICE_KEYS = new Set(['pasir1', 'pasir2', 'batu1', 'batu2']);
+
+function dispatchRemoteActionToHmi(actionPayload, excludeWs = null) {
+  const raw = JSON.stringify(actionPayload);
+  let deliveredViaWs = false;
+  localClients.forEach((c) => {
+    if (c !== excludeWs && c._isHmiHost && c.readyState === WebSocket.OPEN) {
+      try {
+        c.send(raw);
+        deliveredViaWs = true;
+      } catch (e) {}
+    }
+  });
+  if (!deliveredViaWs) {
+    sendToWindow(mainWindow, 'hmi:remote-action', actionPayload);
+  }
+}
+
+function releaseClientHeldMomentaryKeys(ws) {
+  if (!ws || ws._isHmiHost || !ws._heldMomentaryKeys || ws._heldMomentaryKeys.size === 0) {
+    return;
+  }
+  const keysToRelease = Array.from(ws._heldMomentaryKeys);
+  ws._heldMomentaryKeys.clear();
+  for (const deviceKey of keysToRelease) {
+    dispatchRemoteActionToHmi(
+      {
+        type: 'TOGGLE_DEVICE',
+        deviceKey,
+        valForce: false,
+        _safetyAutoRelease: true
+      },
+      ws
+    );
+  }
+}
+
 localWss.on('connection', (ws) => {
   ws._isHmiHost = false;
+  ws._isAlive = true;
+  ws._lastActivity = Date.now();
+  ws._heldMomentaryKeys = new Set();
   localClients.push(ws);
+
+  ws.on('pong', () => {
+    ws._isAlive = true;
+    ws._lastActivity = Date.now();
+  });
 
   // Kirim state cache terbaru seketika agar HP Android / Tablet langsung sinkron saat konek
   try {
@@ -179,14 +247,71 @@ localWss.on('connection', (ws) => {
 
   ws.on('message', (message) => {
     try {
+      ws._isAlive = true;
+      ws._lastActivity = Date.now();
+
       const raw = message.toString();
       const data = JSON.parse(raw);
+
+      // Balas heartbeat PING langsung dengan PONG ringan agar tidak memicu broadcast storm
+      if (data.type === 'PING') {
+        try {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'PONG', timestamp: Date.now() }));
+          }
+        } catch (e) {}
+        return;
+      }
+
+      // Balas REQUEST_STATE segera dengan cache terbaru + minta snapshot fresh dari HMI utama
+      if (data.type === 'REQUEST_STATE') {
+        try {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'STATE_UPDATE', states: latestPlantState }));
+          }
+        } catch (e) {}
+      }
 
       // Catat client HMI utama yang mengirim STATE_UPDATE & simpan state terbaru
       if (data.type === 'STATE_UPDATE' && data.states && typeof data.states === 'object') {
         ws._isHmiHost = true;
         latestPlantState = { ...latestPlantState, ...data.states };
         sendToWindow(adminStickyWindow, 'hmi:state-updated', latestPlantState);
+      }
+
+      // Lacak tombol hold/momentary milik client remote (Android/Tablet) untuk safety auto-OFF jika Wi-Fi putus
+      if (!ws._isHmiHost) {
+        if (data.type === 'TOGGLE_DEVICE' && typeof data.deviceKey === 'string') {
+          const isAlwaysHold = ALWAYS_HOLD_DEVICE_KEYS.has(data.deviceKey);
+          const isManualHold =
+            MANUAL_HOLD_DEVICE_KEYS.has(data.deviceKey) &&
+            latestPlantState.batchingMode !== 'SEMI_AUTO';
+          if (isAlwaysHold || isManualHold) {
+            if (data.valForce === true) {
+              ws._heldMomentaryKeys.add(data.deviceKey);
+            } else if (data.valForce === false) {
+              ws._heldMomentaryKeys.delete(data.deviceKey);
+            }
+          }
+        } else if (data.type === 'MIXER_DOOR_OPEN') {
+          const pressed =
+            data.valForce !== undefined
+              ? Boolean(data.valForce)
+              : data.active !== undefined
+                ? Boolean(data.active)
+                : Boolean(data.pressed ?? true);
+          if (pressed) ws._heldMomentaryKeys.add('mixerDoorOpen');
+          else ws._heldMomentaryKeys.delete('mixerDoorOpen');
+        } else if (data.type === 'MIXER_DOOR_CLOSE') {
+          const pressed =
+            data.valForce !== undefined
+              ? Boolean(data.valForce)
+              : data.active !== undefined
+                ? Boolean(data.active)
+                : Boolean(data.pressed ?? true);
+          if (pressed) ws._heldMomentaryKeys.add('mixerDoorClose');
+          else ws._heldMomentaryKeys.delete('mixerDoorClose');
+        }
       }
 
       // Deteksi input hardware / tombol panel via bridge WebSocket lokal
@@ -210,6 +335,8 @@ localWss.on('connection', (ws) => {
         'RESUME_BATCH',
         'SET_BATCHING_MODE',
         'TOGGLE_DEVICE',
+        'MIXER_DOOR_OPEN',
+        'MIXER_DOOR_CLOSE',
         'UPDATE_BATCH_CONFIG',
         'UPDATE_BATCH_CUSTOMER'
       ].includes(data.type);
@@ -224,11 +351,37 @@ localWss.on('connection', (ws) => {
   });
 
   ws.on('close', () => {
+    releaseClientHeldMomentaryKeys(ws);
     localClients = localClients.filter((c) => c !== ws);
   });
 
-  ws.on('error', () => {});
+  ws.on('error', () => {
+    releaseClientHeldMomentaryKeys(ws);
+  });
 });
+
+// Sweep koneksi Android/Tablet LAN tiap 5 detik untuk mendeteksi Wi-Fi putus mendadak & auto-OFF tombol hold
+const wsHeartbeatInterval = setInterval(() => {
+  localClients.forEach((ws) => {
+    if (ws._isHmiHost || ws.readyState !== WebSocket.OPEN) return;
+    if (ws._isAlive === false) {
+      releaseClientHeldMomentaryKeys(ws);
+      try {
+        ws.terminate();
+      } catch (e) {}
+      return;
+    }
+    ws._isAlive = false;
+    try {
+      ws.ping();
+    } catch (e) {
+      releaseClientHeldMomentaryKeys(ws);
+    }
+  });
+}, 5000);
+if (typeof wsHeartbeatInterval.unref === 'function') {
+  wsHeartbeatInterval.unref();
+}
 
 const builtDistPath = path.join(__dirname, 'dist');
 localApp.use(express.static(builtDistPath));
@@ -240,6 +393,11 @@ localApp.get('/api/health', (_req, res) => {
     port: 3001,
     wsClients: localClients.length,
     hmiConnected: hasActiveHmiWsHost() || !!mainWindow,
+    batchingPlantCode: latestPlantState.batchingPlantCode || 'PKU-BP#1',
+    batchingPlantName: latestPlantState.batchingPlantName || 'BATCHING PLANT',
+    batchingMode: latestPlantState.batchingMode || 'MANUAL',
+    batchingPlantMode: latestPlantState.batchingPlantMode || 'SYSTEM_1',
+    isPowerOn: Boolean(latestPlantState.isPowerOn),
     timestamp: Date.now()
   });
 });
@@ -392,6 +550,7 @@ function createMainWindow() {
     webPreferences: {
       nodeIntegration: false,
       contextIsolation: true,
+      backgroundThrottling: false,
       preload: path.join(__dirname, 'preload.cjs')
     },
     backgroundColor: '#070b13',
@@ -460,6 +619,7 @@ function createMimicWindow() {
     webPreferences: {
       nodeIntegration: false,
       contextIsolation: true,
+      backgroundThrottling: false,
       preload: path.join(__dirname, 'preload.cjs')
     },
     backgroundColor: '#1e293b',
@@ -587,12 +747,12 @@ ipcMain.on('hardware:button-event', (_event, hardwarePayload) => {
   handleHardwareInputSignal(hardwarePayload, 'arduino-usb');
 });
 
-// Pilihan USB Serial Port untuk Arduino Mega 2560 di Electron
-let preferredSerialPortName = '';
+// Pilihan USB Serial Port untuk Arduino Mega 2560 di Electron (default COM50)
+let preferredSerialPortName = 'COM50';
 let pendingSerialPortCallback = null;
 
 ipcMain.on('serial:set-preferred-port', (_event, portName) => {
-  preferredSerialPortName = typeof portName === 'string' ? portName.trim() : '';
+  preferredSerialPortName = typeof portName === 'string' && portName.trim() ? portName.trim() : 'COM50';
 });
 
 ipcMain.on('serial:select-port-response', (_event, portId) => {
@@ -723,7 +883,10 @@ ipcMain.on('open-devtools', (event) => {
   }
 });
 
-ipcMain.on('restart-app', () => {
+ipcMain.on('restart-app', async () => {
+  try {
+    await closeAllNativeSerialPortsForExit();
+  } catch {}
   app.relaunch();
   app.exit(0);
 });
@@ -732,7 +895,7 @@ ipcMain.on('shutdown-app', () => {
   app.quit();
 });
 
-// Silent Printout langsung ke Default Printer komputer (tanpa dialog & tanpa preview)
+// Silent Printout langsung ke Default Printer komputer (khusus Continous Form Setengah A4 / 5.5 inch, Monokrom Pekat Dot Matrix)
 ipcMain.handle('print:silent-ticket', async (_event, htmlContent) => {
   if (typeof htmlContent !== 'string' || !htmlContent.trim()) {
     return { ok: false, error: 'Konten tiket cetak kosong.' };
@@ -740,10 +903,11 @@ ipcMain.handle('print:silent-ticket', async (_event, htmlContent) => {
 
   let printWin = null;
   try {
+    // 210mm x 139.7mm (Setengah A4 / Continuous Paper 9.5" x 5.5") pada 96 DPI ≈ 794 x 528 px
     printWin = new BrowserWindow({
       show: false,
       width: 794,
-      height: 1123,
+      height: 528,
       backgroundColor: '#ffffff',
       webPreferences: {
         nodeIntegration: false,
@@ -753,27 +917,41 @@ ipcMain.handle('print:silent-ticket', async (_event, htmlContent) => {
     });
 
     await printWin.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(htmlContent)}`);
-    await new Promise((resolve) => setTimeout(resolve, 180));
+    await new Promise((resolve) => setTimeout(resolve, 200));
 
-    const printResult = await new Promise((resolve) => {
-      if (!printWin || printWin.isDestroyed()) {
-        resolve({ ok: false, error: 'Jendela cetak tertutup sebelum selesai.' });
-        return;
-      }
-      printWin.webContents.print(
-        {
+    const runPrint = (useCustomPageSize) =>
+      new Promise((resolve) => {
+        if (!printWin || printWin.isDestroyed()) {
+          resolve({ ok: false, error: 'Jendela cetak tertutup sebelum selesai.' });
+          return;
+        }
+        const printOptions = {
           silent: true,
-          printBackground: true,
-          margins: { marginType: 'default' }
-        },
-        (success, failureReason) => {
+          printBackground: false, // Hindari dither/arsiran abu-abu yang bikin pita dot matrix pudar
+          color: false, // Paksa monokrom 1-bit agar printer dot matrix memukul hitam pekat penuh (#000000)
+          margins: { marginType: 'none' }, // Margin diatur presisi via CSS @page agar muat 1 lembar 5.5 inch
+          ...(useCustomPageSize
+            ? {
+                pageSize: {
+                  width: 210000, // 210 mm dalam mikron
+                  height: 139700 // 139.7 mm = tepat 5.5 inch (setengah A4 / continuous form)
+                }
+              }
+            : {})
+        };
+        printWin.webContents.print(printOptions, (success, failureReason) => {
           resolve({
             ok: Boolean(success),
             error: success ? null : (failureReason || 'Gagal mengirim perintah cetak ke default printer.')
           });
-        }
-      );
-    });
+        });
+      });
+
+    // Coba dengan ukuran kertas eksplisit 210mm x 139.7mm (5.5 inch); jika driver printer menolak custom pageSize, fallback otomatis tanpa pageSize
+    let printResult = await runPrint(true);
+    if (!printResult.ok) {
+      printResult = await runPrint(false);
+    }
 
     return printResult;
   } catch (err) {
@@ -1328,6 +1506,318 @@ function setupScaleIndicatorIpcHandlers() {
 }
 
 // ============================================================================
+// 5B. NATIVE SERIALPORT MANAGER - ARDUINO MEGA 2560 KONTROLER (AUTO COM50)
+// ============================================================================
+const arduinoNativeState = {
+  portInstance: null,
+  portName: 'COM50',
+  baudRate: 115200,
+  buffer: '',
+  status: 'DISCONNECTED', // DISCONNECTED | CONNECTING | CONNECTED | RECONNECTING | ERROR
+  error: null,
+  manualDisconnect: false,
+  reconnectTimer: null
+};
+
+function getArduinoNativeSnapshot() {
+  return {
+    nativeSupported: Boolean(SerialPortClass),
+    status: arduinoNativeState.status,
+    portName: arduinoNativeState.portName,
+    baudRate: arduinoNativeState.baudRate,
+    error: arduinoNativeState.error
+  };
+}
+
+function broadcastArduinoStatus() {
+  broadcastToAllWindows('arduino:status-update', getArduinoNativeSnapshot());
+}
+
+function broadcastArduinoLog(message, type = 'info') {
+  broadcastToAllWindows('arduino:log', {
+    message,
+    type,
+    portName: arduinoNativeState.portName
+  });
+}
+
+function clearArduinoReconnectTimer() {
+  if (arduinoNativeState.reconnectTimer) {
+    clearTimeout(arduinoNativeState.reconnectTimer);
+    arduinoNativeState.reconnectTimer = null;
+  }
+}
+
+function closeArduinoPortOnly() {
+  return new Promise((resolve) => {
+    const portObj = arduinoNativeState.portInstance;
+    arduinoNativeState.portInstance = null;
+    arduinoNativeState.buffer = '';
+    if (!portObj) {
+      resolve();
+      return;
+    }
+    let settled = false;
+    const done = () => {
+      if (!settled) {
+        settled = true;
+        resolve();
+      }
+    };
+    const safetyTimer = setTimeout(done, 800);
+    try {
+      portObj.removeAllListeners();
+      if (portObj.isOpen) {
+        portObj.close(() => {
+          clearTimeout(safetyTimer);
+          done();
+        });
+      } else {
+        clearTimeout(safetyTimer);
+        done();
+      }
+    } catch {
+      clearTimeout(safetyTimer);
+      done();
+    }
+  });
+}
+
+function scheduleArduinoReconnect(delayMs = 2000) {
+  if (arduinoNativeState.manualDisconnect) return;
+  if (!arduinoNativeState.portName || arduinoNativeState.portName.toUpperCase() === 'DISCONNECTED') return;
+  if (arduinoNativeState.reconnectTimer) return;
+
+  arduinoNativeState.reconnectTimer = setTimeout(() => {
+    arduinoNativeState.reconnectTimer = null;
+    if (arduinoNativeState.manualDisconnect) return;
+    if (arduinoNativeState.status === 'CONNECTED') return;
+    void connectArduinoNative(arduinoNativeState.portName, arduinoNativeState.baudRate, true);
+  }, delayMs);
+}
+
+async function disconnectArduinoNative() {
+  arduinoNativeState.manualDisconnect = true;
+  clearArduinoReconnectTimer();
+  await closeArduinoPortOnly();
+  arduinoNativeState.status = 'DISCONNECTED';
+  arduinoNativeState.error = null;
+  broadcastArduinoStatus();
+  broadcastArduinoLog(`Port ${arduinoNativeState.portName} diputus atas permintaan operator.`, 'warning');
+  return getArduinoNativeSnapshot();
+}
+
+async function connectArduinoNative(portNameInput, baudRateInput, isAutoRetry = false) {
+  if (!SerialPortClass) {
+    return {
+      nativeSupported: false,
+      ok: false,
+      status: 'ERROR',
+      portName: portNameInput || 'COM50',
+      baudRate: Number(baudRateInput) || 115200,
+      error: serialPortLoadError || 'Modul serialport native tidak tersedia.'
+    };
+  }
+
+  const targetPort = String(portNameInput || arduinoNativeState.portName || 'COM50').trim() || 'COM50';
+  const targetBaud = parseInt(String(baudRateInput || arduinoNativeState.baudRate || 115200), 10) || 115200;
+
+  if (targetPort.toUpperCase() === 'DISCONNECTED') {
+    await disconnectArduinoNative();
+    return { ...getArduinoNativeSnapshot(), ok: false };
+  }
+
+  // Jika sudah tersambung pada port & baud yang sama, jangan reset koneksi Arduino
+  if (
+    arduinoNativeState.status === 'CONNECTED' &&
+    arduinoNativeState.portInstance &&
+    arduinoNativeState.portInstance.isOpen &&
+    arduinoNativeState.portName.toUpperCase() === targetPort.toUpperCase() &&
+    arduinoNativeState.baudRate === targetBaud
+  ) {
+    return { ...getArduinoNativeSnapshot(), ok: true };
+  }
+
+  arduinoNativeState.manualDisconnect = false;
+  arduinoNativeState.portName = targetPort;
+  arduinoNativeState.baudRate = targetBaud;
+  preferredSerialPortName = targetPort;
+  clearArduinoReconnectTimer();
+
+  await closeArduinoPortOnly();
+
+  arduinoNativeState.status = isAutoRetry ? 'RECONNECTING' : 'CONNECTING';
+  arduinoNativeState.error = null;
+  broadcastArduinoStatus();
+  broadcastArduinoLog(
+    isAutoRetry
+      ? `Mencoba menyambung ulang ke Arduino pada ${targetPort} (${targetBaud} bps)...`
+      : `Membuka koneksi langsung ke Arduino pada ${targetPort} (${targetBaud} bps)...`,
+    'info'
+  );
+
+  return new Promise((resolve) => {
+    try {
+      const sp = new SerialPortClass({
+        path: targetPort,
+        baudRate: targetBaud,
+        dataBits: 8,
+        parity: 'none',
+        stopBits: 1,
+        autoOpen: false
+      });
+
+      arduinoNativeState.portInstance = sp;
+      arduinoNativeState.buffer = '';
+
+      sp.on('data', (chunk) => {
+        if (arduinoNativeState.portInstance !== sp) return;
+        const text = Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk || '');
+        arduinoNativeState.buffer += text;
+        if (arduinoNativeState.buffer.length > 4096) {
+          arduinoNativeState.buffer = arduinoNativeState.buffer.slice(-1024);
+        }
+        const lines = arduinoNativeState.buffer.split(/\r?\n/);
+        arduinoNativeState.buffer = lines.pop() || '';
+        for (const rawLine of lines) {
+          const cleaned = rawLine.trim();
+          if (cleaned.length > 0) {
+            broadcastToAllWindows('arduino:rx-line', cleaned);
+          }
+        }
+      });
+
+      sp.on('error', (err) => {
+        if (arduinoNativeState.portInstance !== sp) return;
+        const msg = err?.message || String(err);
+        arduinoNativeState.error = msg;
+        if (!arduinoNativeState.manualDisconnect) {
+          arduinoNativeState.status = 'RECONNECTING';
+          broadcastArduinoStatus();
+          broadcastArduinoLog(`Gangguan pada ${targetPort}: ${msg}. Menjadwalkan reconnect otomatis...`, 'warning');
+          void closeArduinoPortOnly().then(() => scheduleArduinoReconnect(1500));
+        }
+      });
+
+      sp.on('close', () => {
+        if (arduinoNativeState.portInstance !== sp) return;
+        arduinoNativeState.portInstance = null;
+        if (!arduinoNativeState.manualDisconnect) {
+          arduinoNativeState.status = 'RECONNECTING';
+          broadcastArduinoStatus();
+          broadcastArduinoLog(`Koneksi ${targetPort} terputus. Reconnect otomatis dalam 1.5 detik...`, 'warning');
+          scheduleArduinoReconnect(1500);
+        } else {
+          arduinoNativeState.status = 'DISCONNECTED';
+          broadcastArduinoStatus();
+        }
+      });
+
+      sp.open((openErr) => {
+        if (arduinoNativeState.portInstance !== sp) {
+          try {
+            if (sp.isOpen) sp.close();
+          } catch {}
+          resolve({ ...getArduinoNativeSnapshot(), ok: false });
+          return;
+        }
+
+        if (openErr) {
+          const msg = openErr.message || String(openErr);
+          arduinoNativeState.portInstance = null;
+          arduinoNativeState.error = msg;
+          if (!arduinoNativeState.manualDisconnect) {
+            arduinoNativeState.status = 'RECONNECTING';
+            broadcastArduinoStatus();
+            broadcastArduinoLog(`${targetPort} belum tersedia (${msg}). Mencoba ulang otomatis setiap 2 detik...`, 'warning');
+            scheduleArduinoReconnect(2000);
+          } else {
+            arduinoNativeState.status = 'DISCONNECTED';
+            broadcastArduinoStatus();
+          }
+          resolve({ ...getArduinoNativeSnapshot(), ok: false });
+          return;
+        }
+
+        arduinoNativeState.status = 'CONNECTED';
+        arduinoNativeState.error = null;
+        broadcastArduinoStatus();
+        broadcastArduinoLog(`USB SERIAL TERHUBUNG LANGSUNG KE ARDUINO (${targetPort} @ ${targetBaud} bps)!`, 'success');
+        resolve({ ...getArduinoNativeSnapshot(), ok: true });
+      });
+    } catch (err) {
+      const msg = err?.message || String(err);
+      arduinoNativeState.portInstance = null;
+      arduinoNativeState.error = msg;
+      arduinoNativeState.status = arduinoNativeState.manualDisconnect ? 'DISCONNECTED' : 'RECONNECTING';
+      broadcastArduinoStatus();
+      broadcastArduinoLog(`Gagal inisialisasi ${targetPort}: ${msg}`, 'error');
+      if (!arduinoNativeState.manualDisconnect) {
+        scheduleArduinoReconnect(2000);
+      }
+      resolve({ ...getArduinoNativeSnapshot(), ok: false });
+    }
+  });
+}
+
+function writeArduinoNative(text) {
+  return new Promise((resolve) => {
+    const sp = arduinoNativeState.portInstance;
+    if (!sp || !sp.isOpen || arduinoNativeState.status !== 'CONNECTED') {
+      resolve(false);
+      return;
+    }
+    try {
+      sp.write(String(text), 'utf8', (err) => {
+        if (err) {
+          console.error('[Arduino Native] Write error:', err?.message || err);
+          resolve(false);
+          return;
+        }
+        resolve(true);
+      });
+    } catch (err) {
+      console.error('[Arduino Native] Write exception:', err?.message || err);
+      resolve(false);
+    }
+  });
+}
+
+async function closeAllNativeSerialPortsForExit() {
+  arduinoNativeState.manualDisconnect = true;
+  clearArduinoReconnectTimer();
+  await closeArduinoPortOnly();
+  for (const ch of SCALE_CHANNELS) {
+    scaleConnections[ch].manualDisconnect = true;
+    await closeScalePortOnly(scaleConnections[ch]);
+  }
+}
+
+function setupArduinoNativeIpcHandlers() {
+  ipcMain.handle('arduino:is-native-supported', () => ({
+    supported: Boolean(SerialPortClass),
+    error: serialPortLoadError
+  }));
+
+  ipcMain.handle('arduino:connect', async (_event, payload) => {
+    const { portName, baudRate } = payload || {};
+    return connectArduinoNative(portName || 'COM50', baudRate || 115200, false);
+  });
+
+  ipcMain.handle('arduino:disconnect', async () => {
+    return disconnectArduinoNative();
+  });
+
+  ipcMain.handle('arduino:write', async (_event, text) => {
+    return writeArduinoNative(text);
+  });
+
+  ipcMain.handle('arduino:get-status', () => {
+    return getArduinoNativeSnapshot();
+  });
+}
+
+// ============================================================================
 // 6. FIREBASE FIRESTORE CLOUD MONITORING SYNC ENGINE (DESKTOP HMI -> ANDROID)
 //    Menulis langsung ke Firestore Named Database menggunakan Google OAuth2
 //    Service Account JWT (Node built-in crypto + https, tanpa dependency berat)
@@ -1752,6 +2242,16 @@ async function pushPlantSnapshotToFirestore(snapshot) {
   try {
     const accessToken = await getGoogleOAuthAccessToken();
 
+    const dailyReportJsonStr =
+      typeof snapshot?.dailyReportJson === 'string' && snapshot.dailyReportJson.trim()
+        ? snapshot.dailyReportJson.trim().slice(0, 28000)
+        : '';
+
+    const liveMirrorJsonStr =
+      typeof snapshot?.liveMirrorJson === 'string' && snapshot.liveMirrorJson.trim()
+        ? snapshot.liveMirrorJson.trim().slice(0, 6000)
+        : '';
+
     const liveFields = {
       branchName: { stringValue: branchName },
       bpCodeFull: { stringValue: bpCodeFull },
@@ -1762,7 +2262,9 @@ async function pushPlantSnapshotToFirestore(snapshot) {
       todayBatchCount: { integerValue: String(todayBatchCount) },
       currentConcreteGrade: { stringValue: currentConcreteGrade },
       status: { stringValue: statusStr },
-      lastUpdatedMillis: { integerValue: String(lastUpdatedMillis) }
+      lastUpdatedMillis: { integerValue: String(lastUpdatedMillis) },
+      ...(dailyReportJsonStr ? { dailyReportJson: { stringValue: dailyReportJsonStr } } : {}),
+      ...(liveMirrorJsonStr ? { liveMirrorJson: { stringValue: liveMirrorJsonStr } } : {})
     };
 
     const historyFields = {
@@ -1772,7 +2274,8 @@ async function pushPlantSnapshotToFirestore(snapshot) {
       bpLabel: { stringValue: bpLabel },
       totalVolumeM3: { doubleValue: todayVolumeM3 },
       totalBatchCount: { integerValue: String(todayBatchCount) },
-      lastUpdatedMillis: { integerValue: String(lastUpdatedMillis) }
+      lastUpdatedMillis: { integerValue: String(lastUpdatedMillis) },
+      ...(dailyReportJsonStr ? { dailyReportJson: { stringValue: dailyReportJsonStr } } : {})
     };
 
     await Promise.all([
@@ -1883,6 +2386,138 @@ function setupCloudSyncIpcHandlers() {
 
   ipcMain.handle('cloudSync:push-snapshot', async (_event, snapshot) => {
     return pushPlantSnapshotToFirestore(snapshot);
+  });
+
+  ipcMain.handle('cloudSync:fetch-branch-daily-reports', async (_event, payload) => {
+    if (!cloudSyncState.credentials) {
+      return { ok: false, items: [], error: 'Kunci Service Account Firebase belum terpasang.' };
+    }
+    try {
+      const targetBranch = String(payload?.branchName || '').trim().toUpperCase();
+      const targetDate = String(payload?.productionDate || '').trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(targetDate)) {
+        return { ok: false, items: [], error: 'Format tanggal tidak valid (YYYY-MM-DD).' };
+      }
+
+      const accessToken = await getGoogleOAuthAccessToken();
+      const safeProject = encodeURIComponent(cloudSyncState.projectId);
+      const safeDatabase = encodeURIComponent(cloudSyncState.databaseId);
+      const reqPath = `/v1/projects/${safeProject}/databases/${safeDatabase}/documents:runQuery`;
+      const queryBody = JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId: 'plant_daily_history' }],
+          where: {
+            fieldFilter: {
+              field: { fieldPath: 'productionDate' },
+              op: 'EQUAL',
+              value: { stringValue: targetDate }
+            }
+          }
+        }
+      });
+
+      const { data } = await httpsJsonRequest({
+        hostname: FIRESTORE_API_HOST,
+        path: reqPath,
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+          'Content-Length': Buffer.byteLength(queryBody)
+        },
+        body: queryBody
+      });
+
+      const rows = Array.isArray(data) ? data : [];
+      const items = [];
+      for (const row of rows) {
+        const doc = row?.document;
+        if (!doc || !doc.fields) continue;
+        const f = doc.fields;
+        const branch = String(f.branchName?.stringValue || '').trim().toUpperCase();
+        if (targetBranch && branch !== targetBranch) continue;
+        const docNameParts = String(doc.name || '').split('/');
+        const docId = docNameParts[docNameParts.length - 1] || '';
+        items.push({
+          docId,
+          branchName: branch,
+          bpCodeFull: String(f.bpCodeFull?.stringValue || '').trim().toUpperCase(),
+          bpLabel: String(f.bpLabel?.stringValue || '').trim().toUpperCase(),
+          productionDate: String(f.productionDate?.stringValue || targetDate),
+          totalVolumeM3: Number(f.totalVolumeM3?.doubleValue ?? f.totalVolumeM3?.integerValue ?? 0) || 0,
+          totalBatchCount: Number(f.totalBatchCount?.integerValue ?? f.totalBatchCount?.doubleValue ?? 0) || 0,
+          lastUpdatedMillis: Number(f.lastUpdatedMillis?.integerValue ?? 0) || 0,
+          dailyReportJson: f.dailyReportJson?.stringValue || undefined
+        });
+      }
+
+      items.sort((a, b) => a.bpLabel.localeCompare(b.bpLabel, 'id', { numeric: true }));
+      return { ok: true, items };
+    } catch (err) {
+      return { ok: false, items: [], error: err?.message || String(err) };
+    }
+  });
+
+  ipcMain.handle('cloudSync:fetch-all-live-plants', async () => {
+    if (!cloudSyncState.credentials) {
+      return { ok: false, items: [], error: 'Kunci Service Account Firebase belum terpasang.' };
+    }
+    try {
+      const accessToken = await getGoogleOAuthAccessToken();
+      const safeProject = encodeURIComponent(cloudSyncState.projectId);
+      const safeDatabase = encodeURIComponent(cloudSyncState.databaseId);
+      const reqPath = `/v1/projects/${safeProject}/databases/${safeDatabase}/documents/plant_live_status?pageSize=100`;
+
+      const { data } = await httpsJsonRequest({
+        hostname: FIRESTORE_API_HOST,
+        path: reqPath,
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${accessToken}`
+        }
+      });
+
+      const docs = Array.isArray(data?.documents) ? data.documents : [];
+      const items = [];
+      for (const doc of docs) {
+        if (!doc || !doc.fields) continue;
+        const f = doc.fields;
+        const docNameParts = String(doc.name || '').split('/');
+        const docId = docNameParts[docNameParts.length - 1] || '';
+        const branchName = String(f.branchName?.stringValue || 'CABANG').trim().toUpperCase();
+        const bpCodeFull = String(f.bpCodeFull?.stringValue || docId).trim().toUpperCase();
+        const bpLabel = String(f.bpLabel?.stringValue || bpCodeFull.slice(-4)).trim().toUpperCase();
+        const bpFullName = String(f.bpFullName?.stringValue || bpCodeFull).trim().toUpperCase();
+        items.push({
+          docId,
+          branchName,
+          bpCodeFull,
+          bpLabel,
+          bpFullName,
+          productionDate: String(f.productionDate?.stringValue || ''),
+          todayVolumeM3: Number(f.todayVolumeM3?.doubleValue ?? f.todayVolumeM3?.integerValue ?? 0) || 0,
+          todayBatchCount: Number(f.todayBatchCount?.integerValue ?? f.todayBatchCount?.doubleValue ?? 0) || 0,
+          currentConcreteGrade: String(f.currentConcreteGrade?.stringValue || '').trim(),
+          status: String(f.status?.stringValue || 'IDLE').toUpperCase() === 'ACTIVE' ? 'ACTIVE' : 'IDLE',
+          lastUpdatedMillis: Number(f.lastUpdatedMillis?.integerValue ?? 0) || 0,
+          dailyReportJson: f.dailyReportJson?.stringValue || undefined,
+          liveMirrorJson: f.liveMirrorJson?.stringValue || undefined
+        });
+      }
+
+      items.sort((a, b) => {
+        const cmpBranch = a.branchName.localeCompare(b.branchName, 'id', { numeric: true });
+        if (cmpBranch !== 0) return cmpBranch;
+        return a.bpLabel.localeCompare(b.bpLabel, 'id', { numeric: true });
+      });
+      return { ok: true, items };
+    } catch (err) {
+      const errMsg = err?.message || String(err);
+      if (/401|403|invalid_grant/i.test(errMsg)) {
+        cloudSyncState.tokenCache = { accessToken: null, expiresAt: 0 };
+      }
+      return { ok: false, items: [], error: errMsg };
+    }
   });
 }
 
@@ -2765,6 +3400,7 @@ const DEFAULT_TELEGRAM_CONFIG = {
   botToken: '',
   botUsername: '',
   whitelist: [],
+  requirePressureSensor: false,
   minPressurePsi: 60,
   preWarningSec: 8,
   compressorTimeoutMin: 5,
@@ -2820,6 +3456,7 @@ function sanitizeTelegramConfig(input) {
     botToken: String(src.botToken || '').trim(),
     botUsername: String(src.botUsername || '').trim(),
     whitelist: cleanWhitelist,
+    requirePressureSensor: Boolean(src.requirePressureSensor),
     minPressurePsi: clampNum(src.minPressurePsi, 10, 150, 60),
     preWarningSec: clampNum(src.preWarningSec, 0, 60, 8),
     compressorTimeoutMin: clampNum(src.compressorTimeoutMin, 1, 30, 5),
@@ -2861,6 +3498,7 @@ function saveTelegramConfigToDisk(nextCfg) {
     enabled: clean.enabled,
     botUsername: clean.botUsername,
     whitelist: clean.whitelist,
+    requirePressureSensor: clean.requirePressureSensor,
     minPressurePsi: clean.minPressurePsi,
     preWarningSec: clean.preWarningSec,
     compressorTimeoutMin: clean.compressorTimeoutMin,
@@ -3082,6 +3720,10 @@ async function handleIncomingTelegramUpdate(update) {
       `Contoh perintah:\n` +
       `• loading k225 slump 10 volume 5m3 silo 2 d1\n` +
       `• k225 5 slump 10 (atau tambah d1/d2 / silo 2)\n` +
+      `• masal k225 vol 30m3 slump 12 @6 (produksi masal otomatis)\n` +
+      `• produksi saat ini / produksi kemarin (rekap kubikasi semua plant cabang)\n` +
+      `• stok silo 1? / stok semen (cek stok semen silo)\n` +
+      `• mc 10 / mc -5 / mc 0 (koreksi air +10% / -5% / normal)\n` +
       `• bel (klakson ON 2 detik)\n` +
       `• pause / lanjut\n` +
       `• pemanasan (atau warm up)\n` +
@@ -3321,9 +3963,15 @@ function setupTelegramBotIpcHandlers() {
 }
 
 app.on('ready', () => {
+  try {
+    powerSaveBlockerId = powerSaveBlocker.start('prevent-app-suspension');
+  } catch (err) {
+    console.warn('[PowerSaveBlocker] Gagal mengaktifkan prevent-app-suspension:', err?.message || err);
+  }
   Menu.setApplicationMenu(null);
   setupSerialPortHandlers();
   setupScaleIndicatorIpcHandlers();
+  setupArduinoNativeIpcHandlers();
   setupCloudSyncIpcHandlers();
   setupArchiveStorageIpcHandlers();
   setupLicenseIpcHandlers();
@@ -3341,11 +3989,13 @@ app.on('ready', () => {
 });
 
 app.on('before-quit', async () => {
-  stopTelegramPolling();
-  for (const ch of SCALE_CHANNELS) {
-    scaleConnections[ch].manualDisconnect = true;
-    await closeScalePortOnly(scaleConnections[ch]);
+  if (powerSaveBlockerId !== null && powerSaveBlocker.isStarted(powerSaveBlockerId)) {
+    try {
+      powerSaveBlocker.stop(powerSaveBlockerId);
+    } catch {}
   }
+  stopTelegramPolling();
+  await closeAllNativeSerialPortsForExit();
 });
 
 app.on('window-all-closed', () => {

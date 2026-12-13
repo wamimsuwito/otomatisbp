@@ -7,6 +7,98 @@
 export const DEFAULT_FIREBASE_PROJECT_ID = "gen-lang-client-0934043564";
 export const DEFAULT_FIREBASE_DATABASE_ID = "ai-studio-android-monitori-e2d568e6-908b-4edc-9c62-638d6115f9c2";
 
+export const LIVE_MIRRORING_CONFIG_KEY = "live_mirroring_config_v1";
+export const LIVE_MIRRORING_CONFIG_EVENT = "live_mirroring_config_updated";
+
+export interface LiveMirroringConfig {
+  enabled: boolean; // DEFAULT FALSE (Saklar OFF saat tidak dipakai agar 0 beban ekstra)
+  intervalSec: 3 | 5 | 10;
+}
+
+export function loadLiveMirroringConfig(): LiveMirroringConfig {
+  try {
+    const raw = localStorage.getItem(LIVE_MIRRORING_CONFIG_KEY);
+    if (!raw) return { enabled: false, intervalSec: 3 };
+    const parsed = JSON.parse(raw);
+    const enabled = Boolean(parsed?.enabled === true);
+    const iv = Number(parsed?.intervalSec);
+    const intervalSec: 3 | 5 | 10 = iv === 5 ? 5 : iv === 10 ? 10 : 3;
+    return { enabled, intervalSec };
+  } catch {
+    return { enabled: false, intervalSec: 3 };
+  }
+}
+
+export function saveLiveMirroringConfig(next: LiveMirroringConfig): LiveMirroringConfig {
+  const clean: LiveMirroringConfig = {
+    enabled: Boolean(next.enabled),
+    intervalSec: next.intervalSec === 5 ? 5 : next.intervalSec === 10 ? 10 : 3,
+  };
+  try {
+    localStorage.setItem(LIVE_MIRRORING_CONFIG_KEY, JSON.stringify(clean));
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new Event(LIVE_MIRRORING_CONFIG_EVENT));
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+  return clean;
+}
+
+export interface LiveMirrorScaleValue {
+  actual: number;
+  target: number;
+}
+
+export interface LiveMirrorPayload {
+  v: 1;
+  updatedAt: number;
+  isRunning: boolean;
+  isPaused: boolean;
+  productionState: string;
+  operationMode: "SIMULASI" | "PRODUKSI";
+  batchingMode: "MANUAL" | "SEMI_AUTO" | "AUTO";
+  recipeName: string;
+  volume: number;
+  slump: string;
+  currentCycle: number;
+  totalCycles: number;
+  mixingCountdown: number;
+  pelanggan: string;
+  lokasi: string;
+  noKendaraan: string;
+  sopir: string;
+  activeSiloSemen: string;
+  jumlahSilo: number;
+  siloWeights: number[];
+  airPressure: number;
+  ampere: number | null;
+  mixerDoorPercent: number;
+  mixerDoorStateText: string;
+  scales: {
+    pasir: LiveMirrorScaleValue;
+    batu: LiveMirrorScaleValue;
+    semen: LiveMirrorScaleValue;
+    air: LiveMirrorScaleValue;
+  };
+  devices: {
+    mixer: boolean;
+    convBottom: boolean;
+    convUpper: boolean;
+    compressor: boolean;
+    vibrator: boolean;
+    screwSemen: boolean;
+    valveWater: boolean;
+    gatePasirSilo: boolean;
+    gateBatuSilo: boolean;
+    gatePasirHopper: boolean;
+    gateBatuHopper: boolean;
+    gateSemenHopper: boolean;
+    gateWaterHopper: boolean;
+    waitingHopper: boolean;
+  };
+}
+
 export interface PlantCloudSnapshot {
   branchName: string;
   bpCodeFull: string;
@@ -20,6 +112,8 @@ export interface PlantCloudSnapshot {
   lastUpdatedMillis: number;
   docId: string;
   historyDocId: string;
+  dailyReportJson?: string;
+  liveMirrorJson?: string;
 }
 
 export interface CloudSyncStatus {
@@ -55,9 +149,28 @@ export interface CloudSyncActionResult {
 
 export interface BatchLogSummaryInput {
   id?: string;
+  recipeName?: string;
   timestamp?: Date | string | number;
+  startTime?: string;
+  endTime?: string;
   volume?: number;
   status?: string;
+  targets?: {
+    pasir1?: number;
+    pasir2?: number;
+    batu1?: number;
+    batu2?: number;
+    semen?: number;
+    air?: number;
+  };
+  actuals?: {
+    pasir1?: number;
+    pasir2?: number;
+    batu1?: number;
+    batu2?: number;
+    semen?: number;
+    air?: number;
+  };
 }
 
 /**
@@ -160,6 +273,9 @@ export function buildPlantCloudSnapshot(params: {
   isRunning: boolean;
   isPaused?: boolean;
   currentConcreteGrade?: string;
+  siloWeights?: number[];
+  jumlahSilo?: number;
+  liveMirrorPayload?: LiveMirrorPayload;
 }): PlantCloudSnapshot {
   const rawBranch = (params.branchName ?? localStorage.getItem("plant_name") ?? "PEKANBARU").trim().toUpperCase() || "PEKANBARU";
   const rawBpCode = (params.bpCodeFull ?? localStorage.getItem("batching_plant_code") ?? "PKU-BP#1").trim().toUpperCase() || "PKU-BP#1";
@@ -172,6 +288,85 @@ export function buildPlantCloudSnapshot(params: {
   const codeSeg = sanitizeDocIdSegment(rawBpCode, "BP1");
   const docId = `${branchSeg}__${codeSeg}`;
   const historyDocId = `${productionDate}__${docId}`;
+
+  // Bangun ringkasan harian per mutu & stok silo untuk konsolidasi Laporan Harian Multi-Plant
+  let dailyReportJson: string | undefined;
+  try {
+    let siloWeights = params.siloWeights;
+    if (!Array.isArray(siloWeights)) {
+      const savedW = localStorage.getItem("silo_weights");
+      siloWeights = savedW ? JSON.parse(savedW) : [];
+    }
+    const siloCount = Math.max(
+      1,
+      Math.min(8, Number(params.jumlahSilo ?? localStorage.getItem("jumlah_silo") ?? 4) || 4)
+    );
+    const gradeMap = new Map<string, { grade: string; volumeM3: number; cementKg: number; batchCount: number; pasirKg: number; batuKg: number; airKg: number }>();
+    let minStart: number | null = null;
+    let maxEnd: number | null = null;
+
+    const parseClock = (raw?: string) => {
+      if (!raw) return null;
+      const m = String(raw).match(/(\d{1,2})[:.](\d{2})/);
+      if (!m) return null;
+      const h = parseInt(m[1], 10);
+      const min = parseInt(m[2], 10);
+      return h >= 0 && h <= 23 && min >= 0 && min <= 59 ? h * 60 + min : null;
+    };
+
+    for (const item of params.logs || []) {
+      if (!item || String(item.status || "").toLowerCase() === "gagal" || !item.timestamp) continue;
+      if (getWibDateString(item.timestamp) !== productionDate) continue;
+      const grade = String(item.recipeName || "LAINNYA").trim().toUpperCase();
+      const vol = Math.max(0, Number(item.volume) || 0);
+      const cement = Number(item.actuals?.semen) || Number(item.targets?.semen) || 0;
+      const pasir = (Number(item.actuals?.pasir1) || Number(item.targets?.pasir1) || 0) + (Number(item.actuals?.pasir2) || Number(item.targets?.pasir2) || 0);
+      const batu = (Number(item.actuals?.batu1) || Number(item.targets?.batu1) || 0) + (Number(item.actuals?.batu2) || Number(item.targets?.batu2) || 0);
+      const air = Number(item.actuals?.air) || Number(item.targets?.air) || 0;
+      const cur = gradeMap.get(grade) || { grade, volumeM3: 0, cementKg: 0, batchCount: 0, pasirKg: 0, batuKg: 0, airKg: 0 };
+      cur.volumeM3 = Math.round((cur.volumeM3 + vol) * 100) / 100;
+      cur.cementKg = Math.round((cur.cementKg + cement) * 10) / 10;
+      cur.batchCount += 1;
+      cur.pasirKg = Math.round((cur.pasirKg + pasir) * 10) / 10;
+      cur.batuKg = Math.round((cur.batuKg + batu) * 10) / 10;
+      cur.airKg = Math.round((cur.airKg + air) * 10) / 10;
+      gradeMap.set(grade, cur);
+
+      const d = item.timestamp instanceof Date ? item.timestamp : new Date(item.timestamp);
+      const fallbackMins = !Number.isNaN(d.getTime())
+        ? ((new Date(d.getTime() + 7 * 3600000).getUTCHours()) * 60 + new Date(d.getTime() + 7 * 3600000).getUTCMinutes())
+        : null;
+      const sM = parseClock(item.startTime) ?? fallbackMins;
+      const eM = parseClock(item.endTime) ?? fallbackMins;
+      if (sM !== null && (minStart === null || sM < minStart)) minStart = sM;
+      if (eM !== null && (maxEnd === null || eM > maxEnd)) maxEnd = eM;
+    }
+
+    const fmtClock = (mins: number) => `${String(Math.floor(mins / 60)).padStart(2, "0")}.${String(mins % 60).padStart(2, "0")}`;
+    const silos = Array.from({ length: siloCount }, (_, idx) => ({
+      siloNumber: idx + 1,
+      label: `silo ${idx + 1}`,
+      stockKg: Math.max(0, Math.round(Number(siloWeights?.[idx]) || 0)),
+    }));
+    dailyReportJson = JSON.stringify({
+      startTime: minStart !== null ? fmtClock(minStart) : null,
+      endTime: maxEnd !== null ? fmtClock(maxEnd) : null,
+      durationMinutes: minStart !== null && maxEnd !== null ? Math.max(0, maxEnd - minStart) : null,
+      grades: Array.from(gradeMap.values()),
+      silos,
+    });
+  } catch {
+    dailyReportJson = undefined;
+  }
+
+  let liveMirrorJson: string | undefined;
+  if (params.liveMirrorPayload) {
+    try {
+      liveMirrorJson = JSON.stringify(params.liveMirrorPayload);
+    } catch {
+      liveMirrorJson = undefined;
+    }
+  }
 
   return {
     branchName: rawBranch,
@@ -186,6 +381,8 @@ export function buildPlantCloudSnapshot(params: {
     lastUpdatedMillis: Date.now(),
     docId,
     historyDocId,
+    dailyReportJson,
+    ...(liveMirrorJson ? { liveMirrorJson } : {}),
   };
 }
 
@@ -244,4 +441,63 @@ export async function pushPlantCloudSnapshot(snapshot: PlantCloudSnapshot): Prom
     return { ok: false, skipped: true, error: "Non-Electron runtime" };
   }
   return api.cloudSyncPushSnapshot(snapshot);
+}
+
+export interface CloudBranchPlantHistoryDoc {
+  docId: string;
+  branchName: string;
+  bpCodeFull: string;
+  bpLabel: string;
+  productionDate: string;
+  totalVolumeM3: number;
+  totalBatchCount: number;
+  lastUpdatedMillis: number;
+  dailyReportJson?: string;
+}
+
+export async function fetchBranchDailyReportsFromCloud(
+  branchName: string,
+  productionDate: string
+): Promise<{ ok: boolean; items: CloudBranchPlantHistoryDoc[]; error?: string }> {
+  const api = getElectronCloudApi();
+  if (!api || typeof api.cloudSyncFetchBranchDailyReports !== "function") {
+    return {
+      ok: false,
+      items: [],
+      error: "Fitur tarik data multi-plant Cloud tersedia di aplikasi Desktop Electron.",
+    };
+  }
+  return api.cloudSyncFetchBranchDailyReports(branchName, productionDate);
+}
+
+export interface CloudLivePlantDoc {
+  docId: string;
+  branchName: string;
+  bpCodeFull: string;
+  bpLabel: string;
+  bpFullName: string;
+  productionDate: string;
+  todayVolumeM3: number;
+  todayBatchCount: number;
+  currentConcreteGrade: string;
+  status: "ACTIVE" | "IDLE";
+  lastUpdatedMillis: number;
+  dailyReportJson?: string;
+  liveMirrorJson?: string;
+}
+
+export async function fetchAllLivePlantsFromCloud(): Promise<{
+  ok: boolean;
+  items: CloudLivePlantDoc[];
+  error?: string;
+}> {
+  const api = getElectronCloudApi();
+  if (!api || typeof api.cloudSyncFetchAllLivePlants !== "function") {
+    return {
+      ok: false,
+      items: [],
+      error: "Live Mirroring multi-cabang via Cloud Firestore tersedia di aplikasi Desktop Electron.",
+    };
+  }
+  return api.cloudSyncFetchAllLivePlants();
 }

@@ -18,7 +18,8 @@ import {
   Archive,
   ShieldCheck,
   ExternalLink,
-  RefreshCw
+  RefreshCw,
+  FileSpreadsheet
 } from "lucide-react";
 import {
   ArchiveStorageStatus,
@@ -27,6 +28,7 @@ import {
   pickArchiveFolder,
   openArchiveFolderInExplorer,
   loadArchivedMonthLogs,
+  exportBatchLogsToExcel,
   exportBatchLogsToCsv,
   formatYearMonthLabel,
   formatBytes,
@@ -260,26 +262,52 @@ export const DatabaseProduksi: React.FC<DatabaseProduksiProps> = ({ logs }) => {
             Riwayat penimbangan aktual, arsip permanen per bulan/tahun (anti-timpa &amp; anti-hapus), dan monitoring deviasi
           </p>
         </div>
-        <button
-          type="button"
-          data-testid="export_production_csv_button"
-          onClick={() => {
-            const prefix =
-              viewMode === "archive" && selectedYearMonth
-                ? `Arsip_Produksi_${selectedYearMonth}`
-                : "Laporan_Produksi_Aktif";
-            exportBatchLogsToCsv(filteredLogs, prefix);
-            setFolderMessage({
-              type: "success",
-              text: `File CSV (${filteredLogs.length} batch) berhasil diekspor.`
-            });
-          }}
-          disabled={filteredLogs.length === 0}
-          className="self-start md:self-auto h-[30px] px-3 bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 font-sans font-bold text-[10px] uppercase rounded flex items-center gap-1.5 border border-slate-700 hover:border-cyan-500/50 transition cursor-pointer"
-        >
-          <Download className="w-3.5 h-3.5 text-cyan-400" />
-          Ekspor CSV / Excel ({filteredLogs.length})
-        </button>
+        <div className="flex items-center gap-2 self-start md:self-auto">
+          <button
+            type="button"
+            data-testid="export_production_excel_button"
+            onClick={() => {
+              const prefix =
+                viewMode === "archive" && selectedYearMonth
+                  ? `Arsip_Produksi_${selectedYearMonth}`
+                  : "Laporan_Produksi_Aktif";
+              const subtitle =
+                viewMode === "archive" && selectedYearMonth
+                  ? `Arsip ${formatYearMonthLabel(selectedYearMonth)}`
+                  : "Produksi Aktif";
+              exportBatchLogsToExcel(filteredLogs, prefix, subtitle);
+              setFolderMessage({
+                type: "success",
+                text: `File Excel rapi (.xls) berisi ${filteredLogs.length} batch berhasil diekspor (langsung terpisah per kolom + total).`
+              });
+            }}
+            disabled={filteredLogs.length === 0}
+            className="h-[30px] px-3 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white font-sans font-bold text-[10px] uppercase rounded flex items-center gap-1.5 shadow transition cursor-pointer"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5" />
+            Ekspor Excel Rapi ({filteredLogs.length})
+          </button>
+          <button
+            type="button"
+            data-testid="export_production_csv_button"
+            onClick={() => {
+              const prefix =
+                viewMode === "archive" && selectedYearMonth
+                  ? `Arsip_Produksi_${selectedYearMonth}`
+                  : "Laporan_Produksi_Aktif";
+              exportBatchLogsToCsv(filteredLogs, prefix);
+              setFolderMessage({
+                type: "success",
+                text: `File CSV (${filteredLogs.length} batch) berhasil diekspor dengan pemisah kolom otomatis.`
+              });
+            }}
+            disabled={filteredLogs.length === 0}
+            className="h-[30px] px-2.5 bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 font-sans font-bold text-[10px] uppercase rounded flex items-center gap-1.5 border border-slate-700 hover:border-cyan-500/50 transition cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5 text-cyan-400" />
+            CSV
+          </button>
+        </div>
       </div>
 
       {/* Permanent Archive Storage Location Bar */}

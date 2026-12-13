@@ -17,7 +17,12 @@ import {
   PowerOff,
   Search
 } from "lucide-react";
-import { webSerialService, SerialStatus } from "../../lib/webSerial";
+import {
+  webSerialService,
+  SerialStatus,
+  DEFAULT_ARDUINO_COM_PORT,
+  getSavedArduinoSerialConfig
+} from "../../lib/webSerial";
 import {
   scaleIndicatorService,
   ScaleChannel,
@@ -47,12 +52,11 @@ const DEFAULT_SETTINGS: ComPortSettings = {
   batu: { port: "COM4", baudRate: "9600", dataBits: "8", parity: "None", stopBits: "1" },
   semen: { port: "COM5", baudRate: "9600", dataBits: "8", parity: "None", stopBits: "1" },
   airAditif: { port: "COM6", baudRate: "9600", dataBits: "8", parity: "None", stopBits: "1" },
-  arduino: { port: "COM7", baudRate: "115200", dataBits: "8", parity: "None", stopBits: "1" }
+  arduino: { port: DEFAULT_ARDUINO_COM_PORT, baudRate: "115200", dataBits: "8", parity: "None", stopBits: "1" }
 };
 
 const BASE_PORT_OPTIONS = [
-  "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
-  "COM9", "COM10", "COM11", "COM12", "COM13", "COM14", "COM15", "COM16",
+  ...Array.from({ length: 60 }, (_, idx) => `COM${idx + 1}`),
   "/dev/ttyUSB0", "/dev/ttyUSB1", "/dev/ttyS0", "/dev/ttyS1", "DISCONNECTED"
 ];
 const BAUD_OPTIONS = ["1200", "2400", "4800", "9600", "19200", "38400", "57600", "115200"];
@@ -62,10 +66,21 @@ const STOPBITS_OPTIONS = ["1", "2"];
 
 export const SettingComPort: React.FC = () => {
   const [settings, setSettings] = useState<ComPortSettings>(() => {
+    const migratedArduino = getSavedArduinoSerialConfig();
     const saved = localStorage.getItem("batching_plant_com_settings");
     if (saved) {
       try {
-        return { ...DEFAULT_SETTINGS, ...JSON.parse(saved) };
+        const parsed = JSON.parse(saved);
+        return {
+          ...DEFAULT_SETTINGS,
+          ...parsed,
+          arduino: {
+            ...DEFAULT_SETTINGS.arduino,
+            ...(parsed?.arduino || {}),
+            port: parsed?.arduino?.port || migratedArduino.port,
+            baudRate: String(parsed?.arduino?.baudRate || migratedArduino.baudRate)
+          }
+        };
       } catch {
         return DEFAULT_SETTINGS;
       }
@@ -234,11 +249,21 @@ export const SettingComPort: React.FC = () => {
         await scaleIndicatorService.connectAll(buildEffectiveSettings());
       }
 
+      if (webSerialService.isElectronNativeActive()) {
+        if (settings.arduino.port === "DISCONNECTED") {
+          await webSerialService.disconnect().catch(() => {});
+        } else {
+          await webSerialService
+            .connect(parseInt(settings.arduino.baudRate, 10) || 115200, settings.arduino.port)
+            .catch(() => {});
+        }
+      }
+
       setIsSaving(false);
       setSaveSuccess(true);
       setRealLogs((prev) => [
         ...prev.slice(-28),
-        `[${new Date().toLocaleTimeString()}] Konfigurasi COM PCIe DB9 (${isSystem2 ? "3x" : "4x"} GSC SGW-3015s) & Kontroler berhasil disimpan.`
+        `[${new Date().toLocaleTimeString()}] Konfigurasi COM PCIe DB9 (${isSystem2 ? "3x" : "4x"} GSC SGW-3015s) & Kontroler (${settings.arduino.port}) berhasil disimpan.`
       ]);
 
       setTimeout(() => {
@@ -754,6 +779,12 @@ export const SettingComPort: React.FC = () => {
                       <span>{serialStatus === "CONNECTING" ? "MENGHUBUNGKAN USB..." : "KONEKSIKAN KONTROLER (USB)"}</span>
                     </button>
                   )}
+
+                  <div className="p-2 bg-emerald-950/20 border border-emerald-900/35 rounded text-[8px] font-sans text-emerald-300 leading-normal text-left">
+                    <span className="font-bold block text-emerald-400 mb-0.5">⚡ AUTO-CONNECT SAAT STARTUP / RESTART:</span>
+                    Setiap kali aplikasi dibuka atau di-restart, sistem otomatis menyambung langsung ke{" "}
+                    <b className="text-white font-mono">{settings.arduino.port}</b> ({settings.arduino.baudRate} bps) tanpa popup pilih port.
+                  </div>
 
                   <div className="p-2 bg-amber-950/20 border border-amber-900/30 rounded text-[8px] font-sans text-amber-300 leading-normal text-left">
                     <span className="font-bold block text-amber-400 mb-0.5">⚠️ TIPS UPLOAD SKETCH (.INO):</span>

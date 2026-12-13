@@ -404,6 +404,22 @@ export const TelegramBotConfig: React.FC<TelegramBotConfigProps> = ({
                 <span className="text-slate-500">(format singkat, silo & D1/D2 opsional)</span>
               </div>
               <div>
+                • <span className="text-lime-300">masal k225 vol 30m3 slump 12 @6</span>{" "}
+                <span className="text-slate-500">(produksi masal otomatis per truk, print tiket & konfirmasi sopir tiap truk)</span>
+              </div>
+              <div>
+                • <span className="text-emerald-200">produksi saat ini</span> / <span className="text-emerald-200">produksi kemarin</span>{" "}
+                <span className="text-slate-500">(rekap total kubikasi &amp; mutu semua plant cabang + stok silo)</span>
+              </div>
+              <div>
+                • <span className="text-indigo-300">stok silo 1?</span> / <span className="text-indigo-300">stok semen</span>{" "}
+                <span className="text-slate-500">(cek berat stok semen dalam silo tertentu atau semua silo)</span>
+              </div>
+              <div>
+                • <span className="text-teal-300">mc 10</span> / <span className="text-teal-300">mc -5</span> / <span className="text-teal-300">mc 0</span>{" "}
+                <span className="text-slate-500">(moisture control khusus air +10% / -5% / normal; pasir & batu tetap)</span>
+              </div>
+              <div>
                 • <span className="text-yellow-300">bel</span>{" "}
                 <span className="text-slate-500">(nyalakan klakson selama 2 detik)</span>
               </div>
@@ -583,8 +599,51 @@ export const TelegramBotConfig: React.FC<TelegramBotConfigProps> = ({
             </button>
           </div>
 
+          <div className="bg-[#070b14] border border-slate-800 rounded p-3 flex items-center justify-between gap-3">
+            <div>
+              <div className="text-[11px] font-bold uppercase text-white flex items-center gap-2">
+                <span>Wajib Sensor Tekanan Angin (PSI)</span>
+                <span
+                  className={`text-[9.5px] font-mono px-1.5 py-0.5 rounded font-black ${
+                    config.requirePressureSensor
+                      ? "bg-cyan-500/20 text-cyan-300 border border-cyan-500/40"
+                      : "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
+                  }`}
+                >
+                  {config.requirePressureSensor ? "AKTIF (CEK PSI)" : "OFF (LANGSUNG MULAI)"}
+                </span>
+              </div>
+              <p className="text-[10px] text-slate-400 mt-0.5">
+                {config.requirePressureSensor
+                  ? "Kompresor ON + Alarm 2s/2s sampai sensor Pin A1 mencapai target PSI, baru mixing dimulai."
+                  : "Tanpa sensor PSI: Kompresor ON + Alarm Peringatan sesuai durasi, lalu mixing otomatis langsung dimulai."}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                persistConfig(
+                  { ...config, requirePressureSensor: !config.requirePressureSensor },
+                  !config.requirePressureSensor
+                    ? "Pengecekan sensor tekanan angin (PSI) diaktifkan."
+                    : "Pengecekan sensor tekanan angin dimatikan — mixing langsung mulai setelah alarm peringatan."
+                )
+              }
+              className={`relative w-12 h-6 rounded-full transition-colors cursor-pointer shrink-0 ${
+                config.requirePressureSensor ? "bg-cyan-500" : "bg-slate-700"
+              }`}
+              title="Aktifkan/Matikan syarat sensor tekanan angin PSI"
+            >
+              <span
+                className={`absolute top-0.5 left-0.5 w-5 h-5 rounded-full bg-white transition-transform ${
+                  config.requirePressureSensor ? "translate-x-6" : "translate-x-0"
+                }`}
+              />
+            </button>
+          </div>
+
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div className="bg-[#070b14] border border-slate-800 rounded p-2.5">
+            <div className={`bg-[#070b14] border border-slate-800 rounded p-2.5 transition-opacity ${config.requirePressureSensor ? "opacity-100" : "opacity-45"}`}>
               <label className="block text-[10px] font-bold uppercase text-slate-400">
                 Tekanan Angin Min (PSI)
               </label>
@@ -592,18 +651,21 @@ export const TelegramBotConfig: React.FC<TelegramBotConfigProps> = ({
                 type="number"
                 min={10}
                 max={150}
+                disabled={!config.requirePressureSensor}
                 value={config.minPressurePsi}
                 onChange={(e) =>
                   setConfig((p) => ({ ...p, minPressurePsi: Math.max(10, Number(e.target.value) || 60) }))
                 }
-                className="mt-1 w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-sm font-mono font-bold text-cyan-300 outline-none focus:border-cyan-400"
+                className="mt-1 w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-sm font-mono font-bold text-cyan-300 outline-none focus:border-cyan-400 disabled:cursor-not-allowed"
               />
-              <span className="text-[9.5px] text-slate-500">Default: 60 PSI</span>
+              <span className="text-[9.5px] text-slate-500">
+                {config.requirePressureSensor ? "Default: 60 PSI" : "Diabaikan (Sensor PSI OFF)"}
+              </span>
             </div>
 
             <div className="bg-[#070b14] border border-slate-800 rounded p-2.5">
               <label className="block text-[10px] font-bold uppercase text-slate-400">
-                Alarm Pre-Start Min (Detik)
+                Durasi Alarm Pre-Start (Detik)
               </label>
               <input
                 type="number"
@@ -618,7 +680,7 @@ export const TelegramBotConfig: React.FC<TelegramBotConfigProps> = ({
               <span className="text-[9.5px] text-slate-500">Pola: 2s ON / 2s OFF</span>
             </div>
 
-            <div className="bg-[#070b14] border border-slate-800 rounded p-2.5">
+            <div className={`bg-[#070b14] border border-slate-800 rounded p-2.5 transition-opacity ${config.requirePressureSensor ? "opacity-100" : "opacity-45"}`}>
               <label className="block text-[10px] font-bold uppercase text-slate-400">
                 Timeout Kompresor (Menit)
               </label>
@@ -626,13 +688,16 @@ export const TelegramBotConfig: React.FC<TelegramBotConfigProps> = ({
                 type="number"
                 min={1}
                 max={30}
+                disabled={!config.requirePressureSensor}
                 value={config.compressorTimeoutMin}
                 onChange={(e) =>
                   setConfig((p) => ({ ...p, compressorTimeoutMin: Math.max(1, Number(e.target.value) || 5) }))
                 }
-                className="mt-1 w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-sm font-mono font-bold text-rose-300 outline-none focus:border-rose-400"
+                className="mt-1 w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-sm font-mono font-bold text-rose-300 outline-none focus:border-rose-400 disabled:cursor-not-allowed"
               />
-              <span className="text-[9.5px] text-slate-500">Batal otomatis jika gagal</span>
+              <span className="text-[9.5px] text-slate-500">
+                {config.requirePressureSensor ? "Batal otomatis jika gagal" : "Diabaikan (Sensor PSI OFF)"}
+              </span>
             </div>
 
             <div className="bg-[#070b14] border border-slate-800 rounded p-2.5">
@@ -701,13 +766,19 @@ export const TelegramBotConfig: React.FC<TelegramBotConfigProps> = ({
                 • <span className="text-emerald-300">Pin A5</span>: Tombol Fisik Konfirmasi Truk (ke GND)
               </div>
               <div>
+                • <span className="text-orange-300">Pin A6</span>: Tombol Fisik Pause / Resume (ke GND, 1x Pause / 1x Resume)
+              </div>
+              <div>
+                • <span className="text-yellow-300">Pin A7</span>: Relay Lampu Indikator Pause (Active-LOW — Normal: Nyala Terus, Pause: Kedip)
+              </div>
+              <div>
                 • <span className="text-cyan-300">Pin 47</span>: Relay Kompresor Angin (Sensor: Pin A1)
               </div>
               <div>
                 • <span className="text-rose-300">Pin 52</span>: Klakson Tunggu Truk & Selesai Loading
               </div>
-              <div className="sm:col-span-2">
-                • <span className="text-purple-300">Pin A8 / A9</span>: RFID KR500E (Konfirmasi Truk Otomatis + LED Hijau 10 dtk di Pin A10)
+              <div>
+                • <span className="text-purple-300">Pin A8 / A9</span>: RFID KR500E (LED Hijau 10 dtk di Pin A10)
               </div>
             </div>
           </div>
@@ -740,7 +811,14 @@ export const TelegramBotConfig: React.FC<TelegramBotConfigProps> = ({
                 {[
                   "loading k225 slump 10 volume 5m3 silo 2 d1",
                   "k225 5 slump 10 d2",
-                  "k225 5 slump 10",
+                  "masal k225 vol 30m3 slump 12 @6",
+                  "produksi saat ini",
+                  "produksi kemarin",
+                  "stok silo 1?",
+                  "stok semen",
+                  "mc 10",
+                  "mc -5",
+                  "mc 0",
                   "bel",
                   "pause",
                   "lanjut",

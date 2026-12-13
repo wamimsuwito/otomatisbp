@@ -20,6 +20,9 @@ import { CustomerManagement } from "./CustomerManagement";
 import { CloudSyncPanel } from "./CloudSyncPanel";
 import { MasterExportImportView } from "./MasterExportImportView";
 import { TelegramBotConfig } from "./TelegramBotConfig";
+import { LaporanHarian } from "./LaporanHarian";
+import { LiveMirroringWall } from "./LiveMirroringWall";
+import { LiveMirrorPayload } from "../../lib/cloudMonitoring";
 import { getSyncStats, savePlantIdentity, getPlantIdentity, queueForCloudSync } from "../../lib/syncService";
 import {
   BookOpen,
@@ -127,6 +130,7 @@ interface AdminDashboardProps {
   setBatchingPlantCode?: (code: string) => void;
   jumlahSilo?: number;
   setJumlahSilo?: (num: number) => void;
+  siloWeights?: number[];
   tanpaOperator?: boolean;
   setTanpaOperator?: (val: boolean) => void;
   truckPresenceRequired?: boolean;
@@ -145,6 +149,7 @@ interface AdminDashboardProps {
   system2WeighingMethod?: 'kumulatif' | 'independen';
   setSystem2WeighingMethod?: React.Dispatch<React.SetStateAction<'kumulatif' | 'independen'>>;
   onOpenStickyNote?: () => void;
+  localLiveMirrorPayload?: LiveMirrorPayload | null;
 }
 
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({
@@ -185,6 +190,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   setBatchingPlantCode,
   jumlahSilo = 6,
   setJumlahSilo,
+  siloWeights,
   tanpaOperator = false,
   setTanpaOperator,
   truckPresenceRequired = false,
@@ -200,7 +206,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   driverBtnPressed = false,
   setDriverBtnPressed,
   airPressure = 0.0,
-  onOpenStickyNote
+  onOpenStickyNote,
+  localLiveMirrorPayload = null
 }) => {
   const [activeMenu, setActiveMenu] = useState(() => {
     const saved = localStorage.getItem("batching_plant_active_user");
@@ -496,18 +503,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     if (role === "DIREKTUR") {
       return [
         "Dashboard Direktur", 
+        "Mirroring Cabang",
         "Monitoring Plant", 
         "Database Produksi", 
+        "Laporan Harian",
         "Monitoring Stok", 
         "Monitoring Armada", 
         "Alert Center"
       ].includes(menuName);
     }
     if (role === "SUPERVISOR") {
-      return ["Dashboard", "Database Produksi", "Print Tiket", "Pengaturan Alert"].includes(menuName);
+      return ["Dashboard", "Mirroring Cabang", "Database Produksi", "Laporan Harian", "Print Tiket", "Pengaturan Alert"].includes(menuName);
     }
     if (role === "LOGISTIK") {
-      return ["Dashboard", "Database Produksi", "Setting", "Joging Material"].includes(menuName);
+      return ["Dashboard", "Mirroring Cabang", "Database Produksi", "Laporan Harian", "Setting", "Joging Material"].includes(menuName);
     }
     if (role === "OPERATOR" || role === "Operator") {
       return !RESTRICTED_ADMIN_MENUS.includes(menuName);
@@ -1577,6 +1586,43 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       case "Database Produksi":
         return (
           <DatabaseProduksi logs={logs} />
+        );
+
+      case "Laporan Harian": {
+        let resolvedSiloWeights = siloWeights;
+        if (!Array.isArray(resolvedSiloWeights)) {
+          try {
+            const saved = localStorage.getItem("silo_weights");
+            resolvedSiloWeights = saved ? JSON.parse(saved) : [];
+          } catch {
+            resolvedSiloWeights = [];
+          }
+        }
+        return (
+          <LaporanHarian
+            logs={logs}
+            companyName={companyName}
+            companyTagline={companyTagline}
+            companyLogo={companyLogo}
+            branchName={plantNameState}
+            batchingPlantCode={batchingPlantCode || "PKU-BP#1"}
+            batchingPlantName={batchingPlantName}
+            siloWeights={resolvedSiloWeights || []}
+            jumlahSilo={jumlahSilo || 4}
+          />
+        );
+      }
+
+      case "Mirroring Cabang":
+        return (
+          <LiveMirroringWall
+            localLivePayload={localLiveMirrorPayload}
+            logs={logs}
+            branchName={plantNameState}
+            batchingPlantCode={batchingPlantCode || "PKU-BP#1"}
+            batchingPlantName={batchingPlantName}
+            companyName={companyName}
+          />
         );
 
       case "Print Tiket":

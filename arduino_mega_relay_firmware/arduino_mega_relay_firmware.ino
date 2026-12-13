@@ -85,9 +85,11 @@
  * - Pin 51 : Relay 27 (Spare 5 / Gate Semen 2)
  * - Pin 53 : Relay Alarm Pre-Start Bot Telegram (Pola 2 dtk ON / 2 dtk OFF via perintah TG_ALARM:ON/OFF)
  *
- * E. INPUT KONFIRMASI TRUK SIAP (BOT TELEGRAM & TANPA OPERATOR)
+ * E. INPUT KONFIRMASI TRUK SIAP & TOMBOL PAUSE FISIK (BOT TELEGRAM & KESELAMATAN)
  * - Pin A4 (D58) : Sensor Keberadaan Truk (INPUT_PULLUP, aktif LOW)
  * - Pin A5 (D59) : Tombol Fisik Konfirmasi Truk Siap (INPUT_PULLUP, tekan ke GND = LOW, dilengkapi latch cepat)
+ * - Pin A6 (D60) : Tombol Fisik PAUSE / RESUME (INPUT_PULLUP, tekan ke GND = LOW; tekan 1x = Pause & tutup pintu mixer 5 dtk, tekan lagi = Resume; bisa diparalel di panel operator & area sopir)
+ * - Pin A7 (D61) : Output Relay Lampu Indikator PAUSE / NORMAL (Low-Level Trigger / Aktif LOW: ON=LOW, OFF=HIGH; Normal = Nyala Terus / SOLID ON; Selama Pause = Berkedip-kedip 400ms)
  */
 
 // Konfigurasi Jenis Modul Relai (true = Low-Level Trigger / Active LOW: ON=LOW / OFF=HIGH)
@@ -160,9 +162,28 @@ bool driverBtnLatched = false;
 unsigned long driverBtnLastLatchMs = 0;
 const unsigned long DRIVER_BTN_DEBOUNCE_MS = 120UL;
 
-// Safety Watchdog (Otomatis MATI jika koneksi terputus)
+// --- TOMBOL FISIK PAUSE / RESUME (PIN A6 / D60 -> GND, TEKAN 1x = PAUSE, TEKAN LAGI = RESUME) ---
+const int PAUSE_BTN_PIN = A6;
+bool pauseBtnLastRaw = HIGH;
+bool pauseBtnStable = HIGH;
+unsigned long pauseBtnLastDebounceMs = 0;
+unsigned long pauseBtnLastTriggerMs = 0;
+const unsigned long PAUSE_BTN_DEBOUNCE_MS = 50UL;
+const unsigned long PAUSE_BTN_LOCKOUT_MS = 450UL;
+
+// --- OUTPUT RELAY LAMPU INDIKATOR PAUSE / NORMAL (PIN A7 / D61) ---
+// Normal = Nyala Terus (SOLID ON), Selama Pause = Berkedip-kedip (400ms ON / 400ms OFF)
+// Menggunakan Modul Relay Low-Level Trigger (Aktif LOW: ON=LOW, OFF=HIGH, mengikuti ACTIVE_LOW_RELAYS)
+const int PAUSE_LED_PIN = A7;
+const bool PAUSE_LED_ACTIVE_LOW = ACTIVE_LOW_RELAYS;
+const unsigned long PAUSE_LED_BLINK_INTERVAL_MS = 400UL;
+bool pauseLedBlinkMode = false;
+bool pauseLedCurrentOn = true;
+unsigned long pauseLedLastToggleMs = 0;
+
+// Safety Watchdog (Otomatis MATI jika koneksi terputus total selama 8 detik)
 unsigned long lastHeartbeatTime = 0;
-const unsigned long TIMEOUT_THRESHOLD_MS = 5000; // 5 Detik
+const unsigned long TIMEOUT_THRESHOLD_MS = 8000; // 8 Detik (selaras dengan heartbeat 800ms HMI)
 
 // Non-blocking Telemetry Interval
 unsigned long lastTelemetryTime = 0;
@@ -335,6 +356,51 @@ void pollDriverConfirmButton() {
   }
 }
 
+void pollPauseResumeButton() {
+  bool raw = digitalRead(PAUSE_BTN_PIN);
+  unsigned long now = millis();
+  if (raw != pauseBtnLastRaw) {
+    pauseBtnLastDebounceMs = now;
+    pauseBtnLastRaw = raw;
+  }
+  if ((now - pauseBtnLastDebounceMs) >= PAUSE_BTN_DEBOUNCE_MS) {
+    if (raw != pauseBtnStable) {
+      pauseBtnStable = raw;
+      // Trigger hanya pada tepi tekan (HIGH -> LOW) agar tahan lama tidak berkedip Pause/Resume
+      if (pauseBtnStable == LOW && (now - pauseBtnLastTriggerMs) >= PAUSE_BTN_LOCKOUT_MS) {
+        pauseBtnLastTriggerMs = now;
+        // Kirim sinyal instan (0ms tunggu telemetri) agar pintu mixer langsung menutup saat truk belum pas
+        Serial.println("{\"pause_edge\":1}");
+      }
+    }
+  }
+}
+
+void writePauseLed(bool on) {
+  pauseLedCurrentOn = on;
+  if (PAUSE_LED_ACTIVE_LOW) {
+    digitalWrite(PAUSE_LED_PIN, on ? LOW : HIGH);
+  } else {
+    digitalWrite(PAUSE_LED_PIN, on ? HIGH : LOW);
+  }
+}
+
+void setPauseLedBlink(bool shouldBlink) {
+  pauseLedBlinkMode = shouldBlink;
+  pauseLedLastToggleMs = millis();
+  // Saat masuk mode blink mulai dari ON; saat normal nyala terus (SOLID ON)
+  writePauseLed(true);
+}
+
+void stepPauseLed() {
+  if (!pauseLedBlinkMode) return;
+  unsigned long now = millis();
+  if (now - pauseLedLastToggleMs >= PAUSE_LED_BLINK_INTERVAL_MS) {
+    pauseLedLastToggleMs = now;
+    writePauseLed(!pauseLedCurrentOn);
+  }
+}
+
 void setup() {
   // Inisialisasi komunikasi Serial dengan Baud Rate tinggi
   Serial.begin(115200);
@@ -348,9 +414,15 @@ void setup() {
   // Konfigurasi Pin Emergency Stop dengan Resistor Pull-Up Internal
   pinMode(ESTOP_PIN, INPUT_PULLUP);
 
-  // Konfigurasi Pin Sensor Keberadaan Truk (A4) & Tombol Driver (A5) sebagai INPUT_PULLUP
+  // Konfigurasi Pin Sensor Keberadaan Truk (A4), Tombol Driver (A5) & Tombol Fisik Pause/Resume (A6) sebagai INPUT_PULLUP
   pinMode(A4, INPUT_PULLUP);
   pinMode(A5, INPUT_PULLUP);
+  pinMode(PAUSE_BTN_PIN, INPUT_PULLUP);
+
+  // Konfigurasi Pin Relay Lampu Indikator Pause/Normal (A7): kondisi normal nyala terus (SOLID ON)
+  writePauseLed(true);
+  pinMode(PAUSE_LED_PIN, OUTPUT);
+  setPauseLedBlink(false);
 
   // Konfigurasi Pin RFID Reader ZKTeco KR500E (Wiegand D0=A8, D1=A9, LED=A10, Buzzer=A11)
   pinMode(RFID_D0_PIN, INPUT_PULLUP);
@@ -384,7 +456,7 @@ void setup() {
   Serial.print("PIN CONFIGURATION: 22 TO 53. TOTAL RELAY: ");
   Serial.println(NUM_RELAYS);
   Serial.println("RFID WIEGAND KR500E READY ON PIN A8 (D0) & A9 (D1)");
-  Serial.println("TELEGRAM PRE-START ALARM READY ON PIN 53 (2s ON / 2s OFF) & TRUCK BTN ON PIN A5");
+  Serial.println("TELEGRAM PRE-START ALARM READY ON PIN 53 (2s ON / 2s OFF), TRUCK BTN ON A5, PAUSE BTN ON A6 & PAUSE LED ON A7");
 }
 
 // Buffer penerimaan serial non-blocking agar respon relay 0ms tanpa delay readStringUntil
@@ -395,58 +467,71 @@ void processSerialCommand(String inputLine) {
   inputLine.trim();
   if (inputLine.length() == 0) return;
 
-  if (inputLine == "PING_HB" || inputLine.startsWith("PING")) {
+  if (inputLine.indexOf("PING_HB") >= 0 || inputLine.startsWith("PING")) {
     lastHeartbeatTime = millis(); // Segarkan watchdog timer dari heartbeat HMI
     Serial.println("PONG_HB");
     return;
   }
 
-  if (inputLine == "RFID_ACK:OK") {
+  if (inputLine.indexOf("RFID_ACK:OK") >= 0) {
     lastHeartbeatTime = millis();
     triggerRfidFeedback(true);
     return;
   }
 
-  if (inputLine == "RFID_ACK:ERR") {
+  if (inputLine.indexOf("RFID_ACK:ERR") >= 0) {
     lastHeartbeatTime = millis();
     triggerRfidFeedback(false);
     return;
   }
 
-  if (inputLine == "TG_ALARM:ON") {
+  if (inputLine.indexOf("TG_ALARM:ON") >= 0) {
     lastHeartbeatTime = millis();
     setTelegramAlarmEnabled(true, true);
     Serial.println("ACK_TG_ALARM:ON");
     return;
   }
 
-  if (inputLine == "TG_ALARM:SOLID") {
+  if (inputLine.indexOf("TG_ALARM:SOLID") >= 0) {
     lastHeartbeatTime = millis();
     setTelegramAlarmEnabled(true, false);
     Serial.println("ACK_TG_ALARM:SOLID");
     return;
   }
 
-  if (inputLine == "TG_ALARM:OFF") {
+  if (inputLine.indexOf("TG_ALARM:OFF") >= 0) {
     lastHeartbeatTime = millis();
     setTelegramAlarmEnabled(false, true);
     Serial.println("ACK_TG_ALARM:OFF");
     return;
   }
 
-  // Protokol Frame: "RELAY:1,0,0,1,0..."
-  if (inputLine.startsWith("RELAY:")) {
-    lastHeartbeatTime = millis(); // Segarkan watchdog timer
-    digitalWrite(LED_INDICATOR, HIGH); // Flash LED visual
-    
-    String payload = inputLine.substring(6); // Ambil data setelah "RELAY:"
-    parseAndApplyRelays(payload);
-    
-    // Kirim balik verifikasi status (ACK) ke konsol HMI
-    Serial.print("ACK_OK:STATES=");
-    Serial.println(payload);
-    
-    digitalWrite(LED_INDICATOR, LOW);
+  if (inputLine.indexOf("PAUSE_LED:BLINK") >= 0) {
+    lastHeartbeatTime = millis();
+    setPauseLedBlink(true);
+    Serial.println("ACK_PAUSE_LED:BLINK");
+    return;
+  }
+
+  if (inputLine.indexOf("PAUSE_LED:SOLID") >= 0) {
+    lastHeartbeatTime = millis();
+    setPauseLedBlink(false);
+    Serial.println("ACK_PAUSE_LED:SOLID");
+    return;
+  }
+
+  // Protokol Frame: "RELAY:1,0,0,1,0..." (tahan terhadap karakter noise EMI di awal baris)
+  int relayPos = inputLine.indexOf("RELAY:");
+  if (relayPos >= 0) {
+    String payload = inputLine.substring(relayPos + 6);
+    payload.trim();
+    if (parseAndApplyRelays(payload)) {
+      lastHeartbeatTime = millis(); // Segarkan watchdog timer hanya jika frame valid
+      digitalWrite(LED_INDICATOR, HIGH);
+      Serial.print("ACK_OK:STATES=");
+      Serial.println(payload);
+      digitalWrite(LED_INDICATOR, LOW);
+    }
   }
 }
 
@@ -465,7 +550,9 @@ void loop() {
   checkAndProcessWiegandRfid();
   stepRfidFeedback();
   stepTelegramAlarm();
+  stepPauseLed();
   pollDriverConfirmButton();
+  pollPauseResumeButton();
 
   // --- KOMUNIKASI SERIAL USB (NON-BLOCKING): TERIMA PERINTAH DARI HMI ---
   while (Serial.available() > 0) {
@@ -550,6 +637,8 @@ void transmitTelemetry() {
   Serial.print(isDriverReleasePressed ? "1" : "0");
   Serial.print(",\"driver_edge\":");
   Serial.print(isDriverEdge ? "1" : "0");
+  Serial.print(",\"pause_btn\":");
+  Serial.print(pauseBtnStable == LOW ? "1" : "0");
   Serial.print(",\"btn\":{");
   
   for (int i = 0; i < NUM_BUTTONS; i++) {
@@ -569,13 +658,15 @@ void transmitTelemetry() {
 }
 
 /**
- * Memisahkan baris comma-delimited string dari HMI dan menerapkan output ke pin relay fisik
+ * Memisahkan baris comma-delimited string dari HMI dan menerapkan output ke pin relay fisik.
+ * Validasi ketat: wajib tepat 27 nilai '0'/'1' agar frame rusak akibat noise EMI tidak mematikan relay secara acak.
  */
-void parseAndApplyRelays(String data) {
+bool parseAndApplyRelays(String data) {
+  bool parsedStates[NUM_RELAYS];
   int relayIndex = 0;
   int strIndex = 0;
   
-  while (relayIndex < NUM_RELAYS && strIndex < data.length()) {
+  while (relayIndex < NUM_RELAYS && strIndex < (int)data.length()) {
     int commaIndex = data.indexOf(',', strIndex);
     String bitValStr;
     
@@ -588,18 +679,26 @@ void parseAndApplyRelays(String data) {
     }
     
     bitValStr.trim();
-    bool stateValue = (bitValStr == "1");
-    currentStates[relayIndex] = stateValue;
-    
-    // Terapkan level tegangan berdasarkan jenis relai (Active-Low/Active-High)
-    if (ACTIVE_LOW_RELAYS) {
-      digitalWrite(relayPins[relayIndex], stateValue ? LOW : HIGH);
-    } else {
-      digitalWrite(relayPins[relayIndex], stateValue ? HIGH : LOW);
+    if (bitValStr != "0" && bitValStr != "1") {
+      return false; // Frame korup akibat noise EMI — abaikan agar relay tetap pada kondisi terakhir yang aman
     }
-    
+    parsedStates[relayIndex] = (bitValStr == "1");
     relayIndex++;
   }
+
+  if (relayIndex != NUM_RELAYS) {
+    return false; // Frame terpotong — jangan terapkan sebagian
+  }
+
+  for (int i = 0; i < NUM_RELAYS; i++) {
+    currentStates[i] = parsedStates[i];
+    if (ACTIVE_LOW_RELAYS) {
+      digitalWrite(relayPins[i], parsedStates[i] ? LOW : HIGH);
+    } else {
+      digitalWrite(relayPins[i], parsedStates[i] ? HIGH : LOW);
+    }
+  }
+  return true;
 }
 
 /**
@@ -611,6 +710,7 @@ void emergencySafetyShutdown() {
     digitalWrite(relayPins[i], ACTIVE_LOW_RELAYS ? HIGH : LOW);
   }
   setTelegramAlarmEnabled(false);
+  setPauseLedBlink(false);
   
   // Led berkedip ekstrim cepat tanda shutdown aktif
   digitalWrite(LED_INDICATOR, HIGH);

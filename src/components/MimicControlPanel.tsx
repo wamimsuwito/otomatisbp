@@ -815,10 +815,7 @@ export const MimicControlPanel: React.FC<MimicControlPanelProps> = ({
     !!panelState.gateSemenHopperOpen || !!panelState.gateSemen2HopperOpen || !!hwButtons.dump_semen || !!hwButtons.dump_semen_2;
   const isSemenFlowing = !!panelState.screwSemenActive && !isDumpSemenActive;
 
-  const isBottomConveyorLit =
-    !!panelState.conveyorBottomActive &&
-    (!!panelState.isTelegramUtilityActive ||
-      !(panelState.isAuto && ((!panelState.isRunning && !panelState.isPaused) || panelState.productionState === "COMPLETE")));
+  const isBottomConveyorLit = !!panelState.conveyorBottomActive;
 
   const formatJogTag = (key: string): string | undefined => {
     if (panelState.isPaused) return undefined;

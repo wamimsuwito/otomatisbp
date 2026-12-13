@@ -16,11 +16,15 @@ import {
   CloudSyncStatus,
   DEFAULT_FIREBASE_DATABASE_ID,
   DEFAULT_FIREBASE_PROJECT_ID,
+  LIVE_MIRRORING_CONFIG_EVENT,
+  LiveMirroringConfig,
   buildPlantCloudSnapshot,
   clearCloudSyncCredentials,
   getCloudSyncStatus,
+  loadLiveMirroringConfig,
   pushPlantCloudSnapshot,
-  saveCloudSyncConfig
+  saveCloudSyncConfig,
+  saveLiveMirroringConfig
 } from "../../lib/cloudMonitoring";
 
 interface CloudSyncPanelProps {
@@ -42,6 +46,7 @@ export const CloudSyncPanel: React.FC<CloudSyncPanelProps> = ({
   const [projectIdInput, setProjectIdInput] = useState(DEFAULT_FIREBASE_PROJECT_ID);
   const [databaseIdInput, setDatabaseIdInput] = useState(DEFAULT_FIREBASE_DATABASE_ID);
   const [enabledToggle, setEnabledToggle] = useState(true);
+  const [liveMirrorConfig, setLiveMirrorConfig] = useState<LiveMirroringConfig>(() => loadLiveMirroringConfig());
   const [serviceAccountPaste, setServiceAccountPaste] = useState("");
   const [showKeyEditor, setShowKeyEditor] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
@@ -78,15 +83,19 @@ export const CloudSyncPanel: React.FC<CloudSyncPanelProps> = ({
 
   useEffect(() => {
     refreshStatus();
+    const syncMirror = () => setLiveMirrorConfig(loadLiveMirroringConfig());
+    window.addEventListener(LIVE_MIRRORING_CONFIG_EVENT, syncMirror);
     const api = (window as any).electronAPI;
+    let unsub: any = null;
     if (api && typeof api.onCloudSyncStatusUpdated === "function") {
-      const unsub = api.onCloudSyncStatusUpdated((next: CloudSyncStatus) => {
+      unsub = api.onCloudSyncStatusUpdated((next: CloudSyncStatus) => {
         setStatus(next);
       });
-      return () => {
-        if (typeof unsub === "function") unsub();
-      };
     }
+    return () => {
+      window.removeEventListener(LIVE_MIRRORING_CONFIG_EVENT, syncMirror);
+      if (typeof unsub === "function") unsub();
+    };
   }, []);
 
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -299,6 +308,88 @@ export const CloudSyncPanel: React.FC<CloudSyncPanelProps> = ({
             className="w-4 h-4 accent-[#00ffd0] cursor-pointer"
           />
         </label>
+
+        {/* Saklar ON/OFF Live Mirroring Layar Produksi (Default OFF) */}
+        <div
+          className={`p-2.5 rounded border space-y-2 transition-colors ${
+            liveMirrorConfig.enabled
+              ? "bg-emerald-950/30 border-emerald-500/45"
+              : "bg-slate-950 border-slate-800"
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-[10px] font-sans font-bold text-slate-200 uppercase">
+                  Saklar Live Mirroring Layar Produksi (Kantor Pusat)
+                </span>
+                <span
+                  className={`px-1.5 py-0.5 rounded text-[8px] font-mono font-black uppercase ${
+                    liveMirrorConfig.enabled
+                      ? "bg-emerald-500/20 text-emerald-300 border border-emerald-400/40"
+                      : "bg-slate-800 text-slate-400 border border-slate-700"
+                  }`}
+                >
+                  {liveMirrorConfig.enabled ? `ON (${liveMirrorConfig.intervalSec} DTK)` : "OFF (0 BEBAN EKSTRA)"}
+                </span>
+              </div>
+              <span className="text-[8.5px] font-mono text-slate-400 block mt-0.5">
+                Jika ON, kirim data layar timbangan &amp; mesin live (Read-Only) saat produksi berjalan. Matikan jika tidak sedang dipantau.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                const next = saveLiveMirroringConfig({
+                  ...liveMirrorConfig,
+                  enabled: !liveMirrorConfig.enabled,
+                });
+                setLiveMirrorConfig(next);
+                appendLog(
+                  next.enabled
+                    ? `Saklar Live Mirroring dinyalakan (ON • tiap ${next.intervalSec} detik saat produksi).`
+                    : "Saklar Live Mirroring dimatikan (OFF • 0 beban ekstra)."
+                );
+              }}
+              className={`px-3 py-1 rounded text-[9.5px] font-mono font-black uppercase border cursor-pointer shrink-0 transition-all ${
+                liveMirrorConfig.enabled
+                  ? "bg-emerald-500 hover:bg-emerald-400 text-slate-950 border-emerald-300"
+                  : "bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-600"
+              }`}
+            >
+              {liveMirrorConfig.enabled ? "ON" : "OFF"}
+            </button>
+          </div>
+
+          {liveMirrorConfig.enabled && (
+            <div className="flex items-center justify-between pt-1.5 border-t border-emerald-500/20 text-[9px] font-mono">
+              <span className="text-emerald-200/80 uppercase">Interval Kirim Saat Produksi:</span>
+              <div className="flex items-center gap-1">
+                {([3, 5, 10] as const).map((sec) => (
+                  <button
+                    key={sec}
+                    type="button"
+                    onClick={() => {
+                      const next = saveLiveMirroringConfig({
+                        ...liveMirrorConfig,
+                        intervalSec: sec,
+                      });
+                      setLiveMirrorConfig(next);
+                      appendLog(`Interval Live Mirroring diubah ke ${sec} detik.`);
+                    }}
+                    className={`px-2 py-0.5 rounded border cursor-pointer font-bold ${
+                      liveMirrorConfig.intervalSec === sec
+                        ? "bg-emerald-500/25 border-emerald-400/50 text-emerald-200"
+                        : "bg-slate-950 border-slate-700 text-slate-400 hover:text-slate-200"
+                    }`}
+                  >
+                    {sec} dtk
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
 
         {/* Status & Import Kunci Service Account */}
         <div className="p-3 bg-slate-950/90 border border-slate-800 rounded space-y-2.5">

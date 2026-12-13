@@ -38,7 +38,8 @@ import {
   Save,
   StickyNote,
   Radio,
-  Truck
+  Truck,
+  Lock
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { LoginModal } from "./components/admin/LoginModal";
@@ -58,11 +59,33 @@ import {
 import { MoistureControlModal } from "./components/MoistureControlModal";
 import { QuarryAggregateModal } from "./components/QuarryAggregateModal";
 import { ThemeSwitcherButton } from "./components/ThemeSwitcherButton";
-import { webSerialService, SerialStatus } from "./lib/webSerial";
+import { webSerialService, SerialStatus, getSavedArduinoSerialConfig } from "./lib/webSerial";
+import { buildHalfA4DotMatrixTicketHtml } from "./lib/ticketPrintTemplate";
 import { scaleIndicatorService, ScaleChannel, ScaleChannelState } from "./lib/scaleIndicatorService";
 import { loadRelayConfig } from "./components/admin/relay-config/ConfigState";
 import { queueForCloudSync } from "./lib/syncService";
-import { buildPlantCloudSnapshot, pushPlantCloudSnapshot } from "./lib/cloudMonitoring";
+import {
+  buildPlantCloudSnapshot,
+  pushPlantCloudSnapshot,
+  fetchBranchDailyReportsFromCloud,
+  formatShortBpLabel,
+  getWibDateString,
+  LiveMirrorPayload,
+  LiveMirroringConfig,
+  LIVE_MIRRORING_CONFIG_EVENT,
+  loadLiveMirroringConfig
+} from "./lib/cloudMonitoring";
+import { buildLocalPlantDailyReport, buildTelegramProductionSummaryReply, formatIndonesianDateUpper, recalculatePlantSectionTotals, PlantDailyReportSection, DailyGradeSummary, DailySiloStockEntry } from "./lib/dailyProductionReport";
+import {
+  ManualDumpSummary,
+  ManualDumpTrackerState,
+  allocateManualAggregateSplit,
+  createIdleManualDumpTracker,
+  createManualDumpTracker,
+  getManualDumpSummary,
+  isManualDumpSummaryEqual,
+  updateManualDumpTracker
+} from "./lib/manualDumpTracker";
 import {
   DEFAULT_TELEGRAM_BOT_CONFIG,
   TelegramBotConfig as TelegramBotConfigState,
@@ -73,7 +96,7 @@ import {
   sendTelegramReply,
   subscribeSimulatedTelegramCommands,
 } from "./lib/telegramBotService";
-import { archiveCompletedBatches, archiveBatchCustomerAmendment, syncMasterSnapshotToArchive } from "./lib/archiveStorage";
+import { archiveCompletedBatches, archiveBatchCustomerAmendment, syncMasterSnapshotToArchive, loadArchivedMonthLogs } from "./lib/archiveStorage";
 import {
   MaterialCycleState,
   createMaterialCycleState,
@@ -1081,9 +1104,7 @@ const ScadaDiagram = ({
   const isAir = isAuto
     ? ((isRunning || isTelegramUtilityActive) ? valveWaterActive : false)
     : (valveWaterActive || !!joggingAir);
-  const isAggregat = isAuto
-    ? (((isRunning && productionState !== 'COMPLETE' && mixerState !== 'complete' && !isDone) || isTelegramUtilityActive) ? (conveyorBottomActive || conveyorUpperActive || isPasirActive || isBatuActive) : false)
-    : (conveyorBottomActive || conveyorUpperActive || isPasirActive || isBatuActive);
+  const isAggregat = conveyorBottomActive || conveyorUpperActive || isPasirActive || isBatuActive;
 
   // Extract cement silo number
   const siloMatch = activeSiloSemen ? (activeSiloSemen.match(/Silo\s*(\d+)/i) || activeSiloSemen.match(/(\d+)/)) : null;
@@ -1095,12 +1116,8 @@ const ScadaDiagram = ({
 
   const isWaterDischargeOpen = gateWaterHopperOpen;
 
-  const isBottomConvRunning = isAuto
-    ? (conveyorBottomActive && (isTelegramUtilityActive || (isRunning && productionState !== 'COMPLETE' && mixerState !== 'complete' && !isDone)))
-    : conveyorBottomActive;
-  const isUpperConvRunning = isAuto
-    ? (conveyorUpperActive && (isTelegramUtilityActive || (isRunning && productionState !== 'COMPLETE' && mixerState !== 'complete' && !isDone)))
-    : conveyorUpperActive;
+  const isBottomConvRunning = conveyorBottomActive;
+  const isUpperConvRunning = conveyorUpperActive;
 
   // Single-source of truth variables for concrete level
   const mixerCurrentVolume = currentMixerVolume;
@@ -4696,15 +4713,58 @@ const PrintTicketModal = ({
     dateStr = `${d.getDate()}/${d.getMonth() + 1}/${d.getFullYear()}`;
   }
 
+  const handleDirectOrBrowserPrint = () => {
+    const electronApi = (window as any).electronAPI;
+    if (electronApi && typeof electronApi.printTicketSilent === 'function') {
+      const ticketHtml = buildHalfA4DotMatrixTicketHtml(log, {
+        companyLogo,
+        companyName,
+        companyTagline,
+        batchingPlantCode,
+        activeOperatorName: operatorDisplayName,
+      });
+      electronApi
+        .printTicketSilent(ticketHtml)
+        .then((res: any) => {
+          if (!res?.ok) {
+            window.print();
+          }
+        })
+        .catch(() => {
+          window.print();
+        });
+      return;
+    }
+    window.print();
+  };
+
   return (
     <div className="fixed inset-0 z-[1000] flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 overflow-y-auto select-none print:p-0 print:bg-white print:backdrop-blur-none">
       <style dangerouslySetInnerHTML={{__html: `
+        @page {
+          size: 210mm 139.7mm;
+          margin: 3.5mm 6mm;
+        }
         @media print {
+          html, body {
+            margin: 0 !important;
+            padding: 0 !important;
+            background: #ffffff !important;
+            max-height: 132mm !important;
+            overflow: hidden !important;
+          }
           body * {
             visibility: hidden !important;
           }
           #print-ticket-sheet, #print-ticket-sheet * {
             visibility: visible !important;
+            color: #000000 !important;
+            border-color: #000000 !important;
+            background: #ffffff !important;
+            background-color: #ffffff !important;
+            -webkit-font-smoothing: none !important;
+            text-rendering: optimizeSpeed !important;
+            font-weight: 700 !important;
           }
           #print-ticket-sheet {
             position: absolute !important;
@@ -4712,10 +4772,30 @@ const PrintTicketModal = ({
             top: 0 !important;
             width: 100% !important;
             max-width: 100% !important;
+            max-height: 130mm !important;
             border: none !important;
             box-shadow: none !important;
             margin: 0 !important;
-            padding: 10px !important;
+            padding: 0 !important;
+            font-family: Tahoma, Arial, Helvetica, sans-serif !important;
+            font-size: 10px !important;
+            line-height: 1.18 !important;
+            overflow: hidden !important;
+            page-break-after: avoid !important;
+            break-inside: avoid !important;
+          }
+          #print-ticket-sheet img {
+            width: 36px !important;
+            height: 36px !important;
+            filter: grayscale(100%) contrast(280%) brightness(85%) !important;
+          }
+          #print-ticket-sheet table th,
+          #print-ticket-sheet table td {
+            padding: 2px 5px !important;
+            border: 1.5px solid #000000 !important;
+          }
+          #print-ticket-sheet .h-20 {
+            height: 44px !important;
           }
           #print-controls {
             display: none !important;
@@ -4727,12 +4807,12 @@ const PrintTicketModal = ({
         <div id="print-controls" className="flex items-center justify-between bg-slate-900 border border-slate-800 p-3 rounded-[6px] shadow-lg shrink-0">
           <span className="text-[11px] font-sans font-black tracking-wider text-cyan-400 uppercase flex items-center gap-1.5">
             <span className="w-2 h-2 rounded-full bg-emerald-500 animate-ping"></span>
-            BUKTI TIMBANG READY UNTUK DICETAK
+            BUKTI TIMBANG READY UNTUK DICETAK (HALF-A4 5.5" DOT MATRIX)
           </span>
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => window.print()}
+              onClick={handleDirectOrBrowserPrint}
               className="bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-mono font-black uppercase px-4 py-1.5 rounded transition-all cursor-pointer shadow-[0_0_8px_rgba(16,185,129,0.3)] flex items-center gap-1"
             >
               Cetak Tiket
@@ -4982,204 +5062,7 @@ function buildPrintTicketHtml(
     activeOperatorName?: string;
   }
 ): string {
-  const operatorDisplayName = (log.operatorName || opts.activeOperatorName || '').trim();
-  const targets = log.targets || { pasir1: 0, pasir2: 0, batu1: 0, batu2: 0, semen: 0, air: 0 };
-  const actuals = log.actuals || { pasir1: 0, pasir2: 0, batu1: 0, batu2: 0, semen: 0, air: 0 };
-
-  const qPasir1 = log.quarryPasir1 ?? '';
-  const qPasir2 = log.quarryPasir2 ?? '';
-  const qBatu1 = log.quarryBatu1 ?? '';
-  const qBatu2 = log.quarryBatu2 ?? '';
-
-  const labelPasir1 = qPasir1 ? `Pasir 1 / ${qPasir1}` : 'Pasir 1';
-  const labelPasir2 = qPasir2 ? `Pasir 2 / ${qPasir2}` : 'Pasir 2';
-  const labelBatu1 = qBatu1 ? `Batu 1 / ${qBatu1}` : 'Batu 1';
-  const labelBatu2 = qBatu2 ? `Batu 2 / ${qBatu2}` : 'Batu 2';
-
-  const roundKg = (val: any): number => {
-    if (val === undefined || val === null || isNaN(Number(val))) return 0;
-    return Math.round(Number(val));
-  };
-
-  const formatVal = (val: any) => roundKg(val).toString();
-
-  const isAllActualsZero =
-    (Number(actuals.pasir1) || 0) +
-      (Number(actuals.pasir2) || 0) +
-      (Number(actuals.batu1) || 0) +
-      (Number(actuals.batu2) || 0) +
-      (Number(actuals.semen) || 0) +
-      (Number(actuals.air) || 0) ===
-    0;
-
-  const rawMode = String(log.productionMode || 'AUTO').toUpperCase();
-  const modeLabel = rawMode === 'SEMI_AUTO' || rawMode === 'SEMI-AUTO' ? 'SEMI-AUTO' : rawMode === 'AUTO' ? 'AUTO' : 'MANUAL';
-  const isManualOrHasActuals = rawMode === 'MANUAL' || rawMode === 'SEMI_AUTO' || rawMode === 'SEMI-AUTO' || !isAllActualsZero;
-
-  const actPasir1 = isManualOrHasActuals ? Number(actuals.pasir1) || 0 : targets.pasir1;
-  const actPasir2 = isManualOrHasActuals ? Number(actuals.pasir2) || 0 : targets.pasir2;
-  const actBatu1 = isManualOrHasActuals ? Number(actuals.batu1) || 0 : targets.batu1;
-  const actBatu2 = isManualOrHasActuals ? Number(actuals.batu2) || 0 : targets.batu2;
-  const actSemen = isManualOrHasActuals ? Number(actuals.semen) || 0 : targets.semen;
-  const actAir = isManualOrHasActuals ? Number(actuals.air) || 0 : targets.air;
-
-  const computeDev = (act: any, tgt: any) => {
-    const a = roundKg(act);
-    const t = roundKg(tgt);
-    if (t === 0 && a === 0) return 0;
-    return a - t;
-  };
-  const formatDev = (val: number) => {
-    const rounded = Math.round(val);
-    if (rounded === 0) return '0';
-    return rounded > 0 ? `+${rounded}` : `-${Math.abs(rounded)}`;
-  };
-
-  const printTime = new Date()
-    .toLocaleString('id-ID', {
-      year: 'numeric',
-      month: 'numeric',
-      day: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-    })
-    .replace(/\./g, ':');
-
-  let dateStr = '';
-  if (log.timestamp) {
-    const dt = typeof log.timestamp === 'string' ? new Date(log.timestamp) : log.timestamp;
-    if (dt instanceof Date && !isNaN(dt.getTime())) {
-      dateStr = `${dt.getDate()}/${dt.getMonth() + 1}/${dt.getFullYear()}`;
-    } else {
-      dateStr = String(log.timestamp).split(',')[0];
-    }
-  } else {
-    const d = new Date();
-    dateStr = `${d.getDate()}/${d.getMonth() + 1}/${d.getFullYear()}`;
-  }
-
-  const rows = [
-    { label: labelPasir1, tgt: targets.pasir1, act: actPasir1, dev: computeDev(actPasir1, targets.pasir1) },
-    { label: labelPasir2, tgt: targets.pasir2, act: actPasir2, dev: computeDev(actPasir2, targets.pasir2) },
-    { label: labelBatu1, tgt: targets.batu1, act: actBatu1, dev: computeDev(actBatu1, targets.batu1) },
-    { label: labelBatu2, tgt: targets.batu2, act: actBatu2, dev: computeDev(actBatu2, targets.batu2) },
-    { label: 'Semen', tgt: targets.semen, act: actSemen, dev: computeDev(actSemen, targets.semen) },
-    { label: 'Air', tgt: targets.air, act: actAir, dev: computeDev(actAir, targets.air) },
-  ];
-
-  const logoHtml = opts.companyLogo
-    ? `<img src="${escapePrintHtml(opts.companyLogo)}" style="width:52px;height:52px;border-radius:50%;object-fit:cover;border:2px solid #cbd5e1;" />`
-    : `<div style="width:52px;height:52px;border-radius:50%;border:3px solid #1e40af;display:flex;align-items:center;justify-content:center;font-weight:700;text-align:center;font-size:8px;color:#1e40af;line-height:1.1;">PT FARIKA<br><span style="color:#ef4444;font-weight:900;">RIAU</span><br>PERKASA</div>`;
-
-  return `<!DOCTYPE html>
-<html lang="id">
-<head>
-<meta charset="utf-8" />
-<title>Bukti Timbang ${escapePrintHtml(log.id || '')}</title>
-<style>
-  @page { size: auto; margin: 10mm; }
-  * { box-sizing: border-box; }
-  body { font-family: Arial, Helvetica, sans-serif; color: #1e293b; background: #fff; margin: 0; padding: 12px; font-size: 11px; }
-  .header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #1e293b; padding-bottom: 10px; }
-  .brand { display: flex; align-items: center; gap: 12px; }
-  .company-name { font-size: 16px; font-weight: 900; color: #1e3a8a; text-transform: uppercase; margin: 0; }
-  .tagline { font-size: 10px; font-weight: 800; color: #334155; text-transform: uppercase; margin-top: 2px; }
-  .addr { font-size: 8.5px; color: #64748b; margin-top: 2px; font-family: monospace; }
-  .seri { text-align: right; font-family: monospace; font-size: 9.5px; color: #64748b; }
-  .seri strong { display: block; font-size: 11px; color: #0f172a; margin-top: 2px; }
-  .banner { margin: 12px 0; background: #f1f5f9; border: 1px solid #cbd5e1; padding: 6px 10px; text-align: center; border-radius: 3px; }
-  .banner-title { font-weight: 900; letter-spacing: 1.5px; font-size: 12.5px; text-transform: uppercase; margin-right: 8px; }
-  .badge { background: #0f172a; color: #fff; font-family: monospace; font-size: 9px; font-weight: 900; padding: 2px 6px; border-radius: 3px; }
-  .meta-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; border-bottom: 1px dashed #94a3b8; padding-bottom: 10px; margin-bottom: 10px; font-size: 10px; }
-  .meta-col-right { border-left: 1px solid #e2e8f0; padding-left: 14px; }
-  .meta-row { display: flex; margin-bottom: 3px; }
-  .meta-lbl { width: 92px; color: #64748b; font-weight: 600; flex-shrink: 0; }
-  .meta-sep { margin-right: 6px; }
-  .meta-val { font-weight: 700; color: #0f172a; text-transform: uppercase; }
-  .table-caption { text-align: center; font-family: monospace; font-size: 8.5px; font-weight: 900; color: #64748b; text-transform: uppercase; margin-bottom: 4px; }
-  table { width: 100%; border-collapse: collapse; font-size: 10.5px; }
-  th, td { border: 1px solid #64748b; padding: 5px 6px; }
-  th { background: #f8fafc; font-weight: 900; text-align: center; }
-  th.left, td.left { text-align: left; font-weight: 700; }
-  td.num { text-align: center; font-family: monospace; }
-  td.dev-neg { color: #ef4444; font-weight: 700; }
-  .signs { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 16px; text-align: center; margin-top: 24px; font-size: 9.5px; }
-  .sign-box { height: 74px; display: flex; flex-direction: column; justify-content: space-between; align-items: center; }
-  .sign-line { width: 85%; border-bottom: 1px solid #64748b; }
-  .footer { margin-top: 18px; border-top: 1px solid #e2e8f0; padding-top: 8px; text-align: center; font-size: 8px; color: #64748b; }
-</style>
-</head>
-<body>
-  <div class="header">
-    <div class="brand">
-      ${logoHtml}
-      <div>
-        <div class="company-name">${escapePrintHtml(opts.companyName)}</div>
-        <div class="tagline">${escapePrintHtml(opts.companyTagline)}</div>
-        <div class="addr">Jl Soekarno - Hatta Komplek SKA Blok E 62 Telp. 0761-571655</div>
-      </div>
-    </div>
-    <div class="seri">
-      No. Seri:
-      <strong>BP-${escapePrintHtml(opts.batchingPlantCode)}-${escapePrintHtml(log.id || '000000')}</strong>
-    </div>
-  </div>
-  <div class="banner">
-    <span class="banner-title">BUKTI TIMBANG (${escapePrintHtml(opts.batchingPlantCode)})</span>
-    <span class="badge">${escapePrintHtml(modeLabel)}</span>
-  </div>
-  <div class="meta-grid">
-    <div>
-      <div class="meta-row"><span class="meta-lbl">Tanggal</span><span class="meta-sep">:</span><span class="meta-val">${escapePrintHtml(dateStr)}</span></div>
-      <div class="meta-row"><span class="meta-lbl">Nama Pelanggan</span><span class="meta-sep">:</span><span class="meta-val">${escapePrintHtml(log.pelanggan || '')}</span></div>
-      <div class="meta-row"><span class="meta-lbl">Lokasi Proyek</span><span class="meta-sep">:</span><span class="meta-val">${escapePrintHtml(log.lokasi || '')}</span></div>
-      <div class="meta-row"><span class="meta-lbl">Mutu Beton</span><span class="meta-sep">:</span><span class="meta-val" style="color:#1e3a8a;">${escapePrintHtml(normalizeMutuName(log.recipeName) || '-')}</span></div>
-      <div class="meta-row"><span class="meta-lbl">Slump</span><span class="meta-sep">:</span><span class="meta-val">${escapePrintHtml(formatPrintoutSlump(log.slump))}</span></div>
-      <div class="meta-row"><span class="meta-lbl">Volume</span><span class="meta-sep">:</span><span class="meta-val">${escapePrintHtml(log.volume || '1')} M³</span></div>
-    </div>
-    <div class="meta-col-right">
-      <div class="meta-row"><span class="meta-lbl">Jam Mulai</span><span class="meta-sep">:</span><span class="meta-val" style="font-family:monospace;">${escapePrintHtml(log.startTime || '-')}</span></div>
-      <div class="meta-row"><span class="meta-lbl">Jam Selesai</span><span class="meta-sep">:</span><span class="meta-val" style="font-family:monospace;">${escapePrintHtml(log.endTime || '-')}</span></div>
-      <div class="meta-row"><span class="meta-lbl">Nama Sopir</span><span class="meta-sep">:</span><span class="meta-val">${escapePrintHtml(log.sopir || '')}</span></div>
-      <div class="meta-row"><span class="meta-lbl">Nomor Mobil</span><span class="meta-sep">:</span><span class="meta-val" style="font-family:monospace;">${escapePrintHtml(log.noKendaraan || '')}</span></div>
-      <div class="meta-row"><span class="meta-lbl">Operator Plant</span><span class="meta-sep">:</span><span class="meta-val">${escapePrintHtml(operatorDisplayName || '-')}</span></div>
-    </div>
-  </div>
-  <div class="table-caption">Aktual penimbangan (Kg)</div>
-  <table>
-    <thead>
-      <tr>
-        <th class="left" style="width:28%;">Material</th>
-        <th style="width:24%;">Target</th>
-        <th style="width:24%;">Realisasi</th>
-        <th style="width:24%;">Deviasi</th>
-      </tr>
-    </thead>
-    <tbody>
-      ${rows
-        .map(
-          (r) => `<tr>
-        <td class="left">${escapePrintHtml(r.label)}</td>
-        <td class="num">${escapePrintHtml(formatVal(r.tgt))}</td>
-        <td class="num">${escapePrintHtml(formatVal(r.act))}</td>
-        <td class="num ${r.dev !== 0 ? 'dev-neg' : ''}">${escapePrintHtml(formatDev(r.dev))}</td>
-      </tr>`
-        )
-        .join('')}
-    </tbody>
-  </table>
-  <div class="signs">
-    <div class="sign-box"><strong>Penerima,</strong><div class="sign-line"></div></div>
-    <div class="sign-box"><strong>Operator,</strong><div style="width:100%;display:flex;flex-direction:column;align-items:center;gap:3px;">${operatorDisplayName ? `<span style="font-weight:700;text-transform:uppercase;">${escapePrintHtml(operatorDisplayName)}</span>` : ''}<div class="sign-line"></div></div></div>
-    <div class="sign-box"><strong>Quality Control,</strong><div class="sign-line"></div></div>
-  </div>
-  <div class="footer">
-    <div>Dokumen ini dibuat secara otomatis oleh sistem.</div>
-    <div style="font-family:monospace;margin-top:2px;">Waktu Cetak: ${escapePrintHtml(printTime)}</div>
-  </div>
-</body>
-</html>`;
+  return buildHalfA4DotMatrixTicketHtml(log, opts);
 }
 
 interface TopCompanyHeaderProps {
@@ -5195,6 +5078,7 @@ interface TopCompanyHeaderProps {
   time: Date;
   localIp?: string;
   onLogoutClick: () => void;
+  isLogoutLocked?: boolean;
   onFillSiloClick: () => void;
   onMimicClick: () => void;
   onStickyNoteClick?: () => void;
@@ -5214,6 +5098,7 @@ const TopCompanyHeader = ({
   time,
   localIp,
   onLogoutClick,
+  isLogoutLocked = false,
   onFillSiloClick,
   onMimicClick,
   onStickyNoteClick,
@@ -5270,22 +5155,13 @@ const TopCompanyHeader = ({
             if (serialStatus === 'CONNECTED') {
               webSerialService.disconnect();
             } else {
-              let preferredPort = 'COM7';
-              let baud = 115200;
-              try {
-                const savedCom = localStorage.getItem('batching_plant_com_settings');
-                if (savedCom) {
-                  const parsed = JSON.parse(savedCom);
-                  if (parsed?.arduino?.port) preferredPort = parsed.arduino.port;
-                  if (parsed?.arduino?.baudRate) baud = parseInt(parsed.arduino.baudRate, 10) || 115200;
-                }
-              } catch {}
-              webSerialService.connect(baud, preferredPort);
+              const cfg = getSavedArduinoSerialConfig();
+              webSerialService.connect(cfg.baudRate, cfg.port);
             }
           }}
           title={serialStatus === 'CONNECTED'
-            ? 'Kontroler Terhubung via Kabel USB (Klik untuk memutus)'
-            : 'Hubungkan Kabel USB Kontroler agar 27 Relai bekerja nyata'}
+            ? `Kontroler Terhubung via ${webSerialService.getActivePortName()} (Klik untuk memutus)`
+            : `Hubungkan Kabel USB Kontroler (${webSerialService.getActivePortName()}) agar 27 Relai bekerja nyata`}
           className={`flex items-center gap-1.5 font-mono text-[9px] font-black px-2.5 h-7 rounded-full border uppercase cursor-pointer transition-all whitespace-nowrap ${
             serialStatus === 'CONNECTED'
               ? 'bg-emerald-950/85 hover:bg-emerald-900 text-emerald-300 border-emerald-500/50 shadow-[0_0_10px_rgba(16,185,129,0.25)]'
@@ -5296,7 +5172,7 @@ const TopCompanyHeader = ({
         >
           <Usb size={11} className={serialStatus === 'CONNECTED' ? 'text-emerald-400' : 'text-amber-400'} />
           <span>
-            KONTROLER: {serialStatus === 'CONNECTED' ? 'ON' : serialStatus === 'CONNECTING' ? 'SYNC...' : serialStatus === 'RECONNECTING' ? 'RETRY' : 'CONNECT'}
+            {webSerialService.getActivePortName()}: {serialStatus === 'CONNECTED' ? 'ON' : serialStatus === 'CONNECTING' ? 'SYNC...' : serialStatus === 'RECONNECTING' ? 'RETRY' : 'CONNECT'}
           </span>
         </button>
 
@@ -5310,11 +5186,24 @@ const TopCompanyHeader = ({
           <button
             type="button"
             onClick={onLogoutClick}
-            className="bg-rose-950/70 hover:bg-rose-900 border border-rose-800/80 rounded-full px-2.5 h-7 flex items-center gap-1.5 text-[9.5px] text-rose-300 hover:text-white transition-all font-sans font-black tracking-wide cursor-pointer uppercase shadow-[0_0_6px_rgba(239,68,68,0.1)] active:scale-95"
-            title="Logout Operator Session"
+            aria-disabled={isLogoutLocked}
+            className={
+              isLogoutLocked
+                ? "bg-slate-900/80 border border-amber-500/45 rounded-full px-2.5 h-7 flex items-center gap-1.5 text-[9.5px] text-amber-300/80 transition-all font-sans font-black tracking-wide cursor-not-allowed uppercase opacity-80"
+                : "bg-rose-950/70 hover:bg-rose-900 border border-rose-800/80 rounded-full px-2.5 h-7 flex items-center gap-1.5 text-[9.5px] text-rose-300 hover:text-white transition-all font-sans font-black tracking-wide cursor-pointer uppercase shadow-[0_0_6px_rgba(239,68,68,0.1)] active:scale-95"
+            }
+            title={
+              isLogoutLocked
+                ? "Logout terkunci selama produksi berjalan / pause. Selesaikan atau hentikan produksi terlebih dahulu."
+                : "Logout Operator Session"
+            }
           >
-            <LogOut size={10} className="text-rose-400" />
-            <span>LOGOUT</span>
+            {isLogoutLocked ? (
+              <Lock size={10} className="text-amber-400" />
+            ) : (
+              <LogOut size={10} className="text-rose-400" />
+            )}
+            <span>{isLogoutLocked ? "LOGOUT (LOCKED)" : "LOGOUT"}</span>
           </button>
         </div>
 
@@ -5550,6 +5439,14 @@ export default function App() {
   const scalesRef = useRef(scales);
   scalesRef.current = scales;
 
+  // Smart Scale-Delta Dumping-Only Tracker untuk Mode MANUAL (tanpa tombol fisik ke Arduino)
+  const manualDumpTrackerRef = useRef<ManualDumpTrackerState>(createIdleManualDumpTracker());
+  const [manualDumpSummary, setManualDumpSummary] = useState<ManualDumpSummary>(() =>
+    getManualDumpSummary(createIdleManualDumpTracker())
+  );
+  const manualDumpSummaryRef = useRef<ManualDumpSummary>(manualDumpSummary);
+  manualDumpSummaryRef.current = manualDumpSummary;
+
   const setScalesSync = (updater: (prev: typeof INITIAL_SCALES) => typeof INITIAL_SCALES) => {
     const next = updater(scalesRef.current);
     
@@ -5566,6 +5463,21 @@ export default function App() {
       }
       if (next.air.actual > manualPeakAirRef.current) {
         manualPeakAirRef.current = next.air.actual;
+      }
+
+      // Mode MANUAL (Scale-Delta): rekam hanya material yang benar-benar ter-dumping (multi-timbang & anti-getaran)
+      if (batchingModeRef.current === 'MANUAL' && manualDumpTrackerRef.current.active) {
+        updateManualDumpTracker(manualDumpTrackerRef.current, {
+          pasir: next.pasir.actual,
+          batu: next.batu.actual,
+          semen: next.semen.actual,
+          air: next.air.actual,
+        });
+        const nextSummary = getManualDumpSummary(manualDumpTrackerRef.current);
+        if (!isManualDumpSummaryEqual(manualDumpSummaryRef.current, nextSummary)) {
+          manualDumpSummaryRef.current = nextSummary;
+          setManualDumpSummary(nextSummary);
+        }
       }
     }
 
@@ -5616,6 +5528,9 @@ export default function App() {
     return [42150, 35800, 28290, 31400, 19500, 48900];
   });
 
+  const siloWeightsRef = useRef<number[]>(siloWeights);
+  siloWeightsRef.current = siloWeights;
+
   useEffect(() => {
     localStorage.setItem('silo_weights', JSON.stringify(siloWeights));
   }, [siloWeights]);
@@ -5624,6 +5539,9 @@ export default function App() {
     const saved = localStorage.getItem('jumlah_silo');
     return saved ? parseInt(saved, 10) : 6;
   });
+
+  const jumlahSiloRef = useRef<number>(jumlahSilo);
+  jumlahSiloRef.current = jumlahSilo;
 
   useEffect(() => {
     localStorage.setItem('jumlah_silo', jumlahSilo.toString());
@@ -5640,6 +5558,8 @@ export default function App() {
     const saved = localStorage.getItem('active_volume');
     return saved ? parseFloat(saved) : 1.0;
   });
+  const activeVolumeRef = useRef<number>(activeVolume);
+  activeVolumeRef.current = activeVolume;
   const [activeMixingCount, setActiveMixingCount] = useState<number>(() => {
     const saved = localStorage.getItem('active_mixing_count');
     return saved ? parseInt(saved, 10) : 1;
@@ -7854,6 +7774,32 @@ export default function App() {
   const telegramConfigRef = useRef<TelegramBotConfigState>(telegramConfig);
   telegramConfigRef.current = telegramConfig;
 
+  type TelegramMassTruckMeta = {
+    truckIndex: number; // 0-based
+    totalTrucks: number;
+    totalVolume: number;
+    completedBeforeTruck: number;
+  };
+
+  type TelegramMassQueueState = {
+    id: string;
+    chatId: string;
+    senderName: string;
+    isLocalSimulation?: boolean;
+    recipe: Recipe;
+    slump: string;
+    totalVolume: number;
+    volumePerTruck: number;
+    truckVolumes: number[];
+    currentTruckIndex: number;
+    completedVolume: number;
+    siloNumber: number;
+    dumpSemen: 1 | 2 | null;
+    mixingTime: number;
+    mixerMaxMixing: number;
+    startedAtStr: string;
+  };
+
   type TelegramPreStartState = {
     chatId: string;
     senderName: string;
@@ -7867,9 +7813,11 @@ export default function App() {
     dumpSemen: 1 | 2 | null;
     mixingTime: number;
     startedAtMs: number;
+    requirePressureSensor: boolean;
     minPressurePsi: number;
     preWarningSec: number;
     compressorTimeoutMin: number;
+    massInfo?: TelegramMassTruckMeta;
   };
 
   type ActiveTelegramOrder = {
@@ -7886,11 +7834,23 @@ export default function App() {
     confirmSource: 'RFID' | 'BUTTON' | 'HMI' | null;
     waitingDumpSinceMs: number | null;
     waitAlertSent: boolean;
+    massInfo?: TelegramMassTruckMeta;
   };
 
   const [telegramPreStart, setTelegramPreStart] = useState<TelegramPreStartState | null>(null);
   const telegramPreStartRef = useRef<TelegramPreStartState | null>(null);
   telegramPreStartRef.current = telegramPreStart;
+
+  const [telegramMassQueue, setTelegramMassQueue] = useState<TelegramMassQueueState | null>(null);
+  const telegramMassQueueRef = useRef<TelegramMassQueueState | null>(null);
+  const telegramMassNextTimerRef = useRef<number | null>(null);
+  const clearTelegramMassNextTimer = () => {
+    if (telegramMassNextTimerRef.current !== null) {
+      window.clearTimeout(telegramMassNextTimerRef.current);
+      telegramMassNextTimerRef.current = null;
+    }
+  };
+  const launchNextMassTruckRef = useRef<() => void>(() => {});
 
   const [telegramPreStartAlarmOn, setTelegramPreStartAlarmOn] = useState<boolean>(false);
   const [telegramPreStartElapsedSec, setTelegramPreStartElapsedSec] = useState<number>(0);
@@ -8044,6 +8004,11 @@ export default function App() {
     setTelegramPreStart(null);
     setTelegramPreStartAlarmOn(false);
     setTelegramPreStartElapsedSec(0);
+    clearTelegramMassNextTimer();
+    if (telegramMassQueueRef.current) {
+      telegramMassQueueRef.current = null;
+      setTelegramMassQueue(null);
+    }
     sendTelegramAlarmToArduino(false);
     if (!isRunningRef.current) {
       setCompressorActive(false);
@@ -8294,6 +8259,16 @@ export default function App() {
     const parsed = saved ? parseFloat(saved) : 0;
     return Number.isFinite(parsed) ? parsed : 0;
   });
+  const moistureControlRef = useRef<boolean>(moistureControl);
+  const pasirMoistureRef = useRef<number>(pasirMoisture);
+  const batuMoistureRef = useRef<number>(batuMoisture);
+  const airAdjustmentRef = useRef<number>(airAdjustment);
+  useEffect(() => {
+    moistureControlRef.current = moistureControl;
+    pasirMoistureRef.current = pasirMoisture;
+    batuMoistureRef.current = batuMoisture;
+    airAdjustmentRef.current = airAdjustment;
+  }, [moistureControl, pasirMoisture, batuMoisture, airAdjustment]);
   const [isMoistureOpen, setIsMoistureOpen] = useState(false);
   const [isQuarryOpen, setIsQuarryOpen] = useState(false);
   const [quarryPasir1, setQuarryPasir1] = useState(() => localStorage.getItem("quarry_pasir_1") || "Pasir Galunggung");
@@ -8388,11 +8363,43 @@ export default function App() {
 
   const [isPaused, setIsPaused] = useState(false);
   const isPausedRef = useRef(false);
+  const lastPhysicalPauseToggleMsRef = useRef<number>(0);
   useEffect(() => {
     isPausedRef.current = isPaused;
   }, [isPaused]);
 
-  // Sinkronisasi Otomatis Cloud Monitoring (Desktop HMI Electron -> Firebase Firestore -> Android 10 Cabang)
+  // Pengaman Interlock Logout: Operator tidak boleh logout saat produksi sedang berjalan atau Pause
+  const isProductionActiveForLogoutLock =
+    isRunning ||
+    isPaused ||
+    (productionState !== 'IDLE' &&
+      productionState !== 'FINISHED' &&
+      productionState !== 'COMPLETE' &&
+      productionState !== 'ERROR');
+
+  useEffect(() => {
+    if (isProductionActiveForLogoutLock && showLogoutConfirm) {
+      setShowLogoutConfirm(false);
+    }
+  }, [isProductionActiveForLogoutLock, showLogoutConfirm]);
+
+  // Sinkronisasi lampu LED indikator Pause di Arduino Mega (Pin A7):
+  // Kondisi normal = Nyala Terus (SOLID), Selama Pause = Berkedip-kedip (BLINK)
+  useEffect(() => {
+    if (serialStatus !== 'CONNECTED') return;
+    webSerialService.sendCommand(isPaused ? 'PAUSE_LED:BLINK' : 'PAUSE_LED:SOLID');
+    const syncTimer = window.setTimeout(() => {
+      if (webSerialService.getStatus() === 'CONNECTED') {
+        webSerialService.sendCommand(isPausedRef.current ? 'PAUSE_LED:BLINK' : 'PAUSE_LED:SOLID');
+      }
+    }, 2100);
+    return () => window.clearTimeout(syncTimer);
+  }, [isPaused, serialStatus]);
+
+  // Saklar Live Mirroring Layar Produksi (Default OFF = 0 beban & 0 traffic ekstra)
+  const [liveMirrorConfig, setLiveMirrorConfig] = useState<LiveMirroringConfig>(() => loadLiveMirroringConfig());
+
+  // Sinkronisasi Otomatis Cloud Monitoring (Desktop HMI Electron -> Firebase Firestore -> Android 10 Cabang & Mirroring Kantor Pusat)
   const cloudSyncLatestInputsRef = useRef({
     plantName,
     batchingPlantCode,
@@ -8400,7 +8407,49 @@ export default function App() {
     logs,
     isRunning,
     isPaused,
-    recipeName: selectedRecipe?.name || ''
+    recipeName: selectedRecipe?.name || '',
+    siloWeights,
+    jumlahSilo,
+    liveMirrorEnabled: liveMirrorConfig.enabled,
+    productionState,
+    operationMode,
+    batchingMode,
+    activeVolume,
+    activeSlump,
+    currentCycle,
+    totalCycles,
+    mixingCountdown,
+    activePelanggan,
+    activeLokasi,
+    activeNoKendaraan,
+    activeSopir,
+    activeSiloSemen,
+    airPressure,
+    ampere,
+    mixerDoorPercent,
+    mixerDoorStateText,
+    scales,
+    mixerShaftActive,
+    conveyorBottomActive,
+    conveyorUpperActive,
+    compressorActive,
+    vibratorActive,
+    screwSemenActive,
+    valveWaterActive,
+    gatePasirSiloOpen,
+    gatePasir1SiloOpen,
+    gatePasir2SiloOpen,
+    gateBatuSiloOpen,
+    gateBatu1SiloOpen,
+    gateBatu2SiloOpen,
+    gatePasirHopperOpen,
+    gatePasir2HopperOpen,
+    gateBatuHopperOpen,
+    gateBatu2HopperOpen,
+    gateSemenHopperOpen,
+    gateSemen2HopperOpen,
+    gateWaterHopperOpen,
+    waitingHopperGateOpen
   });
   cloudSyncLatestInputsRef.current = {
     plantName,
@@ -8409,7 +8458,115 @@ export default function App() {
     logs,
     isRunning,
     isPaused,
-    recipeName: selectedRecipe?.name || ''
+    recipeName: selectedRecipe?.name || '',
+    siloWeights,
+    jumlahSilo,
+    liveMirrorEnabled: liveMirrorConfig.enabled,
+    productionState,
+    operationMode,
+    batchingMode,
+    activeVolume,
+    activeSlump,
+    currentCycle,
+    totalCycles,
+    mixingCountdown,
+    activePelanggan,
+    activeLokasi,
+    activeNoKendaraan,
+    activeSopir,
+    activeSiloSemen,
+    airPressure,
+    ampere,
+    mixerDoorPercent,
+    mixerDoorStateText,
+    scales,
+    mixerShaftActive,
+    conveyorBottomActive,
+    conveyorUpperActive,
+    compressorActive,
+    vibratorActive,
+    screwSemenActive,
+    valveWaterActive,
+    gatePasirSiloOpen,
+    gatePasir1SiloOpen,
+    gatePasir2SiloOpen,
+    gateBatuSiloOpen,
+    gateBatu1SiloOpen,
+    gateBatu2SiloOpen,
+    gatePasirHopperOpen,
+    gatePasir2HopperOpen,
+    gateBatuHopperOpen,
+    gateBatu2HopperOpen,
+    gateSemenHopperOpen,
+    gateSemen2HopperOpen,
+    gateWaterHopperOpen,
+    waitingHopperGateOpen
+  };
+
+  const buildCurrentLiveMirrorPayload = (): LiveMirrorPayload => {
+    const cur = cloudSyncLatestInputsRef.current;
+    return {
+      v: 1,
+      updatedAt: Date.now(),
+      isRunning: Boolean(cur.isRunning),
+      isPaused: Boolean(cur.isPaused),
+      productionState: String(cur.productionState || 'IDLE'),
+      operationMode: cur.operationMode,
+      batchingMode: cur.batchingMode,
+      recipeName: cur.recipeName || '',
+      volume: Number(cur.activeVolume) || 0,
+      slump: String(cur.activeSlump || ''),
+      currentCycle: Number(cur.currentCycle) || 0,
+      totalCycles: Number(cur.totalCycles) || 0,
+      mixingCountdown: Number(cur.mixingCountdown) || 0,
+      pelanggan: String(cur.activePelanggan || '').slice(0, 80),
+      lokasi: String(cur.activeLokasi || '').slice(0, 80),
+      noKendaraan: String(cur.activeNoKendaraan || '').slice(0, 40),
+      sopir: String(cur.activeSopir || '').slice(0, 60),
+      activeSiloSemen: String(cur.activeSiloSemen || '').slice(0, 60),
+      jumlahSilo: Number(cur.jumlahSilo) || 4,
+      siloWeights: Array.isArray(cur.siloWeights)
+        ? cur.siloWeights.slice(0, 8).map((w) => Math.max(0, Math.round(Number(w) || 0)))
+        : [],
+      airPressure: Math.round((Number(cur.airPressure) || 0) * 10) / 10,
+      ampere: cur.ampere !== null && Number.isFinite(cur.ampere) ? Math.round(cur.ampere * 10) / 10 : null,
+      mixerDoorPercent: Math.round(Number(cur.mixerDoorPercent) || 0),
+      mixerDoorStateText: String(cur.mixerDoorStateText || 'CLOSED'),
+      scales: {
+        pasir: {
+          actual: Math.round((Number(cur.scales?.pasir?.actual) || 0) * 10) / 10,
+          target: Math.round((Number(cur.scales?.pasir?.target) || 0) * 10) / 10
+        },
+        batu: {
+          actual: Math.round((Number(cur.scales?.batu?.actual) || 0) * 10) / 10,
+          target: Math.round((Number(cur.scales?.batu?.target) || 0) * 10) / 10
+        },
+        semen: {
+          actual: Math.round((Number(cur.scales?.semen?.actual) || 0) * 10) / 10,
+          target: Math.round((Number(cur.scales?.semen?.target) || 0) * 10) / 10
+        },
+        air: {
+          actual: Math.round((Number(cur.scales?.air?.actual) || 0) * 10) / 10,
+          target: Math.round((Number(cur.scales?.air?.target) || 0) * 10) / 10
+        }
+      },
+      devices: {
+        mixer: Boolean(cur.mixerShaftActive),
+        convBottom: Boolean(cur.conveyorBottomActive),
+        convUpper: Boolean(cur.conveyorUpperActive),
+        compressor: Boolean(cur.compressorActive),
+        vibrator: Boolean(cur.vibratorActive),
+        screwSemen: Boolean(cur.screwSemenActive),
+        valveWater: Boolean(cur.valveWaterActive),
+        gatePasirSilo: Boolean(cur.gatePasirSiloOpen || cur.gatePasir1SiloOpen || cur.gatePasir2SiloOpen),
+        gateBatuSilo: Boolean(cur.gateBatuSiloOpen || cur.gateBatu1SiloOpen || cur.gateBatu2SiloOpen),
+        gatePasirHopper: Boolean(cur.gatePasirHopperOpen || cur.gatePasir2HopperOpen),
+        gateBatuHopper: Boolean(cur.gateBatuHopperOpen || cur.gateBatu2HopperOpen),
+        gateSemenHopper: Boolean(cur.gateSemenHopperOpen || cur.gateSemen2HopperOpen),
+        gateWaterHopper: Boolean(cur.gateWaterHopperOpen),
+        waitingHopper: Boolean(cur.waitingHopperGateOpen)
+      }
+    };
   };
 
   const triggerCloudMonitoringPush = useRef<() => void>(() => {});
@@ -8428,13 +8585,43 @@ export default function App() {
         logs: cur.logs,
         isRunning: cur.isRunning,
         isPaused: cur.isPaused,
-        currentConcreteGrade: cur.recipeName
+        currentConcreteGrade: cur.recipeName,
+        siloWeights: cur.siloWeights,
+        jumlahSilo: cur.jumlahSilo,
+        // Hanya sertakan liveMirrorPayload jika saklar ON (jika OFF, 0 byte ekstra)
+        ...(cur.liveMirrorEnabled ? { liveMirrorPayload: buildCurrentLiveMirrorPayload() } : {})
       });
       void pushPlantCloudSnapshot(snapshot);
     } catch {
       // Tetap senyap agar tidak mengganggu operasional batching plant lokal
     }
   };
+
+  // Dengarkan perubahan Saklar ON/OFF Live Mirroring dari Menu Mirroring Cabang / Cloud Sync
+  useEffect(() => {
+    const onMirrorConfigUpdated = () => {
+      const next = loadLiveMirroringConfig();
+      setLiveMirrorConfig(next);
+      cloudSyncLatestInputsRef.current.liveMirrorEnabled = next.enabled;
+      if (next.enabled) {
+        setTimeout(() => triggerCloudMonitoringPush.current(), 250);
+      }
+    };
+    window.addEventListener(LIVE_MIRRORING_CONFIG_EVENT, onMirrorConfigUpdated);
+    return () => window.removeEventListener(LIVE_MIRRORING_CONFIG_EVENT, onMirrorConfigUpdated);
+  }, []);
+
+  // Interval Live Mirroring: HANYA aktif ketika saklar ON & mesin sedang produksi (0 beban saat OFF / Standby)
+  useEffect(() => {
+    if (!liveMirrorConfig.enabled || !isRunning) return;
+    const viewParam = new URLSearchParams(window.location.search).get('view');
+    if (viewParam) return;
+    const intervalMs = Math.max(3, liveMirrorConfig.intervalSec) * 1000;
+    const timer = window.setInterval(() => {
+      triggerCloudMonitoringPush.current();
+    }, intervalMs);
+    return () => window.clearInterval(timer);
+  }, [liveMirrorConfig.enabled, liveMirrorConfig.intervalSec, isRunning]);
 
   // Kirim snapshot saat terjadi perubahan batch selesai, status produksi, atau penamaan BP (debounce 1.5 detik)
   useEffect(() => {
@@ -8444,7 +8631,7 @@ export default function App() {
       triggerCloudMonitoringPush.current();
     }, 1500);
     return () => clearTimeout(timer);
-  }, [logs, isRunning, isPaused, plantName, batchingPlantCode, batchingPlantName, selectedRecipe?.name]);
+  }, [logs, isRunning, isPaused, plantName, batchingPlantCode, batchingPlantName, selectedRecipe?.name, siloWeights, jumlahSilo]);
 
   // Heartbeat berkala tiap 45 detik agar status ACTIVE/IDLE selalu segar di Android & otomatis reset jam 00:00 WIB
   useEffect(() => {
@@ -9270,9 +9457,10 @@ export default function App() {
     const recB1 = jmfAgg.batu1;
     const recB2 = jmfAgg.batu2;
 
-    const pMoistureMul = moistureControl ? (1 + pasirMoisture / 100) : 1;
-    const bMoistureMul = moistureControl ? (1 + batuMoisture / 100) : 1;
-    const aMoistureMul = moistureControl ? (1 + airAdjustment / 100) : 1;
+    const mcActive = moistureControlRef.current;
+    const pMoistureMul = mcActive ? (1 + pasirMoistureRef.current / 100) : 1;
+    const bMoistureMul = mcActive ? (1 + batuMoistureRef.current / 100) : 1;
+    const aMoistureMul = mcActive ? (1 + airAdjustmentRef.current / 100) : 1;
 
     const pasir1 = recP1 <= 0 ? 0 : Math.round(recP1 * vPerCycle * pMoistureMul);
     const pasir2 = recP2 <= 0 ? 0 : Math.round(recP2 * vPerCycle * pMoistureMul);
@@ -10571,18 +10759,20 @@ export default function App() {
     }
 
     // Safety checks: Block batching if compressor air pressure is below safety threshold
-    // (Untuk order Telegram, batas tekanan angin sudah divalidasi oleh tahap Pre-Start Bot Telegram)
-    if (!config.fromTelegram && pressureLimitEnabled && airPressure < minAirPressure) {
+    // (Untuk Mode MANUAL tanpa tombol fisik Arduino, tidak diblokir oleh tekanan angin / pin relay Arduino)
+    if (effectiveMode !== 'MANUAL' && !config.fromTelegram && pressureLimitEnabled && airPressure < minAirPressure) {
       setAlarmMessage(`BATCHING PROSES DIBATALKAN: Tekanan angin kompresor (${airPressure.toFixed(1)} PSI) di bawah batas minimum yang diatur (${minAirPressure.toFixed(1)} PSI)! Tunggu hingga angin cukup.`);
       return;
     }
 
-    // Safety checks: Block batching if any pin configuration is empty!
-    const currentConfig = loadRelayConfig();
-    const hasEmptyPins = currentConfig.some(row => !row.arduinoPin || row.arduinoPin.trim() === "");
-    if (hasEmptyPins) {
-      setAlarmMessage("BATCHING PROSES DIBATALKAN: Beberapa pintu/relay memiliki Pin Arduino yang KOSONG! Lengkapi konfigurasi pin.");
-      return;
+    // Safety checks: Block batching if any pin configuration is empty (kecuali Mode MANUAL rekam timbangan murni)
+    if (effectiveMode !== 'MANUAL') {
+      const currentConfig = loadRelayConfig();
+      const hasEmptyPins = currentConfig.some(row => !row.arduinoPin || row.arduinoPin.trim() === "");
+      if (hasEmptyPins) {
+        setAlarmMessage("BATCHING PROSES DIBATALKAN: Beberapa pintu/relay memiliki Pin Arduino yang KOSONG! Lengkapi konfigurasi pin.");
+        return;
+      }
     }
 
     // Validasi kecukupan stok semen di Silo aktif sebelum produksi dimulai
@@ -10656,61 +10846,67 @@ export default function App() {
     setVolumePerCycle(vPerCycle);
 
     if (effectiveMode === 'MANUAL') {
-      // Manual Production Recording Module Isolation
+      // Mode MANUAL Murni (Scale-Delta / Dumping-Only Recording tanpa tombol fisik ke Arduino)
+      // Tidak menyalakan relay Arduino apa pun — hanya merekam material yang benar-benar ter-dumping dari START sampai SELESAI.
+      activeVolumeRef.current = config.volume;
       setMultiStageSync(null);
       isRunningRef.current = true;
       setIsRunning(true);
       setIsDone(false);
       setIsPaused(false);
       isPausedRef.current = false;
-      setProductionState('STARTING');
-      setMixerStatusText('PRODUKSI BERJALAN (MANUAL)');
+      setProductionState('WEIGHING');
+      setMixerStatusText('MEREKAM PRODUKSI MANUAL (START → SELESAI)');
       setCurrentBatch(0);
       currentBatchRef.current = 0;
       setTargetBatch(totalC);
       targetBatchRef.current = totalC;
-      setMixerShaftActive(true);
-      setCompressorActive(true);
 
-      // Configure targets and reset actuals on scales for manual mode HMI indicators
+      // Set target total order pada 4 indikator timbangan, dan PERTAHANKAN berat aktual live loadcell saat PRODUKSI
+      const manualFullTargets = computeFullTargetsForCycle(resolvedRecipe, config.volume);
       const initialScales: Record<MaterialType, ScaleData> = {} as any;
       (Object.keys(INITIAL_SCALES) as MaterialType[]).forEach(k => {
-        let targetWeight = Math.round(resolvedRecipe.targets[k] * vPerCycle);
-        if (moistureControl) {
-          if (k === 'pasir') {
-            targetWeight = Math.round(targetWeight * (1 + pasirMoisture / 100));
-          } else if (k === 'batu') {
-            targetWeight = Math.round(targetWeight * (1 + batuMoisture / 100));
-          } else if (k === 'air') {
-            targetWeight = Math.round(targetWeight * (1 + airAdjustment / 100));
-          }
-        }
-        initialScales[k] = { 
-          id: k, 
-          label: INITIAL_SCALES[k].label, 
-          actual: 0, 
-          target: targetWeight, 
-          unit: INITIAL_SCALES[k].unit, 
-          isActive: false, 
-          isComplete: false 
+        const currentActual =
+          operationModeRef.current === 'PRODUKSI'
+            ? Math.max(0, Number(scalesRef.current[k]?.actual) || 0)
+            : 0;
+        initialScales[k] = {
+          id: k,
+          label: INITIAL_SCALES[k].label,
+          actual: currentActual,
+          target: Math.round(manualFullTargets[k]),
+          unit: INITIAL_SCALES[k].unit,
+          isActive: false,
+          isComplete: false
         };
       });
+      scalesRef.current = initialScales;
       setScales(initialScales);
       prevScalesRef.current = initialScales;
 
-      // Reset manual cumulative dispensed material trackers
+      // Inisialisasi Smart Scale-Delta Dumping-Only Tracker dari posisi berat awal saat tombol START ditekan
+      const nextTracker = createManualDumpTracker({
+        pasir: initialScales.pasir.actual,
+        batu: initialScales.batu.actual,
+        semen: initialScales.semen.actual,
+        air: initialScales.air.actual,
+      });
+      manualDumpTrackerRef.current = nextTracker;
+      const initSummary = getManualDumpSummary(nextTracker);
+      manualDumpSummaryRef.current = initSummary;
+      setManualDumpSummary(initSummary);
+
+      // Reset legacy accumulators & saved guard
       manualPasir1Ref.current = 0;
       manualPasir2Ref.current = 0;
       manualBatu1Ref.current = 0;
       manualBatu2Ref.current = 0;
       manualSemenRef.current = 0;
       manualAirRef.current = 0;
-
-      // Reset peaks and saved guard
-      manualPeakPasirRef.current = 0;
-      manualPeakBatuRef.current = 0;
-      manualPeakSemenRef.current = 0;
-      manualPeakAirRef.current = 0;
+      manualPeakPasirRef.current = initialScales.pasir.actual;
+      manualPeakBatuRef.current = initialScales.batu.actual;
+      manualPeakSemenRef.current = initialScales.semen.actual;
+      manualPeakAirRef.current = initialScales.air.actual;
       manualLogSavedRef.current = false;
       semiAccumActualsRef.current = {
         pasir1: 0,
@@ -10739,10 +10935,7 @@ export default function App() {
       isManualGateOpenTimeValidRef.current = false;
       manualGateSequenceStateRef.current = 'IDLE';
       manualDoorHoldDirRef.current = 'idle';
-      setGateSemenHopperOpenSync(false, true);
-      setGateSemen2HopperOpenSync(false, true);
 
-      // Pastikan animasi isi mixer kosong (0) saat mulai mode MANUAL
       setMixerStateSync('waiting');
       aggregateTransitQueueRef.current = [];
       aggregateInMixerRef.current = 0;
@@ -10756,12 +10949,11 @@ export default function App() {
         {
           id: 'START-MANUAL-' + Math.random().toString(36).substring(7).toUpperCase(),
           timestamp: new Date(),
-          message: "SESI PRODUKSI MANUAL DIMULAI",
+          message: `[REKAM MANUAL] DIMULAI (${resolvedRecipe.name} • ${config.volume} m³). Merekam otomatis material ter-dumping hingga tombol SELESAI ditekan.`,
           type: 'info'
         }
       ]);
 
-      // Klakson tidak perlu ON saat start; hanya ON setelah selesai
       return;
     }
 
@@ -11234,8 +11426,32 @@ export default function App() {
       return;
     }
 
-    // Dalam mode SEMI maupun MANUAL (serta saat AUTO idle/pause), seluruh tombol tidak berfungsi jika POWER ON belum hidup
-    if (!isPowerOnRef.current) {
+    // Pemilihan Silo aktif (1-6) hanya memindah selektor tampilan/target, tidak menyalakan aktuator
+    if (deviceKey === 'selectSilo') {
+      const num = Number(valForce);
+      if (Number.isFinite(num) && num >= 1 && num <= 6) {
+        const targetSiloName = `Silo ${Math.round(num)}`;
+        if (activeSiloSemenRef.current !== targetSiloName) {
+          activeSiloSemenRef.current = targetSiloName;
+          setActiveSiloSemen(targetSiloName);
+          const eventId = 'MANUAL-SILO-' + Math.random().toString(36).substring(7).toUpperCase();
+          setRelayLogs(prev => [
+            {
+              id: eventId,
+              timestamp: new Date(),
+              message: `[MANUAL] PILIH SEMEN SILO -> SILO ${Math.round(num)}`,
+              type: 'info'
+            },
+            ...prev.slice(0, 48)
+          ]);
+        }
+      }
+      return;
+    }
+
+    // Dalam mode SEMI maupun MANUAL (serta saat AUTO idle/pause), seluruh tombol ON tidak berfungsi jika POWER ON belum hidup.
+    // Perintah OFF eksplisit (valForce === false, misalnya ALL OFF / safety auto-release) tetap diizinkan agar aman.
+    if (!isPowerOnRef.current && valForce !== false) {
       return;
     }
 
@@ -11253,8 +11469,10 @@ export default function App() {
       else if (deviceKey === 'batu2') targetMaterial = 'batu2';
       else if (deviceKey === 'silo1' || deviceKey === 'silo2' || deviceKey === 'silo3' || deviceKey === 'silo4' || deviceKey === 'silo5' || deviceKey === 'silo6') {
         const siloNum = parseInt(deviceKey.replace('silo', ''), 10);
-        if (!Number.isNaN(siloNum)) {
-          setActiveSiloSemen(`Silo ${siloNum}`);
+        if (!Number.isNaN(siloNum) && valForce !== false) {
+          const nextSiloLabel = `Silo ${siloNum}`;
+          activeSiloSemenRef.current = nextSiloLabel;
+          setActiveSiloSemen(nextSiloLabel);
         }
         targetMaterial = 'semen';
       }
@@ -11262,6 +11480,41 @@ export default function App() {
       else if (deviceKey === 'admixIn') targetMaterial = 'admix';
 
       if (targetMaterial) {
+        // Pengaman eksplisit: valForce === false (misalnya dari tombol ALL OFF Android atau auto-release)
+        // HANYA boleh mematikan/membatalkan dosing — TIDAK PERNAH memulai dosing baru!
+        if (valForce === false) {
+          if (semiAutoDosingRef.current[targetMaterial]) {
+            const nextSemi = { ...semiAutoDosingRef.current, [targetMaterial]: false };
+            semiAutoDosingRef.current = nextSemi;
+            setSemiAutoDosing(nextSemi);
+            const anyRemaining = Object.values(nextSemi).some(v => v);
+            if (!anyRemaining) {
+              weighingActiveRef.current = false;
+              setIsWeighingActive(false);
+            }
+            if (weighingJogStatesRef.current[targetMaterial]) {
+              weighingJogStatesRef.current[targetMaterial].phase = 'done';
+            }
+            setRelayLogs(prev => [
+              {
+                id: 'SEMI-CANCEL-' + Math.random().toString(36).substring(7).toUpperCase(),
+                timestamp: new Date(),
+                message: `[SEMI AUTO] Dosing ${targetMaterial.toUpperCase()} DIMATIKAN oleh operator!`,
+                type: 'off'
+              },
+              ...prev
+            ]);
+          }
+          if (targetMaterial === 'pasir1') setGatePasir1SiloOpen(false);
+          if (targetMaterial === 'pasir2') setGatePasir2SiloOpen(false);
+          if (targetMaterial === 'batu1') setGateBatu1SiloOpen(false);
+          if (targetMaterial === 'batu2') setGateBatu2SiloOpen(false);
+          if (targetMaterial === 'semen') setScrewSemenActive(false);
+          if (targetMaterial === 'air') setValveWaterActive(false);
+          if (targetMaterial === 'admix') setAdmixInActive(false);
+          return;
+        }
+
         if (targetMaterial === 'semen' && !semiAutoDosingRef.current.semen && (gateSemenHopperOpenRef.current || gateSemen2HopperOpenRef.current)) {
           setScrewSemenActive(false);
           setRelayLogs(prev => [
@@ -11277,15 +11530,16 @@ export default function App() {
         }
 
         if (semiAutoDosingRef.current[targetMaterial]) {
-          setSemiAutoDosing(prev => {
-            const next = { ...prev, [targetMaterial]: false };
-            const anyRemaining = Object.values(next).some(v => v);
-            if (!anyRemaining) {
-              weighingActiveRef.current = false;
-              setIsWeighingActive(false);
-            }
-            return next;
-          });
+          // Jika dikirim valForce === true saat sudah aktif, pertahankan tetap berjalan (jangan toggle mati)
+          if (valForce === true) return;
+          const nextSemi = { ...semiAutoDosingRef.current, [targetMaterial]: false };
+          semiAutoDosingRef.current = nextSemi;
+          setSemiAutoDosing(nextSemi);
+          const anyRemaining = Object.values(nextSemi).some(v => v);
+          if (!anyRemaining) {
+            weighingActiveRef.current = false;
+            setIsWeighingActive(false);
+          }
 
           if (targetMaterial === 'pasir1') setGatePasir1SiloOpen(false);
           if (targetMaterial === 'pasir2') setGatePasir2SiloOpen(false);
@@ -11389,7 +11643,9 @@ export default function App() {
           ...prev
         ]);
 
-        setSemiAutoDosing(prev => ({ ...prev, [targetMaterial]: true }));
+        const nextSemiStart = { ...semiAutoDosingRef.current, [targetMaterial]: true };
+        semiAutoDosingRef.current = nextSemiStart;
+        setSemiAutoDosing(nextSemiStart);
 
         if (scaleKey === 'pasir') pasirWeighedRef.current = false;
         if (scaleKey === 'batu') batuWeighedRef.current = false;
@@ -11497,6 +11753,7 @@ export default function App() {
           createManualRelayLog(`Screw Semen (${targetSiloName}) [INTERLOCK DISCHARGE SEMEN ON]`, false);
           break;
         }
+        if (nextVal === false && !screwSemenActive) break;
         if (nextVal === screwSemenActive && isSameSilo) break;
         setScrewSemenActive(nextVal);
         createManualRelayLog(`Screw Semen (${targetSiloName})`, nextVal);
@@ -11565,6 +11822,15 @@ export default function App() {
         break;
       }
       case 'dischargePasir': {
+        // Khusus SYSTEM 2 (timbangan agregat gabungan): DUMP AGREGAT menggerakkan konveyor bawah + buka gate agregat sekaligus
+        if (batchingPlantModeRef.current === 'SYSTEM_2' && !isAutoRef.current) {
+          const isCurrentlyDumping = gatePasirHopperOpenRef.current || conveyorBottomActiveRef.current;
+          const nextVal = valForce !== undefined ? valForce : !isCurrentlyDumping;
+          if (nextVal === isCurrentlyDumping && gatePasirHopperOpenRef.current === nextVal) break;
+          setConveyorBottomActiveSync(nextVal);
+          createManualRelayLog('Dump Agregat (System 2)', nextVal);
+          break;
+        }
         const nextVal = valForce !== undefined ? valForce : !gatePasirHopperOpen;
         if (nextVal === gatePasirHopperOpen) break;
         setGatePasirHopperOpenSync(nextVal);
@@ -11593,15 +11859,17 @@ export default function App() {
         break;
       }
       case 'conveyorBottom': {
-        const nextVal = valForce !== undefined ? valForce : !conveyorBottomActive;
-        if (nextVal === conveyorBottomActive) break;
+        const curVal = conveyorBottomActiveRef.current;
+        const nextVal = valForce !== undefined ? valForce : !curVal;
+        if (nextVal === curVal) break;
         setConveyorBottomActiveSync(nextVal);
         createManualRelayLog('Feeder Conveyor Bawah', nextVal);
         break;
       }
       case 'conveyorUpper': {
-        const nextVal = valForce !== undefined ? valForce : !conveyorUpperActive;
-        if (nextVal === conveyorUpperActive) break;
+        const curVal = conveyorUpperActiveRef.current;
+        const nextVal = valForce !== undefined ? valForce : !curVal;
+        if (nextVal === curVal) break;
         setConveyorUpperActiveSync(nextVal);
         createManualRelayLog('Inclined Conveyor Atas', nextVal);
         break;
@@ -11744,6 +12012,9 @@ export default function App() {
           setMixerDoorStateText(nextTxt);
           createManualRelayLog('Pintu Mixer Buka (Tekan Tahan ON)', true);
         } else {
+          if (!mixerDoor1OpenActive && !mixerDoor2OpenActive && !mixerDoor3OpenActive && manualDoorHoldDirRef.current !== 'open') {
+            break;
+          }
           if (manualDoorHoldDirRef.current === 'open') {
             manualDoorHoldDirRef.current = 'idle';
           }
@@ -11801,6 +12072,9 @@ export default function App() {
           setMixerDoorStateText(nextTxt);
           createManualRelayLog('Pintu Mixer Tutup (Tekan Tahan ON)', true);
         } else {
+          if (!mixerDoorClosingActive && manualDoorHoldDirRef.current !== 'close') {
+            break;
+          }
           if (manualDoorHoldDirRef.current === 'close') {
             manualDoorHoldDirRef.current = 'idle';
           }
@@ -11827,6 +12101,7 @@ export default function App() {
     if (wasManual) {
       saveManualLog();
     }
+    manualDumpTrackerRef.current.active = false;
 
     isRunningRef.current = false;
     setIsRunning(false);
@@ -11986,11 +12261,17 @@ export default function App() {
     }
     activeTelegramOrderRef.current = null;
     setActiveTelegramOrderUi(null);
+    clearTelegramMassNextTimer();
+    telegramMassQueueRef.current = null;
+    setTelegramMassQueue(null);
   };
 
   const emergencyStop = () => {
     const activeTgForAlert =
-      activeTelegramOrderRef.current || telegramPreStartRef.current || telegramUtilityRef.current;
+      activeTelegramOrderRef.current ||
+      telegramPreStartRef.current ||
+      telegramUtilityRef.current ||
+      telegramMassQueueRef.current;
     if (activeTgForAlert) {
       sendTelegramReply(
         activeTgForAlert.chatId,
@@ -12047,6 +12328,175 @@ export default function App() {
     };
   }, []);
 
+  // Terapkan Moisture Control khusus AIR dari perintah Telegram ("mc 10", "mc -5", "mc 0")
+  // Pasir dan Batu tidak diubah; jika sebelumnya Moisture Control sedang OFF, pastikan sisa nilai pasir/batu tidak ikut aktif.
+  const applyTelegramWaterMoistureControl = (airPercent: number) => {
+    const normalizedAir = Math.round(airPercent * 100) / 100;
+    if (!moistureControlRef.current && normalizedAir !== 0) {
+      if (pasirMoistureRef.current !== 0) {
+        pasirMoistureRef.current = 0;
+        setPasirMoisture(0);
+        localStorage.setItem("moisture_pasir", "0");
+      }
+      if (batuMoistureRef.current !== 0) {
+        batuMoistureRef.current = 0;
+        setBatuMoisture(0);
+        localStorage.setItem("moisture_batu", "0");
+      }
+    }
+    airAdjustmentRef.current = normalizedAir;
+    setAirAdjustment(normalizedAir);
+    localStorage.setItem("moisture_air", normalizedAir.toString());
+
+    const nextEnabled =
+      normalizedAir !== 0 || pasirMoistureRef.current !== 0 || batuMoistureRef.current !== 0;
+    moistureControlRef.current = nextEnabled;
+    setMoistureControl(nextEnabled);
+    localStorage.setItem("moisture_control_enabled", nextEnabled ? "true" : "false");
+
+    if (!isRunningRef.current && selectedRecipe) {
+      const vFactor =
+        volumePerBatch || parseFloat((activeVolume / (totalCycles || 1)).toFixed(2)) || 1.0;
+      const baseAir = (selectedRecipe.targets.air || 0) * vFactor;
+      const nextAirTarget = Math.round(
+        nextEnabled ? baseAir * (1 + normalizedAir / 100) : baseAir
+      );
+      setScalesSync((prev) => ({
+        ...prev,
+        air: { ...prev.air, target: nextAirTarget },
+      }));
+    }
+  };
+
+  // Luncurkan truk berikutnya dalam antrean Produksi Masal Telegram (tanpa Pre-Start ulang, tetap butuh konfirmasi sopir untuk Dumping-1)
+  launchNextMassTruckRef.current = () => {
+    const q = telegramMassQueueRef.current;
+    if (!q) return;
+    if (isRunningRef.current) return;
+    if (q.currentTruckIndex >= q.truckVolumes.length) {
+      telegramMassQueueRef.current = null;
+      setTelegramMassQueue(null);
+      return;
+    }
+
+    const truckVol = q.truckVolumes[q.currentTruckIndex];
+    const truckNumber = q.currentTruckIndex + 1;
+    const totalTrucks = q.truckVolumes.length;
+    const availSemenKg = siloWeightsRef.current[q.siloNumber - 1] ?? 0;
+    const reqSemenKg = Math.round((q.recipe.targets?.semen ?? 0) * truckVol);
+
+    if (reqSemenKg > 0 && availSemenKg < reqSemenKg) {
+      telegramMassQueueRef.current = null;
+      setTelegramMassQueue(null);
+      setRelayLogs((l) => [
+        {
+          id: 'TG-MS-STOP-' + Math.random().toString(36).substring(7).toUpperCase(),
+          timestamp: new Date(),
+          message: `[PRODUKSI MASAL BERHENTI] Truk ${truckNumber}/${totalTrucks} (${truckVol} m³) dibatalkan karena stok Silo ${q.siloNumber} tersisa ${Math.round(availSemenKg)} kg (butuh ${reqSemenKg} kg).`,
+          type: 'warn',
+        },
+        ...l.slice(0, 48),
+      ]);
+      sendTelegramReply(
+        q.chatId,
+        `⚠️ PRODUKSI MASAL BERHENTI DI TRUK ${truckNumber}/${totalTrucks}!\n` +
+          `━━━━━━━━━━━━━━━━━━━━\n` +
+          `• Stok semen di Silo ${q.siloNumber} tidak mencukupi untuk truk berikutnya.\n` +
+          `• Tersisa: ${Math.round(availSemenKg).toLocaleString('id-ID')} kg | Dibutuhkan: ${reqSemenKg.toLocaleString('id-ID')} kg.\n` +
+          `• Total sudah terkirim: ${q.completedVolume} / ${q.totalVolume} m³.\n` +
+          `Silakan isi silo atau kirim perintah baru dengan silo lain.`,
+        q.isLocalSimulation
+      );
+      return;
+    }
+
+    const latestRecipes = loadLatestRecipesFromStorage();
+    const resolvedRecipe =
+      latestRecipes.find(
+        (r) =>
+          r.id === q.recipe.id ||
+          normalizeMutuName(r.name).toLowerCase() === normalizeMutuName(q.recipe.name).toLowerCase()
+      ) || q.recipe;
+
+    const maxCap = Math.max(0.5, q.mixerMaxMixing || scaleCapacities.mixerMaxMixing || 3.5);
+    const nextCycles = Math.max(1, Math.ceil(truckVol / maxCap));
+    const wKg = Math.round(availSemenKg);
+    const freshSiloLabel = `Silo ${q.siloNumber} - ${wKg.toLocaleString('id-ID')} kg`;
+
+    const standbyNow = standbyRfidArmadaRef.current;
+    const alreadyConfirmedByRfid = Boolean(standbyNow);
+    const startedAtStr = new Date().toLocaleTimeString('id-ID', { hour12: false });
+
+    const nextOrder: ActiveTelegramOrder = {
+      chatId: q.chatId,
+      senderName: q.senderName,
+      isLocalSimulation: q.isLocalSimulation,
+      recipeName: resolvedRecipe.name,
+      slump: q.slump,
+      volume: truckVol,
+      mixingCycles: nextCycles,
+      siloSemen: `Silo ${q.siloNumber}`,
+      startedAtStr,
+      confirmedForDump1: alreadyConfirmedByRfid,
+      confirmSource: alreadyConfirmedByRfid ? 'RFID' : null,
+      waitingDumpSinceMs: null,
+      waitAlertSent: false,
+      massInfo: {
+        truckIndex: q.currentTruckIndex,
+        totalTrucks,
+        totalVolume: q.totalVolume,
+        completedBeforeTruck: q.completedVolume,
+      },
+    };
+    activeTelegramOrderRef.current = nextOrder;
+    setActiveTelegramOrderUi({ ...nextOrder });
+
+    setRelayLogs((l) => [
+      {
+        id: 'TG-MS-GO-' + Math.random().toString(36).substring(7).toUpperCase(),
+        timestamp: new Date(),
+        message: `[PRODUKSI MASAL TRUK ${truckNumber}/${totalTrucks}] Lanjut mixing otomatis: ${resolvedRecipe.name} | ${truckVol} m³ (${nextCycles}x mix) | Silo ${q.siloNumber} | Progres ${q.completedVolume}/${q.totalVolume} m³.`,
+        type: 'done',
+      },
+      ...l.slice(0, 48),
+    ]);
+
+    const activeDumpNum: 1 | 2 = q.dumpSemen ?? selectedDumpSemenRef.current;
+    const rfidLine =
+      alreadyConfirmedByRfid && standbyNow
+        ? `\n🚛 Truk sudah terkonfirmasi via RFID (${standbyNow.noKendaraan} — ${standbyNow.namaDriver}).`
+        : `\n⏳ Dumping ke-1 tetap memerlukan konfirmasi sopir (Tap RFID / Tombol Fisik Pin A5 / Tombol HMI).`;
+
+    sendTelegramReply(
+      q.chatId,
+      `🚀 LANJUT MIXING TRUK ${truckNumber}/${totalTrucks} (PRODUKSI MASAL)\n` +
+        `━━━━━━━━━━━━━━━━━━━━\n` +
+        `• Mutu: ${resolvedRecipe.name} | Slump: ${formatPrintoutSlump(q.slump)}\n` +
+        `• Volume Truk Ini: ${truckVol} m³ (${nextCycles}x mixing) | Silo ${q.siloNumber} | Dump D${activeDumpNum}\n` +
+        `• Progres Terkirim: ${q.completedVolume} / ${q.totalVolume} m³` +
+        rfidLine,
+      q.isLocalSimulation
+    );
+
+    if (startBatchRef.current) {
+      startBatchRef.current({
+        recipe: resolvedRecipe,
+        volume: truckVol,
+        mixingCycles: nextCycles,
+        slump: q.slump,
+        siloSemen: freshSiloLabel,
+        mixingTime: q.mixingTime,
+        pelanggan: `Order Telegram (${q.senderName}) [Truk ${truckNumber}/${totalTrucks}]`,
+        lokasi: '',
+        noKendaraan: '',
+        sopir: '',
+        modeOverride: 'AUTO',
+        fromTelegram: true,
+        dumpSemenOverride: q.dumpSemen,
+      });
+    }
+  };
+
   // Handler perintah masuk dari Bot Telegram (Electron IPC + Uji Simulasi Lokal)
   const handleTelegramCommandRef = useRef<(cmd: TelegramIncomingCommand) => void>(() => {});
   handleTelegramCommandRef.current = (cmd: TelegramIncomingCommand) => {
@@ -12057,6 +12507,7 @@ export default function App() {
       const ps = telegramPreStartRef.current;
       const ord = activeTelegramOrderRef.current;
       const util = telegramUtilityRef.current;
+      const massQ = telegramMassQueueRef.current;
       let statusLine = 'IDLE (Siap menerima perintah)';
       if (util) {
         const modeTitle = util.mode === 'WARMUP' ? 'PEMANASAN MESIN' : 'CUCI MIXER';
@@ -12064,23 +12515,306 @@ export default function App() {
           util.countdownSec > 0 ? `, sisa ~${util.countdownSec} dtk` : ''
         })`;
       } else if (ps) {
-        statusLine = `PRE-START KOMPRESOR (${airPressureRef.current.toFixed(1)} / ${ps.minPressurePsi} PSI)`;
+        statusLine = ps.requirePressureSensor
+          ? `PRE-START KOMPRESOR (${airPressureRef.current.toFixed(1)} / ${ps.minPressurePsi} PSI)`
+          : `PRE-START ALARM PERINGATAN (${Math.min(ps.preWarningSec, Math.floor((Date.now() - ps.startedAtMs) / 1000))} / ${ps.preWarningSec} dtk)`;
       } else if (waitingTelegramTruckConfirm) {
         statusLine = `MENUNGGU KONFIRMASI TRUK DUMPING-1 (${waitingTelegramTruckSec} dtk)`;
       } else if (isRunningRef.current) {
         statusLine = isPausedRef.current
           ? `PRODUKSI DI-PAUSE (${productionState})`
           : `PRODUKSI BERJALAN (${productionState})`;
+      } else if (massQ) {
+        statusLine = `TRANSISI PRODUKSI MASAL KE TRUK ${massQ.currentTruckIndex + 1}/${massQ.truckVolumes.length}`;
       }
+      const mcAirVal = moistureControlRef.current ? airAdjustmentRef.current : 0;
+      const mcAirLabel =
+        mcAirVal > 0
+          ? `+${mcAirVal}% (Air ditambah ${mcAirVal}%)`
+          : mcAirVal < 0
+          ? `${mcAirVal}% (Air dikurangi ${Math.abs(mcAirVal)}%)`
+          : 'Normal (0%)';
+      const massLine = massQ
+        ? `\n• Produksi Masal: Truk ${Math.min(massQ.currentTruckIndex + 1, massQ.truckVolumes.length)}/${massQ.truckVolumes.length} (${massQ.truckVolumes[massQ.currentTruckIndex] ?? 0} m³) | Terkirim ${massQ.completedVolume} / ${massQ.totalVolume} m³`
+        : '';
       const msg =
         `📊 STATUS PLANT (${batchingPlantName || batchingPlantCode})\n` +
         `• Mode Operasi: ${operationModeRef.current}\n` +
         `• Status: ${statusLine}\n` +
         `• Tekanan Kompresor: ${airPressureRef.current.toFixed(1)} PSI\n` +
         `• Silo Terakhir: ${activeSiloSemenRef.current || 'Silo 1'}\n` +
-        `• Dump Semen Aktif: D${selectedDumpSemenRef.current}` +
+        `• Dump Semen Aktif: D${selectedDumpSemenRef.current}\n` +
+        `• Moisture Control Air: ${mcAirLabel}` +
+        massLine +
         (ord ? `\n• Order Aktif: ${ord.recipeName} | ${ord.volume} m³ | Slump ${formatPrintoutSlump(ord.slump)}` : '');
       sendTelegramReply(cmd.chatId, msg, cmd.isLocalSimulation);
+      return;
+    }
+
+    if (parsed.kind === 'PRODUCTION_SUMMARY') {
+      void (async () => {
+        try {
+          const cur = cloudSyncLatestInputsRef.current;
+          const branchClean = (cur.plantName || 'PEKANBARU').trim().toUpperCase();
+          const localBpCode = (cur.batchingPlantCode || 'PKU-BP#1').trim().toUpperCase();
+          const localBpLabel = formatShortBpLabel(localBpCode);
+
+          let targetDateStr: string;
+          let headingLabel: string;
+          if (parsed.targetDate === 'TODAY') {
+            targetDateStr = getWibDateString(new Date());
+            headingLabel = 'PRODUKSI SAAT INI';
+          } else if (parsed.targetDate === 'YESTERDAY') {
+            targetDateStr = getWibDateString(new Date(Date.now() - 24 * 60 * 60 * 1000));
+            headingLabel = 'PRODUKSI KEMARIN';
+          } else {
+            targetDateStr = parsed.targetDate;
+            headingLabel = `PRODUKSI ${formatIndonesianDateUpper(targetDateStr)}`;
+          }
+
+          // 1. Gabungkan live logs + arsip bulanan untuk plant lokal
+          let archivedLogs: any[] = [];
+          try {
+            archivedLogs = await loadArchivedMonthLogs(targetDateStr.slice(0, 7));
+          } catch {
+            archivedLogs = [];
+          }
+
+          const localSection = buildLocalPlantDailyReport({
+            logs: [...(cur.logs || []), ...(archivedLogs || [])],
+            productionDate: targetDateStr,
+            branchName: branchClean,
+            bpCodeFull: localBpCode,
+            bpFullName: cur.batchingPlantName || localBpCode,
+            siloWeights: Array.isArray(cur.siloWeights) ? cur.siloWeights : [],
+            jumlahSilo: cur.jumlahSilo || 4,
+          });
+
+          // 2. Muat plant tambahan tersimpan dari Laporan Harian (localStorage) untuk cabang & tanggal ini
+          const plantMap = new Map<string, PlantDailyReportSection>();
+          plantMap.set(localBpLabel.toUpperCase(), localSection);
+
+          try {
+            const safeBranch = branchClean.replace(/[^A-Z0-9_-]+/g, '_');
+            const savedRaw = localStorage.getItem(`farika_daily_extra_plants_v1__${safeBranch}__${targetDateStr}`);
+            if (savedRaw) {
+              const savedArr = JSON.parse(savedRaw);
+              if (Array.isArray(savedArr)) {
+                for (const p of savedArr) {
+                  const lbl = String(p?.bpLabel || '').trim().toUpperCase();
+                  if (!lbl || lbl === localBpLabel.toUpperCase()) continue;
+                  plantMap.set(lbl, recalculatePlantSectionTotals(p));
+                }
+              }
+            }
+          } catch {}
+
+          // 3. Tarik data plant lain di cabang yang sama secara live dari Cloud Firestore (jika aktif di Electron)
+          let cloudSyncedCount = 0;
+          try {
+            const cloudRes = await fetchBranchDailyReportsFromCloud(branchClean, targetDateStr);
+            if (cloudRes.ok && Array.isArray(cloudRes.items)) {
+              for (const doc of cloudRes.items) {
+                const bpLbl = formatShortBpLabel(doc.bpLabel || doc.bpCodeFull).toUpperCase();
+                if (!bpLbl || bpLbl === localBpLabel.toUpperCase()) continue;
+                let parsedDetail: any = null;
+                if (doc.dailyReportJson) {
+                  try {
+                    parsedDetail = JSON.parse(doc.dailyReportJson);
+                  } catch {
+                    parsedDetail = null;
+                  }
+                }
+                const grades: DailyGradeSummary[] = Array.isArray(parsedDetail?.grades)
+                  ? parsedDetail.grades
+                  : doc.totalVolumeM3 > 0
+                    ? [
+                        {
+                          grade: 'TOTAL PRODUKSI',
+                          volumeM3: doc.totalVolumeM3,
+                          cementKg: 0,
+                          batchCount: doc.totalBatchCount,
+                          pasirKg: 0,
+                          batuKg: 0,
+                          airKg: 0,
+                        },
+                      ]
+                    : [];
+                const silos: DailySiloStockEntry[] = Array.isArray(parsedDetail?.silos) ? parsedDetail.silos : [];
+                plantMap.set(
+                  bpLbl,
+                  recalculatePlantSectionTotals({
+                    id: `cloud__${doc.docId}`,
+                    bpCodeFull: doc.bpCodeFull || bpLbl,
+                    bpLabel: bpLbl,
+                    branchName: doc.branchName || branchClean,
+                    productionDate: targetDateStr,
+                    startTime: parsedDetail?.startTime || null,
+                    endTime: parsedDetail?.endTime || null,
+                    durationMinutes: parsedDetail?.durationMinutes ?? null,
+                    grades,
+                    silos,
+                    totalVolumeM3: doc.totalVolumeM3,
+                    totalCementKg: 0,
+                    totalSiloStockKg: 0,
+                    totalBatchCount: doc.totalBatchCount,
+                    totalPasirKg: 0,
+                    totalBatuKg: 0,
+                    totalAirKg: 0,
+                    source: 'cloud',
+                    updatedAt: doc.lastUpdatedMillis || Date.now(),
+                  })
+                );
+                cloudSyncedCount += 1;
+              }
+            }
+          } catch {}
+
+          const sortedPlants = Array.from(plantMap.values()).sort((a, b) =>
+            a.bpLabel.localeCompare(b.bpLabel, 'id', { numeric: true })
+          );
+
+          const localStatus: 'ACTIVE' | 'PAUSED' | 'IDLE' = cur.isRunning
+            ? cur.isPaused
+              ? 'PAUSED'
+              : 'ACTIVE'
+            : 'IDLE';
+
+          let activeOrderInfo: string | null = null;
+          const massQ = telegramMassQueueRef.current;
+          const ord = activeTelegramOrderRef.current;
+          if (massQ) {
+            activeOrderInfo = `${massQ.recipe.name} (Produksi Masal Truk ${massQ.currentTruckIndex + 1}/${massQ.truckVolumes.length} • ${massQ.completedVolume}/${massQ.totalVolume} m³)`;
+          } else if (ord && cur.isRunning) {
+            activeOrderInfo = `${ord.recipeName} (${ord.volume} m³ • Slump ${formatPrintoutSlump(ord.slump)})`;
+          } else if (cur.isRunning && cur.recipeName) {
+            activeOrderInfo = `${cur.recipeName} (${localBpLabel})`;
+          }
+
+          const replyMsg = buildTelegramProductionSummaryReply({
+            branchName: branchClean,
+            productionDate: targetDateStr,
+            dateHeadingLabel: headingLabel,
+            plants: sortedPlants,
+            localBpLabel,
+            localStatus,
+            activeOrderInfo: parsed.targetDate === 'TODAY' ? activeOrderInfo : null,
+            cloudSyncedCount,
+          });
+          sendTelegramReply(cmd.chatId, replyMsg, cmd.isLocalSimulation);
+        } catch (err: any) {
+          sendTelegramReply(
+            cmd.chatId,
+            `❌ Gagal menyusun ringkasan produksi: ${err?.message || String(err)}`,
+            cmd.isLocalSimulation
+          );
+        }
+      })();
+      return;
+    }
+
+    if (parsed.kind === 'SILO_STOCK') {
+      const activeCount = Math.max(1, Math.min(6, jumlahSiloRef.current || jumlahSilo || 6));
+      const weights = siloWeightsRef.current;
+      const activeSiloMatch = (activeSiloSemenRef.current || 'Silo 1').match(/(\d+)/);
+      const currentActiveSiloNum = activeSiloMatch ? parseInt(activeSiloMatch[1], 10) : 1;
+      const MAX_SILO_CAP_KG = 120000;
+
+      if (parsed.siloNumber !== null) {
+        if (parsed.siloNumber < 1 || parsed.siloNumber > activeCount) {
+          sendTelegramReply(
+            cmd.chatId,
+            `❌ Silo ${parsed.siloNumber} tidak tersedia di plant ini (jumlah silo aktif: 1 sampai ${activeCount}).`,
+            cmd.isLocalSimulation
+          );
+          return;
+        }
+        const kg = Math.round(weights[parsed.siloNumber - 1] ?? 0);
+        const ton = (kg / 1000).toLocaleString('id-ID', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+        const pct = Math.min(100, Math.max(0, (kg / MAX_SILO_CAP_KG) * 100)).toLocaleString('id-ID', {
+          minimumFractionDigits: 1,
+          maximumFractionDigits: 1,
+        });
+        const activeNote =
+          parsed.siloNumber === currentActiveSiloNum ? '\n• Status: ⭐ Silo Aktif Saat Ini' : '';
+        sendTelegramReply(
+          cmd.chatId,
+          `🏗️ STOK SEMEN SILO ${parsed.siloNumber}\n` +
+            `━━━━━━━━━━━━━━━━━━━━\n` +
+            `• Berat Tersedia: ${kg.toLocaleString('id-ID')} kg (${ton} ton)\n` +
+            `• Terisi: ${pct}% (kapasitas 120 ton)` +
+            activeNote,
+          cmd.isLocalSimulation
+        );
+        return;
+      }
+
+      // Semua silo aktif
+      let totalKg = 0;
+      const lines: string[] = [];
+      for (let i = 0; i < activeCount; i++) {
+        const kg = Math.round(weights[i] ?? 0);
+        totalKg += kg;
+        const ton = (kg / 1000).toLocaleString('id-ID', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+        const badge = i + 1 === currentActiveSiloNum ? ' ⭐ Aktif' : '';
+        lines.push(`• Silo ${i + 1}: ${kg.toLocaleString('id-ID')} kg (${ton} ton)${badge}`);
+      }
+      const totalTon = (totalKg / 1000).toLocaleString('id-ID', {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      });
+      sendTelegramReply(
+        cmd.chatId,
+        `🏗️ STOK SEMEN SEMUA SILO (${activeCount} Silo)\n` +
+          `━━━━━━━━━━━━━━━━━━━━\n` +
+          lines.join('\n') +
+          `\n━━━━━━━━━━━━━━━━━━━━\n` +
+          `• Total Stok: ${totalKg.toLocaleString('id-ID')} kg (${totalTon} ton)`,
+        cmd.isLocalSimulation
+      );
+      return;
+    }
+
+    if (parsed.kind === 'MOISTURE_CONTROL') {
+      const pct = parsed.airPercent;
+      applyTelegramWaterMoistureControl(pct);
+      const signedText = pct > 0 ? `+${pct}%` : `${pct}%`;
+      const actionDesc =
+        pct > 0
+          ? `Target air ditambah ${pct}%`
+          : pct < 0
+          ? `Target air dikurangi ${Math.abs(pct)}%`
+          : `Target air kembali normal (0%)`;
+      setRelayLogs((l) => [
+        {
+          id: 'TG-MC-' + Math.random().toString(36).substring(7).toUpperCase(),
+          timestamp: new Date(),
+          message: `[TELEGRAM MC AIR] ${cmd.senderName} mengatur Moisture Control Air menjadi ${signedText} (${actionDesc}; Pasir & Batu tetap tidak berubah).`,
+          type: 'info',
+        },
+        ...l.slice(0, 48),
+      ]);
+      triggerHmiToast(`Moisture Control Air (Telegram): ${signedText}`);
+      const previewLine = selectedRecipe
+        ? (() => {
+            const baseAir = Math.round(selectedRecipe.targets.air || 0);
+            const adjAir = Math.round(baseAir * (1 + pct / 100));
+            return `\n• Contoh (${selectedRecipe.name} / 1 m³): Air ${baseAir} L → ${adjAir} L`;
+          })()
+        : '';
+      const runningNote = isRunningRef.current
+        ? '\n• Catatan: Berlaku pada siklus/batch penimbangan air berikutnya.'
+        : '';
+      sendTelegramReply(
+        cmd.chatId,
+        `💧 MOISTURE CONTROL AIR: ${signedText}\n` +
+          `━━━━━━━━━━━━━━━━━━━━\n` +
+          `• ${actionDesc}.\n` +
+          `• Pasir & Batu TIDAK berubah.` +
+          previewLine +
+          runningNote,
+        cmd.isLocalSimulation
+      );
       return;
     }
 
@@ -12190,10 +12924,42 @@ export default function App() {
           false
         );
       } else if (telegramPreStartRef.current) {
+        const hadMass = Boolean(telegramMassQueueRef.current);
         cancelTelegramPreStart(
-          `🛑 Perintah Pre-Start dibatalkan oleh ${cmd.senderName}. Kompresor dan alarm pre-start dimatikan.`,
+          hadMass
+            ? `🛑 Produksi Masal & Pre-Start dibatalkan oleh ${cmd.senderName}. Kompresor dan alarm pre-start dimatikan.`
+            : `🛑 Perintah Pre-Start dibatalkan oleh ${cmd.senderName}. Kompresor dan alarm pre-start dimatikan.`,
           true
         );
+      } else if (telegramMassQueueRef.current) {
+        const q = telegramMassQueueRef.current;
+        clearTelegramMassNextTimer();
+        telegramMassQueueRef.current = null;
+        setTelegramMassQueue(null);
+        setRelayLogs((l) => [
+          {
+            id: 'TG-MS-CAN-' + Math.random().toString(36).substring(7).toUpperCase(),
+            timestamp: new Date(),
+            message: `[TELEGRAM BATAL MASAL] Antrean sisa produksi masal (${q.recipe.name}, terkirim ${q.completedVolume}/${q.totalVolume} m³) dibatalkan oleh ${cmd.senderName}.`,
+            type: 'warn',
+          },
+          ...l.slice(0, 48),
+        ]);
+        if (isRunningRef.current) {
+          sendTelegramReply(
+            cmd.chatId,
+            `🛑 ANTREAN PRODUKSI MASAL DIBATALKAN oleh ${cmd.senderName}.\n` +
+              `• Truk yang sedang mixing saat ini akan tetap diselesaikan & dicetak tiketnya.\n` +
+              `• Truk berikutnya tidak akan dilanjutkan.`,
+            cmd.isLocalSimulation
+          );
+        } else {
+          sendTelegramReply(
+            cmd.chatId,
+            `🛑 ANTREAN PRODUKSI MASAL DIHENTIKAN oleh ${cmd.senderName}.\nTotal terkirim: ${q.completedVolume} / ${q.totalVolume} m³.`,
+            cmd.isLocalSimulation
+          );
+        }
       } else if (isRunningRef.current) {
         sendTelegramReply(
           cmd.chatId,
@@ -12203,7 +12969,7 @@ export default function App() {
       } else {
         sendTelegramReply(
           cmd.chatId,
-          `ℹ️ Tidak ada proses pemanasan, cuci mixer, atau pre-start yang sedang aktif.`,
+          `ℹ️ Tidak ada proses pemanasan, cuci mixer, produksi masal, atau pre-start yang sedang aktif.`,
           cmd.isLocalSimulation
         );
       }
@@ -12211,7 +12977,7 @@ export default function App() {
     }
 
     if (parsed.kind === 'WARMUP') {
-      if (isRunningRef.current || telegramPreStartRef.current || telegramUtilityRef.current) {
+      if (isRunningRef.current || telegramPreStartRef.current || telegramUtilityRef.current || telegramMassQueueRef.current) {
         sendTelegramReply(
           cmd.chatId,
           `⚠️ Plant sedang sibuk menjalankan proses lain. Tunggu selesai atau kirim "stop" terlebih dahulu.`,
@@ -12268,7 +13034,7 @@ export default function App() {
     }
 
     if (parsed.kind === 'CLEANING') {
-      if (isRunningRef.current || telegramPreStartRef.current || telegramUtilityRef.current) {
+      if (isRunningRef.current || telegramPreStartRef.current || telegramUtilityRef.current || telegramMassQueueRef.current) {
         sendTelegramReply(
           cmd.chatId,
           `⚠️ Plant sedang sibuk menjalankan proses lain. Tunggu selesai atau kirim "stop" terlebih dahulu.`,
@@ -12329,11 +13095,11 @@ export default function App() {
       return;
     }
 
-    // parsed.kind === 'LOADING'
-    if (isRunningRef.current || telegramPreStartRef.current || telegramUtilityRef.current) {
+    // parsed.kind === 'LOADING' atau 'MASS_LOADING'
+    if (isRunningRef.current || telegramPreStartRef.current || telegramUtilityRef.current || telegramMassQueueRef.current) {
       sendTelegramReply(
         cmd.chatId,
-        `⚠️ Plant sedang sibuk menjalankan proses produksi / pemanasan / cuci mixer. Tunggu hingga selesai atau kirim "stop".`,
+        `⚠️ Plant sedang sibuk menjalankan proses produksi / masal / pemanasan / cuci mixer. Tunggu hingga selesai atau kirim "stop".`,
         cmd.isLocalSimulation
       );
       return;
@@ -12373,20 +13139,23 @@ export default function App() {
       targetSiloLabel = `Silo ${targetSiloNum} - ${wKg.toLocaleString('id-ID')} kg`;
     }
 
-    // Validasi stok semen pada silo terpilih
+    const isMass = parsed.kind === 'MASS_LOADING';
+    const firstTruckVolume = isMass ? parsed.truckVolumes[0] : parsed.volume;
+
+    // Validasi stok semen pada silo terpilih (minimal cukup untuk truk pertama)
     const availableSemenKg = siloWeights[targetSiloNum - 1] ?? 0;
-    const requiredSemenKg = Math.round((matchedRecipe.targets?.semen ?? 0) * parsed.volume);
-    if (requiredSemenKg > 0 && availableSemenKg < requiredSemenKg) {
+    const requiredFirstTruckKg = Math.round((matchedRecipe.targets?.semen ?? 0) * firstTruckVolume);
+    if (requiredFirstTruckKg > 0 && availableSemenKg < requiredFirstTruckKg) {
       sendTelegramReply(
         cmd.chatId,
-        `❌ Stok semen di Silo ${targetSiloNum} tidak mencukupi!\nTersisa: ${Math.round(availableSemenKg)} kg | Dibutuhkan: ${requiredSemenKg} kg.\nSilakan pilih silo lain pada perintah Anda.`,
+        `❌ Stok semen di Silo ${targetSiloNum} tidak mencukupi!\nTersisa: ${Math.round(availableSemenKg).toLocaleString('id-ID')} kg | Dibutuhkan${isMass ? ' (Truk 1)' : ''}: ${requiredFirstTruckKg.toLocaleString('id-ID')} kg.\nSilakan pilih silo lain pada perintah Anda.`,
         cmd.isLocalSimulation
       );
       return;
     }
 
     const maxCap = Math.max(0.5, scaleCapacities.mixerMaxMixing || 3.5);
-    const computedCycles = Math.max(1, Math.ceil(parsed.volume / maxCap));
+    const computedCycles = Math.max(1, Math.ceil(firstTruckVolume / maxCap));
     const slumpFormatted = `${parsed.slump} cm`;
     const cfg = telegramConfigRef.current;
 
@@ -12396,12 +13165,74 @@ export default function App() {
     }
     const effectiveDumpSemen: 1 | 2 = parsed.dumpSemen ?? selectedDumpSemenRef.current;
 
+    // Jika perintah loading menyertakan mc (misal "k225 5 slump 10 mc -5"), terapkan ke air saja
+    if (parsed.moistureAirPercent !== null) {
+      applyTelegramWaterMoistureControl(parsed.moistureAirPercent);
+    }
+    const effectiveMcAir = moistureControlRef.current ? airAdjustmentRef.current : 0;
+
+    let massInfoForTruck1: TelegramMassTruckMeta | undefined = undefined;
+    let massSummaryLine = '';
+    let massSiloWarnLine = '';
+
+    if (isMass) {
+      const startedAtStr = new Date().toLocaleTimeString('id-ID', { hour12: false });
+      const nextMassQueue: TelegramMassQueueState = {
+        id: 'MS-' + Date.now().toString(36).toUpperCase(),
+        chatId: cmd.chatId,
+        senderName: cmd.senderName,
+        isLocalSimulation: cmd.isLocalSimulation,
+        recipe: matchedRecipe,
+        slump: slumpFormatted,
+        totalVolume: parsed.totalVolume,
+        volumePerTruck: parsed.volumePerTruck,
+        truckVolumes: parsed.truckVolumes,
+        currentTruckIndex: 0,
+        completedVolume: 0,
+        siloNumber: targetSiloNum,
+        dumpSemen: parsed.dumpSemen,
+        mixingTime: activeMixingTime || 10,
+        mixerMaxMixing: maxCap,
+        startedAtStr,
+      };
+      telegramMassQueueRef.current = nextMassQueue;
+      setTelegramMassQueue(nextMassQueue);
+
+      massInfoForTruck1 = {
+        truckIndex: 0,
+        totalTrucks: parsed.truckVolumes.length,
+        totalVolume: parsed.totalVolume,
+        completedBeforeTruck: 0,
+      };
+
+      // Susun ringkasan pembagian truk yang mudah dibaca (misal: "16 truk @ 6 m³ + 1 truk @ 4 m³")
+      const fullTruckCount = parsed.truckVolumes.filter((v) => Math.abs(v - parsed.volumePerTruck) < 0.01).length;
+      const lastVol = parsed.truckVolumes[parsed.truckVolumes.length - 1];
+      const hasRemainderTruck = fullTruckCount < parsed.truckVolumes.length;
+      const breakdownStr = hasRemainderTruck
+        ? `${fullTruckCount} truk @ ${parsed.volumePerTruck} m³ + 1 truk terakhir @ ${lastVol} m³ (Total ${parsed.truckVolumes.length} truk)`
+        : `${parsed.truckVolumes.length} truk @ ${parsed.volumePerTruck} m³`;
+
+      massSummaryLine =
+        `• Total Target: ${parsed.totalVolume} m³\n` +
+        `• Pembagian Truk: ${breakdownStr}\n` +
+        `• Truk 1/${parsed.truckVolumes.length}: ${firstTruckVolume} m³ (${computedCycles}x mixing)\n`;
+
+      const requiredTotalKg = Math.round((matchedRecipe.targets?.semen ?? 0) * parsed.totalVolume);
+      if (requiredTotalKg > 0 && availableSemenKg < requiredTotalKg) {
+        const estVol = matchedRecipe.targets?.semen
+          ? Math.floor((availableSemenKg / matchedRecipe.targets.semen) * 10) / 10
+          : 0;
+        massSiloWarnLine = `\n⚠️ Catatan Silo ${targetSiloNum}: stok saat ini ${Math.round(availableSemenKg).toLocaleString('id-ID')} kg (±${estVol} m³ dari target ${parsed.totalVolume} m³). Antrean otomatis berhenti aman bila semen tidak cukup di truk berikutnya.`;
+      }
+    }
+
     const nextPreStart: TelegramPreStartState = {
       chatId: cmd.chatId,
       senderName: cmd.senderName,
       isLocalSimulation: cmd.isLocalSimulation,
       recipe: matchedRecipe,
-      volume: parsed.volume,
+      volume: firstTruckVolume,
       mixingCycles: computedCycles,
       slump: slumpFormatted,
       siloSemen: targetSiloLabel,
@@ -12409,9 +13240,11 @@ export default function App() {
       dumpSemen: parsed.dumpSemen,
       mixingTime: activeMixingTime || 10,
       startedAtMs: Date.now(),
+      requirePressureSensor: Boolean(cfg.requirePressureSensor),
       minPressurePsi: cfg.minPressurePsi || 60,
       preWarningSec: cfg.preWarningSec ?? 8,
       compressorTimeoutMin: cfg.compressorTimeoutMin || 5,
+      massInfo: massInfoForTruck1,
     };
 
     // Tahap Pre-Start: HANYA hidupkan Kompresor (Pin 47) & Alarm Pre-Start 2s ON / 2s OFF (Pin 53)
@@ -12428,14 +13261,27 @@ export default function App() {
     flushRelaysToSerialRef.current(false);
     sendTelegramAlarmToArduino(true);
 
-    setProductionState('PRE-START KOMPRESOR (TELEGRAM)');
-    setMixerStatusText(`PRE-START TELEGRAM: KOMPRESOR ON & ALARM 2s/2s (TARGET ${nextPreStart.minPressurePsi} PSI)`);
+    setProductionState(
+      nextPreStart.requirePressureSensor ? 'PRE-START KOMPRESOR (TELEGRAM)' : 'PRE-START ALARM (TELEGRAM)'
+    );
+    setMixerStatusText(
+      nextPreStart.requirePressureSensor
+        ? `PRE-START TELEGRAM: KOMPRESOR ON & ALARM 2s/2s (TARGET ${nextPreStart.minPressurePsi} PSI)`
+        : `PRE-START TELEGRAM: ALARM PERINGATAN ${nextPreStart.preWarningSec} DETIK (TANPA CEK PSI)`
+    );
+
+    const mcLogNote =
+      effectiveMcAir !== 0
+        ? ` | MC Air ${effectiveMcAir > 0 ? `+${effectiveMcAir}%` : `${effectiveMcAir}%`}`
+        : '';
 
     setRelayLogs((l) => [
       {
-        id: 'TG-CMD-' + Math.random().toString(36).substring(7).toUpperCase(),
+        id: (isMass ? 'TG-MS-' : 'TG-CMD-') + Math.random().toString(36).substring(7).toUpperCase(),
         timestamp: new Date(),
-        message: `[TELEGRAM ORDER] ${cmd.senderName}: ${matchedRecipe.name} | Slump ${slumpFormatted} | ${parsed.volume} m³ (${computedCycles}x mix) | Silo ${targetSiloNum} | Dump Semen D${effectiveDumpSemen}. Kompresor ON & Alarm Pre-Start 2s/2s AKTIF.`,
+        message: isMass
+          ? `[TELEGRAM PRODUKSI MASAL] ${cmd.senderName}: ${matchedRecipe.name} | Slump ${slumpFormatted} | Total ${parsed.totalVolume} m³ (${parsed.truckVolumes.length} truk @${parsed.volumePerTruck} m³) | Silo ${targetSiloNum} | Dump D${effectiveDumpSemen}${mcLogNote}. Mulai Truk 1/${parsed.truckVolumes.length} (${firstTruckVolume} m³).`
+          : `[TELEGRAM ORDER] ${cmd.senderName}: ${matchedRecipe.name} | Slump ${slumpFormatted} | ${firstTruckVolume} m³ (${computedCycles}x mix) | Silo ${targetSiloNum} | Dump Semen D${effectiveDumpSemen}${mcLogNote}. Kompresor ON & Alarm Pre-Start 2s/2s AKTIF (${nextPreStart.requirePressureSensor ? `Target ${nextPreStart.minPressurePsi} PSI` : `Langsung mulai setelah ${nextPreStart.preWarningSec} dtk`}).`,
         type: 'info',
       },
       ...l,
@@ -12446,18 +13292,40 @@ export default function App() {
       parsed.dumpSemen === null
         ? `D${effectiveDumpSemen} (otomatis aktif saat ini)`
         : `D${effectiveDumpSemen} (sesuai perintah)`;
+    const mcReplyLine =
+      effectiveMcAir !== 0
+        ? `\n• Moisture Control Air: ${effectiveMcAir > 0 ? `+${effectiveMcAir}%` : `${effectiveMcAir}%`} (khusus air)`
+        : '';
+    const preStartConditionNote = nextPreStart.requirePressureSensor
+      ? `💨 Tekanan angin saat ini: ${airPressureRef.current.toFixed(1)} PSI (target min ${nextPreStart.minPressurePsi} PSI).\nMixing otomatis dimulai setelah tekanan angin tercapai. Ketik "batal" untuk membatalkan.`
+      : `⏱️ Mixing otomatis langsung dimulai setelah alarm peringatan (${nextPreStart.preWarningSec} detik) selesai tanpa menunggu indikator tekanan angin.\nKetik "batal" untuk membatalkan.`;
+
+    const headerTitle = isMass
+      ? `🚛 PERINTAH PRODUKSI MASAL DITERIMA (${operationModeRef.current})`
+      : `⏳ PERINTAH DITERIMA (${operationModeRef.current})`;
+
+    const volumeSection = isMass
+      ? massSummaryLine
+      : `• Volume: ${firstTruckVolume} m³ (${computedCycles}x mixing)\n`;
+
+    const massWorkflowNote = isMass
+      ? `\n📋 Alur Otomatis: Setiap truk menunggu konfirmasi sopir di dumping ke-1 → selesai per truk tiket otomatis dicetak → langsung lanjut truk berikutnya hingga ${parsed.totalVolume} m³ selesai. Kirim "stop masal" untuk menghentikan sisa antrean.`
+      : '';
+
     sendTelegramReply(
       cmd.chatId,
-      `⏳ PERINTAH DITERIMA (${operationModeRef.current})\n` +
+      `${headerTitle}\n` +
         `━━━━━━━━━━━━━━━━━━━━\n` +
         `• Mutu: ${matchedRecipe.name}\n` +
         `• Slump: ${formatPrintoutSlump(slumpFormatted)}\n` +
-        `• Volume: ${parsed.volume} m³ (${computedCycles}x mixing)\n` +
+        volumeSection +
         `• Silo Semen: ${siloNote}\n` +
-        `• Dump Semen: ${dumpNote}\n\n` +
-        `🔧 Kompresor dinyalakan & Alarm Pre-Start (2 dtk ON / 2 dtk OFF) aktif.\n` +
-        `💨 Tekanan angin saat ini: ${airPressureRef.current.toFixed(1)} PSI (target min ${nextPreStart.minPressurePsi} PSI).\n` +
-        `Mixing otomatis dimulai setelah tekanan angin tercapai. Ketik "batal" untuk membatalkan.`,
+        `• Dump Semen: ${dumpNote}` +
+        mcReplyLine +
+        massSiloWarnLine +
+        massWorkflowNote +
+        `\n\n🔧 Kompresor dinyalakan & Alarm Pre-Start (2 dtk ON / 2 dtk OFF) aktif.\n` +
+        preStartConditionNote,
       cmd.isLocalSimulation
     );
   };
@@ -12504,8 +13372,8 @@ export default function App() {
         setAirPressure((prev) => parseFloat(Math.min(88.5, prev + 3.0).toFixed(1)));
       }
 
-      // Timeout Kompresor (default 5 menit)
-      if (elapsedMs >= ps.compressorTimeoutMin * 60000) {
+      // Timeout Kompresor (hanya berlaku jika syarat sensor tekanan PSI diaktifkan)
+      if (ps.requirePressureSensor && elapsedMs >= ps.compressorTimeoutMin * 60000) {
         cancelTelegramPreStart(
           `❌ PRE-START GAGAL (TIMEOUT ${ps.compressorTimeoutMin} MENIT).\nTekanan angin kompresor hanya mencapai ${airPressureRef.current.toFixed(1)} PSI (target minimal ${ps.minPressurePsi} PSI).\nKompresor & alarm dimatikan demi keselamatan.`,
           true
@@ -12513,8 +13381,9 @@ export default function App() {
         return;
       }
 
-      // Cek apakah tekanan angin >= target PSI DAN minimal waktu peringatan alarm terpenuhi
-      if (airPressureRef.current >= ps.minPressurePsi && elapsedMs >= ps.preWarningSec * 1000) {
+      // Cek syarat mulai: jika sensor PSI non-aktif, cukup tunggu durasi alarm peringatan selesai
+      const pressureReady = !ps.requirePressureSensor || airPressureRef.current >= ps.minPressurePsi;
+      if (pressureReady && elapsedMs >= ps.preWarningSec * 1000) {
         // Matikan alarm pre-start seketika sebelum mixing mulai!
         sendTelegramAlarmToArduino(false);
         setTelegramPreStartAlarmOn(false);
@@ -12537,6 +13406,7 @@ export default function App() {
           confirmSource: alreadyConfirmedByRfid ? 'RFID' : null,
           waitingDumpSinceMs: null,
           waitAlertSent: false,
+          massInfo: ps.massInfo,
         };
         activeTelegramOrderRef.current = activeOrder;
         setActiveTelegramOrderUi({ ...activeOrder });
@@ -12545,11 +13415,14 @@ export default function App() {
         setTelegramPreStart(null);
         setTelegramPreStartElapsedSec(0);
 
+        const startReasonLog = ps.requirePressureSensor
+          ? `Tekanan ${airPressureRef.current.toFixed(1)} PSI tercapai.`
+          : `Alarm peringatan selesai (tanpa cek sensor PSI).`;
         setRelayLogs((l) => [
           {
             id: 'TG-GO-' + Math.random().toString(36).substring(7).toUpperCase(),
             timestamp: new Date(),
-            message: `[TELEGRAM MIXING START] Tekanan ${airPressureRef.current.toFixed(1)} PSI tercapai. Alarm Pre-Start OFF. Mixing AUTO dimulai (${ps.recipe.name}, ${ps.volume} m³, Silo ${ps.siloNumber}).`,
+            message: `[TELEGRAM MIXING START] ${startReasonLog} Alarm Pre-Start OFF. Mixing AUTO dimulai (${ps.recipe.name}, ${ps.volume} m³, Silo ${ps.siloNumber}${ps.massInfo ? `, Masal Truk ${ps.massInfo.truckIndex + 1}/${ps.massInfo.totalTrucks}` : ''}).`,
             type: 'done',
           },
           ...l,
@@ -12560,10 +13433,16 @@ export default function App() {
           : `\n⏳ Dumping ke-1 memerlukan konfirmasi truk (Tap RFID / Tombol Fisik Pin A5 / Tombol HMI).`;
 
         const activeDumpNum: 1 | 2 = ps.dumpSemen ?? selectedDumpSemenRef.current;
+        const startTriggerLine = ps.requirePressureSensor
+          ? `• Tekanan Angin: ${airPressureRef.current.toFixed(1)} PSI (Alarm Pre-Start OFF)\n`
+          : `• Alarm Pre-Start: Selesai & OFF (Langsung Mulai Tanpa Sensor PSI)\n`;
+        const massStartTitle = ps.massInfo
+          ? `🚀 MIXING TRUK ${ps.massInfo.truckIndex + 1}/${ps.massInfo.totalTrucks} DIMULAI (MASAL ${ps.massInfo.totalVolume} m³)`
+          : `🚀 MIXING OTOMATIS DIMULAI!`;
         sendTelegramReply(
           ps.chatId,
-          `🚀 MIXING OTOMATIS DIMULAI!\n` +
-            `• Tekanan Angin: ${airPressureRef.current.toFixed(1)} PSI (Alarm Pre-Start OFF)\n` +
+          `${massStartTitle}\n` +
+            startTriggerLine +
             `• Mutu: ${ps.recipe.name} | Slump: ${formatPrintoutSlump(ps.slump)}\n` +
             `• Volume: ${ps.volume} m³ (${ps.mixingCycles}x mixing) | Silo ${ps.siloNumber} | Dump D${activeDumpNum}` +
             rfidLine,
@@ -12578,7 +13457,9 @@ export default function App() {
             slump: ps.slump,
             siloSemen: ps.siloSemen,
             mixingTime: ps.mixingTime,
-            pelanggan: `Order Telegram (${ps.senderName})`,
+            pelanggan: ps.massInfo
+              ? `Order Telegram (${ps.senderName}) [Truk ${ps.massInfo.truckIndex + 1}/${ps.massInfo.totalTrucks}]`
+              : `Order Telegram (${ps.senderName})`,
             lokasi: '',
             noKendaraan: '',
             sopir: '',
@@ -13790,7 +14671,11 @@ export default function App() {
       return;
     }
 
-    // 2. MANUAL MODE HANDLING
+    // 2. MANUAL MODE HANDLING (Pure Scale-Delta START -> SELESAI, tanpa auto-stop pintu mixer fisik)
+    if (batchingModeRef.current === 'MANUAL') {
+      return;
+    }
+
     const currentDoorState = mixerDoorStateTextRef.current;
     const isDoorConsideredOpen = currentDoorState !== "CLOSED" && !currentDoorState.startsWith('PHASE 7');
     const minOpenSec = 1.0; 
@@ -13996,7 +14881,7 @@ export default function App() {
     if (!isRunning) {
       setIsBatchConfigOpen(true);
     } else {
-      // Toggle pause state (Auto mode only)
+      // Pada mode MANUAL tidak ada tombol PAUSE (hanya START -> SELESAI)
       if (isAuto) {
         setAutoPaused(!isPausedRef.current);
       }
@@ -18546,18 +19431,77 @@ export default function App() {
                     : finishedTgOrder.confirmSource === 'HMI'
                     ? 'Tombol Layar HMI'
                     : '-';
-                const completeMsg =
-                  `✅ PROSES LOADING SELESAI!\n` +
-                  `━━━━━━━━━━━━━━━━━━━━\n` +
-                  `• Plant: ${batchingPlantName || batchingPlantCode}\n` +
-                  `• Mode: ${operationModeRef.current}\n` +
-                  `• Mutu: ${finishedTgOrder.recipeName}\n` +
-                  `• Slump: ${formatPrintoutSlump(finishedTgOrder.slump)}\n` +
-                  `• Volume: ${finishedTgOrder.volume} m³ (${finishedTgOrder.mixingCycles}x mixing)\n` +
-                  `• Silo Semen: ${finishedTgOrder.siloSemen}\n` +
-                  `• Konfirmasi Truk: ${confirmText}${truckLine}\n` +
-                  `• Waktu: ${finishedTgOrder.startedAtStr} — ${finishTimeStr}`;
-                sendTelegramReply(finishedTgOrder.chatId, completeMsg, finishedTgOrder.isLocalSimulation);
+
+                const massQ = telegramMassQueueRef.current;
+                if (massQ && finishedTgOrder.massInfo) {
+                  const completedTruckNum = massQ.currentTruckIndex + 1;
+                  const totalTrucks = massQ.truckVolumes.length;
+                  const newCompletedVol = Math.round((massQ.completedVolume + finishedTgOrder.volume) * 100) / 100;
+                  const nextIdx = massQ.currentTruckIndex + 1;
+
+                  if (nextIdx < totalTrucks) {
+                    // Masih ada truk berikutnya → simpan progres & lanjut otomatis setelah 2.5 detik
+                    const nextTruckVol = massQ.truckVolumes[nextIdx];
+                    const remainingVol = Math.max(0, Math.round((massQ.totalVolume - newCompletedVol) * 100) / 100);
+                    const remainingTrucks = totalTrucks - nextIdx;
+                    const updatedQ: TelegramMassQueueState = {
+                      ...massQ,
+                      completedVolume: newCompletedVol,
+                      currentTruckIndex: nextIdx,
+                    };
+                    telegramMassQueueRef.current = updatedQ;
+                    setTelegramMassQueue(updatedQ);
+
+                    const progressMsg =
+                      `✅ TRUK ${completedTruckNum}/${totalTrucks} SELESAI & TIKET DICETAK!\n` +
+                      `━━━━━━━━━━━━━━━━━━━━\n` +
+                      `• Plant: ${batchingPlantName || batchingPlantCode}\n` +
+                      `• Mutu: ${finishedTgOrder.recipeName} | Slump: ${formatPrintoutSlump(finishedTgOrder.slump)}\n` +
+                      `• Volume Truk Ini: ${finishedTgOrder.volume} m³ (${finishedTgOrder.mixingCycles}x mixing)\n` +
+                      `• Progres Masal: ${newCompletedVol} / ${massQ.totalVolume} m³ (Sisa ${remainingVol} m³ — ${remainingTrucks} truk lagi)\n` +
+                      `• Konfirmasi Truk: ${confirmText}${truckLine}\n` +
+                      `• Waktu: ${finishedTgOrder.startedAtStr} — ${finishTimeStr}\n\n` +
+                      `⏳ Otomatis lanjut mixing Truk ${nextIdx + 1}/${totalTrucks} (${nextTruckVol} m³)...`;
+                    sendTelegramReply(finishedTgOrder.chatId, progressMsg, finishedTgOrder.isLocalSimulation);
+
+                    clearTelegramMassNextTimer();
+                    telegramMassNextTimerRef.current = window.setTimeout(() => {
+                      telegramMassNextTimerRef.current = null;
+                      launchNextMassTruckRef.current();
+                    }, 2500);
+                  } else {
+                    // Truk terakhir dari produksi masal telah selesai 100%
+                    clearTelegramMassNextTimer();
+                    telegramMassQueueRef.current = null;
+                    setTelegramMassQueue(null);
+
+                    const finalMassMsg =
+                      `🏁 PRODUKSI MASAL SELESAI 100%!\n` +
+                      `━━━━━━━━━━━━━━━━━━━━\n` +
+                      `• Plant: ${batchingPlantName || batchingPlantCode}\n` +
+                      `• Mode: ${operationModeRef.current}\n` +
+                      `• Mutu: ${finishedTgOrder.recipeName} | Slump: ${formatPrintoutSlump(finishedTgOrder.slump)}\n` +
+                      `• Truk Terakhir: Truk ${completedTruckNum}/${totalTrucks} (${finishedTgOrder.volume} m³) — Tiket dicetak\n` +
+                      `• Total Terkirim: ${newCompletedVol} / ${massQ.totalVolume} m³ (${totalTrucks} truk selesai)\n` +
+                      `• Silo Semen: ${finishedTgOrder.siloSemen}\n` +
+                      `• Konfirmasi Truk Terakhir: ${confirmText}${truckLine}\n` +
+                      `• Waktu Total: ${massQ.startedAtStr} — ${finishTimeStr}`;
+                    sendTelegramReply(finishedTgOrder.chatId, finalMassMsg, finishedTgOrder.isLocalSimulation);
+                  }
+                } else {
+                  const completeMsg =
+                    `✅ PROSES LOADING SELESAI!\n` +
+                    `━━━━━━━━━━━━━━━━━━━━\n` +
+                    `• Plant: ${batchingPlantName || batchingPlantCode}\n` +
+                    `• Mode: ${operationModeRef.current}\n` +
+                    `• Mutu: ${finishedTgOrder.recipeName}\n` +
+                    `• Slump: ${formatPrintoutSlump(finishedTgOrder.slump)}\n` +
+                    `• Volume: ${finishedTgOrder.volume} m³ (${finishedTgOrder.mixingCycles}x mixing)\n` +
+                    `• Silo Semen: ${finishedTgOrder.siloSemen}\n` +
+                    `• Konfirmasi Truk: ${confirmText}${truckLine}\n` +
+                    `• Waktu: ${finishedTgOrder.startedAtStr} — ${finishTimeStr}`;
+                  sendTelegramReply(finishedTgOrder.chatId, completeMsg, finishedTgOrder.isLocalSimulation);
+                }
               }
             } else {
               // Loop back to waiting state for next cycle's materials (which are already weighed overlappingly)
@@ -18816,25 +19760,22 @@ export default function App() {
       return;
     }
 
-    let actP1 = Math.round(manualPasir1Ref.current) + semiAccumActualsRef.current.pasir1;
-    let actP2 = Math.round(manualPasir2Ref.current) + semiAccumActualsRef.current.pasir2;
-    let actB1 = Math.round(manualBatu1Ref.current) + semiAccumActualsRef.current.batu1;
-    let actB2 = Math.round(manualBatu2Ref.current) + semiAccumActualsRef.current.batu2;
-    let actSemen = Math.round(manualSemenRef.current) + semiAccumActualsRef.current.semen;
-    let actAir = Math.round(manualAirRef.current) + semiAccumActualsRef.current.air;
+    // MODE MANUAL (SCALE-DELTA / DUMPING-ONLY ACCUMULATOR):
+    // Menghitung HANYA material yang benar-benar ter-dumping (turun dari puncak timbangan)
+    // dari saat START sampai SELESAI, mendukung multi-timbang untuk material yang sama.
+    // Kolom Pasir 2 & Batu 2 otomatis terisi sesuai spek (±20 kg), sisanya masuk penuh ke Pasir 1 & Batu 1.
+    const dumpSummary = getManualDumpSummary(manualDumpTrackerRef.current);
+    manualDumpSummaryRef.current = dumpSummary;
+    setManualDumpSummary(dumpSummary);
 
-    // Fallback/Safety override using peak trackers:
-    // If the actual weights recorded on the scales *at their highest point* are higher 
-    // than the HMI gate-tracking accumulators (or if trackers are 0 due to physical bypass buttons), 
-    // we override the actuals with those peak values and calculate proportional splits.
-    const peakPasir = Math.round(manualPeakPasirRef.current);
-    const peakBatu = Math.round(manualPeakBatuRef.current);
-    const peakSemen = Math.round(manualPeakSemenRef.current);
-    const peakAir = Math.round(manualPeakAirRef.current);
+    const totalDumpedPasir = Math.max(0, Math.round(dumpSummary.pasir.dumpedKg * 10) / 10);
+    const totalDumpedBatu = Math.max(0, Math.round(dumpSummary.batu.dumpedKg * 10) / 10);
+    const totalDumpedSemen = Math.max(0, Math.round(dumpSummary.semen.dumpedKg * 10) / 10);
+    const totalDumpedAir = Math.max(0, Math.round(dumpSummary.air.dumpedKg * 10) / 10);
 
-    const completedBatch = Math.max(1, currentBatchRef.current);
-    const volPerMix = volumePerBatchRef.current || volumePerBatch || 0.1;
-    const totalVolumeProduksi = parseFloat((completedBatch * volPerMix).toFixed(2));
+    const totalVolumeProduksi = parseFloat(
+      Math.max(0.1, Number(activeVolumeRef.current || activeVolume || 1.0)).toFixed(2)
+    );
 
     const jmfAggManualLog = resolveRecipeAggregateTargets(selectedRecipe);
     const recP1 = jmfAggManualLog.pasir1;
@@ -18842,83 +19783,11 @@ export default function App() {
     const recB1 = jmfAggManualLog.batu1;
     const recB2 = jmfAggManualLog.batu2;
 
-    const hasUsedPasir1 = wasPasir1EverOpenedRef.current || (actP1 > 0);
-    const hasUsedPasir2 = wasPasir2EverOpenedRef.current || (actP2 > 0);
-    const hasUsedBatu1 = wasBatu1EverOpenedRef.current || (actB1 > 0);
-    const hasUsedBatu2 = wasBatu2EverOpenedRef.current || (actB2 > 0);
-
-    // Calculate actual aggregate values, respecting operator usage & JMF
-    if (actP1 + actP2 < peakPasir) {
-      if (hasUsedPasir1 && hasUsedPasir2) {
-        const totalP = recP1 + recP2;
-        if (totalP > 0) {
-          actP1 = Math.round(peakPasir * (recP1 / totalP));
-          actP2 = Math.max(0, peakPasir - actP1);
-        } else {
-          actP1 = peakPasir;
-          actP2 = 0;
-        }
-      } else if (hasUsedPasir2) {
-        actP2 = peakPasir;
-        actP1 = 0;
-      } else {
-        actP1 = peakPasir;
-        actP2 = 0;
-      }
-    } else {
-      // Ensure unused components are zeroed
-      if (!hasUsedPasir1) {
-        actP2 = actP1 + actP2;
-        actP1 = 0;
-      }
-      if (!hasUsedPasir2) {
-        actP1 = actP1 + actP2;
-        actP2 = 0;
-      }
-    }
-
-    if (actB1 + actB2 < peakBatu) {
-      if (hasUsedBatu1 && hasUsedBatu2) {
-        const totalB = recB1 + recB2;
-        if (totalB > 0) {
-          actB1 = Math.round(peakBatu * (recB1 / totalB));
-          actB2 = Math.max(0, peakBatu - actB1);
-        } else {
-          actB1 = peakBatu;
-          actB2 = 0;
-        }
-      } else if (hasUsedBatu2) {
-        actB2 = peakBatu;
-        actB1 = 0;
-      } else {
-        actB1 = peakBatu;
-        actB2 = 0;
-      }
-    } else {
-      // Ensure unused components are zeroed
-      if (!hasUsedBatu1) {
-        actB2 = actB1 + actB2;
-        actB1 = 0;
-      }
-      if (!hasUsedBatu2) {
-        actB1 = actB1 + actB2;
-        actB2 = 0;
-      }
-    }
-
-    if (actSemen < peakSemen) {
-      actSemen = peakSemen;
-    }
-
-    if (actAir < peakAir) {
-      actAir = peakAir;
-    }
-
     const manualOrderTargets = selectedRecipe
       ? computeFullTargetsForCycle(selectedRecipe, totalVolumeProduksi)
       : {
-          pasir: Math.round(450 * totalVolumeProduksi * 10) / 10,
-          batu: Math.round(450 * totalVolumeProduksi * 10) / 10,
+          pasir: Math.round((recP1 + recP2) * totalVolumeProduksi * 10) / 10,
+          batu: Math.round((recB1 + recB2) * totalVolumeProduksi * 10) / 10,
           semen: Math.round(400 * totalVolumeProduksi * 10) / 10,
           air: Math.round(180 * totalVolumeProduksi * 10) / 10,
           pasir1: Math.round(recP1 * totalVolumeProduksi * 10) / 10,
@@ -18926,37 +19795,34 @@ export default function App() {
           batu1: Math.round(recB1 * totalVolumeProduksi * 10) / 10,
           batu2: Math.round(recB2 * totalVolumeProduksi * 10) / 10,
         };
+
     const targetPasir = manualOrderTargets.pasir;
     const targetBatu = manualOrderTargets.batu;
     const targetSemen = manualOrderTargets.semen;
     const targetAir = manualOrderTargets.air;
+    const targetPasir1 = manualOrderTargets.pasir1;
+    const targetPasir2 = manualOrderTargets.pasir2;
+    const targetBatu1 = manualOrderTargets.batu1;
+    const targetBatu2 = manualOrderTargets.batu2;
 
-    // Calculate targets based on operator usage (unused bins default to zero target)
-    let targetPasir1 = 0;
-    let targetPasir2 = 0;
-    if (hasUsedPasir1 && hasUsedPasir2) {
-      targetPasir1 = manualOrderTargets.pasir1;
-      targetPasir2 = manualOrderTargets.pasir2;
-    } else if (hasUsedPasir2 && manualOrderTargets.pasir2 > 0) {
-      targetPasir2 = targetPasir;
-      targetPasir1 = 0;
-    } else {
-      targetPasir1 = manualOrderTargets.pasir1;
-      targetPasir2 = manualOrderTargets.pasir2;
-    }
+    // Aturan khusus Mode Manual:
+    // Pasir 2 & Batu 2 otomatis terisi sesuai spek (±20 kg), sisanya masuk semua ke Pasir 1 & Batu 1.
+    const pasirSplit = allocateManualAggregateSplit(totalDumpedPasir, targetPasir1, targetPasir2);
+    const batuSplit = allocateManualAggregateSplit(totalDumpedBatu, targetBatu1, targetBatu2);
+    const actP1 = pasirSplit.actual1;
+    const actP2 = pasirSplit.actual2;
+    const actB1 = batuSplit.actual1;
+    const actB2 = batuSplit.actual2;
+    const actSemen = totalDumpedSemen;
+    const actAir = totalDumpedAir;
 
-    let targetBatu1 = 0;
-    let targetBatu2 = 0;
-    if (hasUsedBatu1 && hasUsedBatu2) {
-      targetBatu1 = manualOrderTargets.batu1;
-      targetBatu2 = manualOrderTargets.batu2;
-    } else if (hasUsedBatu2 && manualOrderTargets.batu2 > 0) {
-      targetBatu2 = targetBatu;
-      targetBatu1 = 0;
-    } else {
-      targetBatu1 = manualOrderTargets.batu1;
-      targetBatu2 = manualOrderTargets.batu2;
-    }
+    const detectedCycles = Math.max(
+      1,
+      dumpSummary.pasir.cycles,
+      dumpSummary.batu.cycles,
+      dumpSummary.semen.cycles,
+      dumpSummary.air.cycles
+    );
 
     const manualLog: BatchLog = {
       id: batchIdRef.current || batchId || Math.random().toString(36).substring(7).toUpperCase(),
@@ -18985,8 +19851,8 @@ export default function App() {
         air: Math.round(actAir * 10) / 10
       },
       status: 'sukses',
-      volume: totalVolumeProduksi, // completedBatch * volumePerMix
-      mixingCycles: targetBatchRef.current || completedBatch, // jumlah batch
+      volume: totalVolumeProduksi,
+      mixingCycles: detectedCycles,
       slump: activeSlump,
       siloSemen: activeSiloSemen,
       mixingTime: activeMixingTime,
@@ -18994,7 +19860,7 @@ export default function App() {
       lokasi: activeLokasiRef.current,
       noKendaraan: activeNoKendaraanRef.current,
       sopir: activeSopirRef.current,
-      productionMode: (batchingModeRef.current as any) || 'MANUAL',
+      productionMode: 'MANUAL',
       startTime: startStr,
       endTime: endStr,
       operatorName: getLoggedInOperatorName(),
@@ -19006,12 +19872,15 @@ export default function App() {
 
     setLogs(prev => [manualLog, ...prev].slice(0, 200));
     triggerBatchPrintout(manualLog);
+    triggerHmiToast(
+      `Manual Selesai (${totalVolumeProduksi} m³) — Pasir: ${actP1 + actP2} kg, Batu: ${actB1 + actB2} kg, Semen: ${actSemen} kg, Air: ${actAir} L`
+    );
 
     setRelayLogs(prev => [
       {
         id: 'STOP-MANUAL-REC-' + Math.random().toString(36).substring(7).toUpperCase(),
         timestamp: new Date(),
-        message: `[SISTEM MANUAL] SESI MANUAL SELESAI & LOG DISIMPAN. Pasir: ${actP1 + actP2} kg, Batu: ${actB1 + actB2} kg, Semen: ${actSemen} kg, Air: ${actAir} kg.`,
+        message: `[REKAM MANUAL SELESAI] ${totalVolumeProduksi} m³ (${detectedCycles}x timbang) • PS1: ${actP1} kg, PS2: ${actP2} kg | BT1: ${actB1} kg, BT2: ${actB2} kg | SM: ${actSemen} kg | AIR: ${actAir} L`,
         type: 'done'
       },
       ...prev
@@ -19196,6 +20065,7 @@ export default function App() {
         air: weighingJogStatesRef.current.air.phase,
       },
       batchingMode: batchingModeRef.current,
+      batchingPlantMode: batchingPlantModeRef.current,
       operationMode: operationModeRef.current,
       scales: scalesRef.current,
       admixActual: admixActualRef.current
@@ -19524,23 +20394,33 @@ export default function App() {
     currentStep,
     semiAutoDosing,
     batchingMode,
+    batchingPlantMode,
     operationMode,
     scales,
     telegramUtility
   ]);
 
-  // Safety guard: pastikan konveyor bawah dan atas berhenti total saat mode AUTO selesai atau tidak berjalan
-  // (kecuali saat rutin Bot Telegram PEMANASAN/CUCI MIXER sedang aktif)
+  // Safety guard: pastikan konveyor bawah dan atas berhenti total saat mode AUTO selesai atau baru dihentikan,
+  // tanpa memblokir tombol manual Mimic Panel saat sedang standby/idle di mode AUTO.
+  const prevAutoProductionActiveRef = useRef(false);
   useEffect(() => {
-    if (isAuto && !telegramUtility && (!isRunning || productionState === 'COMPLETE' || isDone)) {
-      if (conveyorBottomActive || conveyorBottomPhase !== 'STANDBY') {
+    const isAutoProductionActive = isAuto && isRunning && productionState !== 'COMPLETE' && !isDone;
+    const wasAutoProductionActive = prevAutoProductionActiveRef.current;
+    prevAutoProductionActiveRef.current = isAutoProductionActive;
+
+    if (isAuto && !telegramUtility && !isAutoProductionActive) {
+      if (wasAutoProductionActive) {
+        if (conveyorBottomActiveRef.current || conveyorBottomPhaseRef.current !== 'STANDBY') {
+          forceStopBottomConveyor();
+        }
+        if (conveyorUpperActiveRef.current) {
+          setConveyorUpperActiveSync(false);
+        }
+      } else if (conveyorBottomPhase !== 'STANDBY') {
         forceStopBottomConveyor();
       }
-      if (conveyorUpperActive) {
-        setConveyorUpperActiveSync(false);
-      }
     }
-  }, [isAuto, isRunning, productionState, isDone, telegramUtility, conveyorBottomActive, conveyorBottomPhase, conveyorUpperActive]);
+  }, [isAuto, isRunning, productionState, isDone, telegramUtility, conveyorBottomPhase]);
 
   // Safety guard: Silo Semen wajib OFF selama Discharge Timbangan Semen (Dump 1 / Dump 2) sedang ON
   useEffect(() => {
@@ -19728,6 +20608,7 @@ export default function App() {
           setBatchingPlantCode={setBatchingPlantCode}
           jumlahSilo={jumlahSilo}
           setJumlahSilo={setJumlahSilo}
+          siloWeights={siloWeights}
           tanpaOperator={tanpaOperator}
           setTanpaOperator={updateTanpaOperator}
           truckPresenceRequired={truckPresenceRequired}
@@ -19743,6 +20624,7 @@ export default function App() {
           driverBtnPressed={driverBtnPressed}
           setDriverBtnPressed={setDriverBtnPressed}
           airPressure={airPressure}
+          localLiveMirrorPayload={buildCurrentLiveMirrorPayload()}
           onOpenStickyNote={() => handleOpenStickyNote()}
           onLogout={() => {
             localStorage.removeItem('admin_session');
@@ -19941,6 +20823,80 @@ export default function App() {
     if (data.estop === 1 || data.estop === true) {
       emergencyStop();
       return; // Stop any subsequent telemetry processing immediately
+    }
+
+    // 1.1. Tombol Fisik PAUSE / RESUME (Pin A6 -> GND): tekan 1x = Pause (tutup pintu mixer 5 dtk), tekan lagi = Resume
+    // Selalu aktif di mode SIMULASI maupun PRODUKSI demi keselamatan saat truk belum pas saat discharge.
+    if (data.pause_edge === 1 || data.pause_edge === true) {
+      const nowMs = Date.now();
+      if (nowMs - lastPhysicalPauseToggleMsRef.current >= 400) {
+        lastPhysicalPauseToggleMsRef.current = nowMs;
+        if (isRunningRef.current && isAutoRef.current) {
+          const nextPaused = !isPausedRef.current;
+          setAutoPausedRef.current(nextPaused);
+          setRelayLogs((l) => [
+            {
+              id: (nextPaused ? 'HW-PSE-' : 'HW-RSM-') + Math.random().toString(36).substring(7).toUpperCase(),
+              timestamp: new Date(),
+              message: nextPaused
+                ? '[TOMBOL FISIK PAUSE — PIN A6] Produksi di-PAUSE dari tombol fisik (Pintu Mixer otomatis ditutup 5 detik agar beton tidak tumpah). Tekan sekali lagi tombol A6 untuk RESUME.'
+                : '[TOMBOL FISIK RESUME — PIN A6] Produksi dilanjutkan kembali (RESUME) dari tombol fisik.',
+              type: nextPaused ? 'warn' : 'on',
+            },
+            ...l.slice(0, 48),
+          ]);
+          triggerHmiToast(
+            nextPaused
+              ? '⏸️ PAUSE dari Tombol Fisik (Pin A6) — Pintu Mixer Ditutup'
+              : '▶️ RESUME dari Tombol Fisik (Pin A6) — Produksi Dilanjutkan'
+          );
+          const activeTg = activeTelegramOrderRef.current;
+          if (activeTg) {
+            sendTelegramReply(
+              activeTg.chatId,
+              nextPaused
+                ? `⏸️ PRODUKSI DI-PAUSE lewat Tombol Fisik (Pin A6).\nPintu mixer ditutup otomatis untuk keselamatan (misal perbaikan posisi truk).\nTekan tombol fisik A6 sekali lagi atau kirim "lanjut" untuk RESUME.`
+                : `▶️ PRODUKSI DILANJUTKAN (RESUME) lewat Tombol Fisik (Pin A6).`,
+              activeTg.isLocalSimulation
+            );
+          }
+        } else if (isRunningRef.current && !isAutoRef.current) {
+          // Keselamatan di mode SEMI-AUTO / MANUAL: jika pintu mixer sedang terbuka, tutup paksa 5 detik
+          if (mixerDoor1OpenActive || mixerDoor2OpenActive || mixerDoor3OpenActive || concreteDischargeActive) {
+            semiDoorDischargeActiveRef.current = false;
+            semiDoorDischargeTimerRef.current = 0;
+            setMixerDoor1OpenActive(false);
+            setMixerDoor2OpenActive(false);
+            setMixerDoor3OpenActive(false);
+            setConcreteDischargeActive(false);
+            setMixerDoorClosingActive(true);
+            relayActuatorSnapshotRef.current = {
+              ...relayActuatorSnapshotRef.current,
+              mixerDoor1OpenActive: false,
+              mixerDoor2OpenActive: false,
+              mixerDoor3OpenActive: false,
+              mixerDoorClosingActive: true,
+            };
+            flushRelaysToSerialRef.current(true);
+            clearPauseDoorCloseTimer();
+            pauseDoorCloseTimeoutRef.current = window.setTimeout(() => {
+              pauseDoorCloseTimeoutRef.current = null;
+              setMixerDoorClosingActive(false);
+              relayActuatorSnapshotRef.current = {
+                ...relayActuatorSnapshotRef.current,
+                mixerDoorClosingActive: false,
+              };
+              flushRelaysToSerialRef.current(true);
+            }, 5000);
+            triggerHmiToast('⏸️ Tombol Fisik A6: Pintu Mixer Ditutup Darurat (5 dtk)');
+          } else {
+            triggerHmiToast('ℹ️ Tombol Fisik Pause (Pin A6) aktif hanya saat produksi AUTO berjalan.');
+          }
+        } else {
+          triggerHmiToast('ℹ️ Tombol Fisik Pause (Pin A6) terdeteksi — tidak ada produksi berjalan.');
+        }
+      }
+      return;
     }
 
     // 1.25. RFID Reader Wiegand 26-bit (ZKTeco KR500E -> Arduino Mega) selalu diproses di mode SIMULASI maupun PRODUKSI
@@ -20354,7 +21310,16 @@ export default function App() {
         activeOperator={activeOperator}
         time={time}
         localIp={localIpAddress}
-        onLogoutClick={() => setShowLogoutConfirm(true)}
+        isLogoutLocked={isProductionActiveForLogoutLock}
+        onLogoutClick={() => {
+          if (isProductionActiveForLogoutLock) {
+            setCustomAlertMessage(
+              "PENGAMAN PRODUKSI AKTIF: Operator tidak diperbolehkan logout saat proses produksi sedang berjalan atau dalam kondisi Pause. Selesaikan siklus produksi atau hentikan proses terlebih dahulu."
+            );
+            return;
+          }
+          setShowLogoutConfirm(true);
+        }}
         onFillSiloClick={() => {
           setIsConfirmingResetSilo(false);
           setIsFillSiloOpen(true);
@@ -20539,7 +21504,11 @@ export default function App() {
                 </div>
                 <div>
                   <div className="text-[11px] font-black uppercase tracking-wider text-cyan-300 flex items-center gap-2">
-                    <span>PERINTAH BOT TELEGRAM — PRE-START KOMPRESOR</span>
+                    <span>
+                      {telegramPreStart.requirePressureSensor
+                        ? 'PERINTAH BOT TELEGRAM — PRE-START KOMPRESOR'
+                        : 'PERINTAH BOT TELEGRAM — ALARM PERINGATAN'}
+                    </span>
                     <span
                       className={`text-[9.5px] font-mono px-1.5 py-0.5 rounded ${
                         telegramPreStartAlarmOn
@@ -20566,27 +21535,54 @@ export default function App() {
               </button>
             </div>
             <div className="mt-2.5 space-y-1">
-              <div className="flex items-center justify-between text-[11px] font-mono">
-                <span className="text-slate-300">
-                  Tekanan Kompresor:{' '}
-                  <strong className={airPressure >= telegramPreStart.minPressurePsi ? 'text-emerald-300' : 'text-amber-300'}>
-                    {airPressure.toFixed(1)} / {telegramPreStart.minPressurePsi} PSI
-                  </strong>
-                </span>
-                <span className="text-slate-400">
-                  Waktu: {telegramPreStartElapsedSec} dtk (min alarm {telegramPreStart.preWarningSec} dtk)
-                </span>
-              </div>
-              <div className="w-full h-2 rounded-full bg-slate-800 overflow-hidden">
-                <div
-                  className={`h-full transition-all duration-300 ${
-                    airPressure >= telegramPreStart.minPressurePsi ? 'bg-emerald-400' : 'bg-cyan-400'
-                  }`}
-                  style={{
-                    width: `${Math.min(100, Math.round((airPressure / Math.max(1, telegramPreStart.minPressurePsi)) * 100))}%`,
-                  }}
-                />
-              </div>
+              {telegramPreStart.requirePressureSensor ? (
+                <>
+                  <div className="flex items-center justify-between text-[11px] font-mono">
+                    <span className="text-slate-300">
+                      Tekanan Kompresor:{' '}
+                      <strong className={airPressure >= telegramPreStart.minPressurePsi ? 'text-emerald-300' : 'text-amber-300'}>
+                        {airPressure.toFixed(1)} / {telegramPreStart.minPressurePsi} PSI
+                      </strong>
+                    </span>
+                    <span className="text-slate-400">
+                      Waktu: {telegramPreStartElapsedSec} dtk (min alarm {telegramPreStart.preWarningSec} dtk)
+                    </span>
+                  </div>
+                  <div className="w-full h-2 rounded-full bg-slate-800 overflow-hidden">
+                    <div
+                      className={`h-full transition-all duration-300 ${
+                        airPressure >= telegramPreStart.minPressurePsi ? 'bg-emerald-400' : 'bg-cyan-400'
+                      }`}
+                      style={{
+                        width: `${Math.min(100, Math.round((airPressure / Math.max(1, telegramPreStart.minPressurePsi)) * 100))}%`,
+                      }}
+                    />
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="flex items-center justify-between text-[11px] font-mono">
+                    <span className="text-emerald-300 font-bold">
+                      Tanpa Sensor PSI — Mixing langsung mulai setelah alarm
+                    </span>
+                    <span className="text-amber-300 font-bold">
+                      {Math.min(telegramPreStart.preWarningSec, telegramPreStartElapsedSec)} / {telegramPreStart.preWarningSec} dtk
+                    </span>
+                  </div>
+                  <div className="w-full h-2 rounded-full bg-slate-800 overflow-hidden">
+                    <div
+                      className="h-full transition-all duration-300 bg-amber-400"
+                      style={{
+                        width: `${
+                          telegramPreStart.preWarningSec <= 0
+                            ? 100
+                            : Math.min(100, Math.round((telegramPreStartElapsedSec / telegramPreStart.preWarningSec) * 100))
+                        }%`,
+                      }}
+                    />
+                  </div>
+                </>
+              )}
             </div>
           </div>
         )}
@@ -20748,7 +21744,10 @@ export default function App() {
                     )}
                   </div>
                   <div className="text-xs font-mono text-white font-bold mt-0.5 truncate">
-                    Order Telegram ({activeTelegramOrderUi.senderName}): {activeTelegramOrderUi.recipeName} • {activeTelegramOrderUi.volume} m³
+                    {activeTelegramOrderUi.massInfo
+                      ? `MASAL Truk ${activeTelegramOrderUi.massInfo.truckIndex + 1}/${activeTelegramOrderUi.massInfo.totalTrucks} (${activeTelegramOrderUi.massInfo.completedBeforeTruck}/${activeTelegramOrderUi.massInfo.totalVolume} m³) • `
+                      : `Order Telegram (${activeTelegramOrderUi.senderName}): `}
+                    {activeTelegramOrderUi.recipeName} • {activeTelegramOrderUi.volume} m³
                   </div>
                   <div className="text-[10.5px] text-amber-100/90 mt-0.5">
                     Tap Kartu <strong>RFID</strong>, tekan <strong>Tombol Fisik (Pin A5)</strong>, atau klik tombol konfirmasi HMI di samping:
@@ -20772,10 +21771,17 @@ export default function App() {
           <div className="absolute top-2.5 left-1/2 -translate-x-1/2 z-[205] bg-[#081928]/95 border border-cyan-400/60 rounded-md px-3 py-1.5 shadow-[0_0_16px_rgba(34,211,238,0.22)] flex items-center gap-2.5 select-none">
             <Send size={13} className="text-cyan-400 shrink-0" />
             <div className="text-[10.5px] font-mono leading-tight">
-              <span className="text-cyan-300 font-black uppercase">ORDER TELEGRAM</span>
+              <span className="text-cyan-300 font-black uppercase">
+                {activeTelegramOrderUi.massInfo
+                  ? `MASAL TRUK ${activeTelegramOrderUi.massInfo.truckIndex + 1}/${activeTelegramOrderUi.massInfo.totalTrucks}`
+                  : 'ORDER TELEGRAM'}
+              </span>
               <span className="text-slate-400 mx-1.5">•</span>
               <span className="text-white font-bold">
-                {activeTelegramOrderUi.recipeName} ({activeTelegramOrderUi.volume} m³)
+                {activeTelegramOrderUi.recipeName} ({activeTelegramOrderUi.volume} m³
+                {activeTelegramOrderUi.massInfo
+                  ? ` / Total ${activeTelegramOrderUi.massInfo.totalVolume} m³`
+                  : ''})
               </span>
               <span className="text-slate-400 mx-1.5">•</span>
               {activeTelegramOrderUi.confirmedForDump1 ? (
@@ -20793,6 +21799,28 @@ export default function App() {
                 className="px-2 py-0.5 rounded bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-[10px] uppercase cursor-pointer shrink-0"
               >
                 Konfirmasi Truk (HMI)
+              </button>
+            )}
+            {telegramMassQueue && (
+              <button
+                type="button"
+                onClick={() => {
+                  const q = telegramMassQueueRef.current;
+                  clearTelegramMassNextTimer();
+                  telegramMassQueueRef.current = null;
+                  setTelegramMassQueue(null);
+                  triggerHmiToast('Antrean Produksi Masal dihentikan (truk aktif tetap selesai).');
+                  if (q) {
+                    sendTelegramReply(
+                      q.chatId,
+                      `🛑 Antrean Produksi Masal dihentikan dari layar HMI. Truk saat ini akan diselesaikan, truk berikutnya dibatalkan.`,
+                      q.isLocalSimulation
+                    );
+                  }
+                }}
+                className="px-2 py-0.5 rounded bg-rose-600/90 hover:bg-rose-500 text-white font-black text-[10px] uppercase cursor-pointer shrink-0"
+              >
+                Stop Masal
               </button>
             )}
           </div>
@@ -21071,14 +22099,22 @@ export default function App() {
                   {/* Confirm Logout Button */}
                   <button
                     type="button"
+                    disabled={isProductionActiveForLogoutLock}
                     onClick={() => {
+                      if (isProductionActiveForLogoutLock) {
+                        setShowLogoutConfirm(false);
+                        setCustomAlertMessage(
+                          "PENGAMAN PRODUKSI AKTIF: Operator tidak diperbolehkan logout saat proses produksi sedang berjalan atau dalam kondisi Pause."
+                        );
+                        return;
+                      }
                       localStorage.removeItem("batching_plant_active_user");
                       localStorage.removeItem("admin_session");
                       window.dispatchEvent(new Event("active_user_session_sync"));
                       setShowLogoutConfirm(false);
                       setCurrentView('portal');
                     }}
-                    className="px-5 py-2 rounded bg-rose-950/90 hover:bg-rose-900 border border-rose-500 text-rose-200 hover:text-white font-sans font-black text-[10px] tracking-widest uppercase transition-colors active:scale-95 cursor-pointer"
+                    className="px-5 py-2 rounded bg-rose-950/90 hover:bg-rose-900 border border-rose-500 text-rose-200 hover:text-white font-sans font-black text-[10px] tracking-widest uppercase transition-colors active:scale-95 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     YA, KELUAR SEKARANG
                   </button>
@@ -21150,6 +22186,10 @@ export default function App() {
           onClose={() => setIsMoistureOpen(false)}
           onSave={(p, b, a) => {
             const enabled = p !== 0 || b !== 0 || a !== 0;
+            pasirMoistureRef.current = p;
+            batuMoistureRef.current = b;
+            airAdjustmentRef.current = a;
+            moistureControlRef.current = enabled;
             setPasirMoisture(p);
             setBatuMoisture(b);
             setAirAdjustment(a);
@@ -22862,105 +23902,170 @@ export default function App() {
           <div className="flex flex-col gap-3 min-h-0 overflow-y-auto scrollbar-thin pr-1 pb-4">
             {/* Deleted Estimasi Slump as requested by user */}
 
-            {/* CARD MANUAL PRODUCTION DETECTION SETTINGS */}
-            <div className="bg-[#0b1329] border border-slate-800 rounded-[5px] p-2.5 flex flex-col gap-1.5 overflow-hidden relative shadow-md shrink-0">
-              <div className="flex justify-between items-center border-b border-slate-800 pb-1 shrink-0 select-none">
-                <span className="text-[8px] font-sans font-black tracking-widest text-[#fbbf24] uppercase flex items-center gap-1">
-                  <span className={`w-1.5 h-1.5 rounded-full ${!isAuto ? 'bg-amber-400 animate-pulse' : 'bg-slate-600'}`} />
-                  MANUAL PRODUCTION DETECTION
-                </span>
-                <span className={`text-[6.5px] font-sans font-black px-1 py-0.5 rounded leading-none ${!isAuto ? 'bg-amber-500/10 text-amber-400 border border-amber-500/20' : 'bg-slate-900 text-slate-500'}`}>
-                  {!isAuto ? 'MANUAL LOG ACTIVE' : 'AUTO MODE'}
-                </span>
+            {/* CARD REKAM TIMBANGAN MANUAL (SCALE-DELTA) ATAU DETEKSI MANUAL */}
+            {batchingMode === 'MANUAL' ? (
+              <div className="bg-[#0b1329] border border-cyan-500/40 rounded-[5px] p-2.5 flex flex-col gap-1.5 overflow-hidden relative shadow-md shrink-0 select-none">
+                <div className="flex justify-between items-center border-b border-slate-800 pb-1 shrink-0">
+                  <span className="text-[8px] font-sans font-black tracking-widest text-[#00ffd0] uppercase flex items-center gap-1">
+                    <span className={`w-1.5 h-1.5 rounded-full ${isRunning ? 'bg-emerald-400 animate-ping' : 'bg-cyan-400'}`} />
+                    REKAM MANUAL (DUMP)
+                  </span>
+                  <span
+                    className={`text-[6.5px] font-mono font-black px-1.5 py-0.5 rounded leading-none uppercase ${
+                      isRunning
+                        ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/40'
+                        : 'bg-slate-900 text-slate-400 border border-slate-800'
+                    }`}
+                  >
+                    {isRunning ? 'MEREKAM LIVE' : 'SIAP START'}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 gap-1 pt-0.5 text-[8.5px] font-mono">
+                  {(
+                    [
+                      { key: 'pasir', label: 'PASIR', unit: 'kg', color: 'text-amber-300' },
+                      { key: 'batu', label: 'BATU', unit: 'kg', color: 'text-sky-300' },
+                      { key: 'semen', label: 'SEMEN', unit: 'kg', color: 'text-emerald-300' },
+                      { key: 'air', label: 'AIR', unit: 'L', color: 'text-cyan-300' },
+                    ] as const
+                  ).map((row) => {
+                    const ch = manualDumpSummary[row.key];
+                    const tgt = Math.round(scales[row.key]?.target || 0);
+                    const phaseTag =
+                      ch.phase === 'DUMPING'
+                        ? { text: 'BUANG', cls: 'text-emerald-300 bg-emerald-950/70 border-emerald-500/40' }
+                        : ch.phase === 'FILLING'
+                        ? { text: 'ISI', cls: 'text-amber-300 bg-amber-950/60 border-amber-500/35' }
+                        : { text: 'SIAP', cls: 'text-slate-500 bg-slate-950 border-slate-800' };
+                    return (
+                      <div key={row.key} className="bg-[#050914] border border-slate-800/90 rounded p-1.5 flex flex-col gap-0.5">
+                        <div className="flex items-center justify-between">
+                          <span className="text-[7.5px] font-black text-slate-400">{row.label}</span>
+                          <span className={`text-[6.5px] font-black px-1 rounded border ${phaseTag.cls}`}>
+                            {phaseTag.text}
+                          </span>
+                        </div>
+                        <div className={`text-[10.5px] font-black leading-tight ${row.color}`}>
+                          {Math.round(ch.dumpedKg)}
+                          <span className="text-[7.5px] text-slate-500 font-bold">/{tgt} {row.unit}</span>
+                        </div>
+                        <div className="text-[6.8px] text-slate-500 flex justify-between">
+                          <span>{ch.cycles}x dump</span>
+                          <span>Pnk:{Math.round(ch.peakWeight)}</span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <p className="text-[7px] text-slate-400 font-mono leading-snug pt-0.5">
+                  Hitung otomatis material ter-dumping (multi-timbang). Pasir 2 &amp; Batu 2 ikut spek (±20 kg), sisa masuk Pasir 1 &amp; Batu 1 saat tekan <strong className="text-[#00ffd0]">SELESAI</strong>.
+                </p>
               </div>
-              
-              <div className="flex flex-col gap-1.5 space-y-1.5 pt-0.5 text-[8px] font-sans font-medium">
-                {/* Minimum Mixer Gate Open Time */}
-                <div className="flex flex-col gap-0.5">
-                  <div className="flex justify-between items-center text-slate-400">
-                    <span>MIN MIXER GATE OPEN TIME</span>
-                    <div className="flex items-center gap-1.5">
-                      {minMixerGateSaved && (
-                        <span className="text-[7px] font-mono font-black text-emerald-400 bg-emerald-950/70 border border-emerald-500/40 px-1 py-0.2 rounded">
-                          ✓ TERSIMPAN
-                        </span>
-                      )}
-                      <span className="text-amber-400 font-black font-mono">{draftMinMixerGateOpenTime} DETIK</span>
+            ) : (
+              <div className="bg-[#0b1329] border border-slate-800 rounded-[5px] p-2.5 flex flex-col gap-1.5 overflow-hidden relative shadow-md shrink-0">
+                <div className="flex justify-between items-center border-b border-slate-800 pb-1 shrink-0 select-none">
+                  <span className="text-[8px] font-sans font-black tracking-widest text-[#fbbf24] uppercase flex items-center gap-1">
+                    <span className={`w-1.5 h-1.5 rounded-full ${!isAuto ? 'bg-amber-400 animate-pulse' : 'bg-slate-600'}`} />
+                    MANUAL PRODUCTION DETECTION
+                  </span>
+                  <span className={`text-[6.5px] font-sans font-black px-1 py-0.5 rounded leading-none ${!isAuto ? 'bg-amber-500/10 text-amber-400 border border-amber-500/20' : 'bg-slate-900 text-slate-500'}`}>
+                    {!isAuto ? 'SEMI AUTO ACTIVE' : 'AUTO MODE'}
+                  </span>
+                </div>
+                
+                <div className="flex flex-col gap-1.5 space-y-1.5 pt-0.5 text-[8px] font-sans font-medium">
+                  {/* Minimum Mixer Gate Open Time */}
+                  <div className="flex flex-col gap-0.5">
+                    <div className="flex justify-between items-center text-slate-400">
+                      <span>MIN MIXER GATE OPEN TIME</span>
+                      <div className="flex items-center gap-1.5">
+                        {minMixerGateSaved && (
+                          <span className="text-[7px] font-mono font-black text-emerald-400 bg-emerald-950/70 border border-emerald-500/40 px-1 py-0.2 rounded">
+                            ✓ TERSIMPAN
+                          </span>
+                        )}
+                        <span className="text-amber-400 font-black font-mono">{draftMinMixerGateOpenTime} DETIK</span>
+                      </div>
                     </div>
+                    <div className="flex items-center gap-1">
+                      <button 
+                        type="button"
+                        onClick={() => {
+                          setDraftMinMixerGateOpenTime(p => Math.max(1, p - 1));
+                          setMinMixerGateSaved(false);
+                        }}
+                        disabled={isRunning}
+                        className="w-4 h-4 bg-slate-800 rounded flex items-center justify-center text-[9px] font-extrabold hover:bg-slate-700 disabled:opacity-45 text-white cursor-pointer py-0 px-0 pt-0 pb-0"
+                      >-</button>
+                      <input 
+                        type="range" min="1" max="30" step="1"
+                        value={draftMinMixerGateOpenTime} 
+                        onChange={(e) => {
+                          setDraftMinMixerGateOpenTime(parseInt(e.target.value, 10));
+                          setMinMixerGateSaved(false);
+                        }}
+                        disabled={isRunning}
+                        className="flex-1 accent-amber-400 h-0.5 bg-slate-900 rounded-lg appearance-none cursor-pointer disabled:opacity-45"
+                      />
+                      <button 
+                        type="button"
+                        onClick={() => {
+                          setDraftMinMixerGateOpenTime(p => Math.min(30, p + 1));
+                          setMinMixerGateSaved(false);
+                        }}
+                        disabled={isRunning}
+                        className="w-4 h-4 bg-slate-800 rounded flex items-center justify-center text-[9px] font-extrabold hover:bg-slate-700 disabled:opacity-45 text-white cursor-pointer py-0 px-0 pt-0 pb-0"
+                      >+</button>
+                      <button
+                        type="button"
+                        disabled={isRunning}
+                        onClick={() => {
+                          setMinMixerGateOpenTime(draftMinMixerGateOpenTime);
+                          localStorage.setItem('min_mixer_gate_open_time', draftMinMixerGateOpenTime.toString());
+                          setMinMixerGateSaved(true);
+                          triggerHmiToast(`Min Mixer Gate Open Time (${draftMinMixerGateOpenTime}s) tersimpan`);
+                          setTimeout(() => setMinMixerGateSaved(false), 3000);
+                        }}
+                        className={`px-1.5 py-0.5 rounded text-[7.5px] font-sans font-black uppercase flex items-center gap-0.5 border transition-all cursor-pointer disabled:opacity-45 ${
+                          draftMinMixerGateOpenTime !== minMixerGateOpenTime
+                            ? 'bg-amber-500 text-black border-amber-400 animate-pulse'
+                            : 'bg-[#00ffd0]/15 hover:bg-[#00ffd0]/25 text-[#00ffd0] border-[#00ffd0]/40'
+                        }`}
+                      >
+                        <Save size={8} />
+                        Simpan
+                      </button>
+                    </div>
+                    <p className="text-[7.5px] text-slate-500 font-sans italic pt-0.5 leading-normal">
+                      * Untuk mendaftarkan siklus completedBatch secara otomatis dalam Mode Semi-Auto.
+                    </p>
                   </div>
-                  <div className="flex items-center gap-1">
-                    <button 
-                      type="button"
-                      onClick={() => {
-                        setDraftMinMixerGateOpenTime(p => Math.max(1, p - 1));
-                        setMinMixerGateSaved(false);
-                      }}
-                      disabled={isRunning}
-                      className="w-4 h-4 bg-slate-800 rounded flex items-center justify-center text-[9px] font-extrabold hover:bg-slate-700 disabled:opacity-45 text-white cursor-pointer py-0 px-0 pt-0 pb-0"
-                    >-</button>
-                    <input 
-                      type="range" min="1" max="30" step="1"
-                      value={draftMinMixerGateOpenTime} 
-                      onChange={(e) => {
-                        setDraftMinMixerGateOpenTime(parseInt(e.target.value, 10));
-                        setMinMixerGateSaved(false);
-                      }}
-                      disabled={isRunning}
-                      className="flex-1 accent-amber-400 h-0.5 bg-slate-900 rounded-lg appearance-none cursor-pointer disabled:opacity-45"
-                    />
-                    <button 
-                      type="button"
-                      onClick={() => {
-                        setDraftMinMixerGateOpenTime(p => Math.min(30, p + 1));
-                        setMinMixerGateSaved(false);
-                      }}
-                      disabled={isRunning}
-                      className="w-4 h-4 bg-slate-800 rounded flex items-center justify-center text-[9px] font-extrabold hover:bg-slate-700 disabled:opacity-45 text-white cursor-pointer py-0 px-0 pt-0 pb-0"
-                    >+</button>
-                    <button
-                      type="button"
-                      disabled={isRunning}
-                      onClick={() => {
-                        setMinMixerGateOpenTime(draftMinMixerGateOpenTime);
-                        localStorage.setItem('min_mixer_gate_open_time', draftMinMixerGateOpenTime.toString());
-                        setMinMixerGateSaved(true);
-                        triggerHmiToast(`Min Mixer Gate Open Time (${draftMinMixerGateOpenTime}s) tersimpan`);
-                        setTimeout(() => setMinMixerGateSaved(false), 3000);
-                      }}
-                      className={`px-1.5 py-0.5 rounded text-[7.5px] font-sans font-black uppercase flex items-center gap-0.5 border transition-all cursor-pointer disabled:opacity-45 ${
-                        draftMinMixerGateOpenTime !== minMixerGateOpenTime
-                          ? 'bg-amber-500 text-black border-amber-400 animate-pulse'
-                          : 'bg-[#00ffd0]/15 hover:bg-[#00ffd0]/25 text-[#00ffd0] border-[#00ffd0]/40'
-                      }`}
-                    >
-                      <Save size={8} />
-                      Simpan
-                    </button>
-                  </div>
-                  <p className="text-[7.5px] text-slate-500 font-sans italic pt-0.5 leading-normal">
-                    * Untuk mendaftarkan siklus completedBatch secara otomatis dalam Mode Manual.
-                  </p>
                 </div>
               </div>
-            </div>
+            )}
 
             {/* INDUSTRIAL PLC PANEL COHESIVE BUTTON GRID */}
             <div className="bg-[#0b1329] border border-slate-800 rounded-[5px] p-2.5 flex flex-col gap-2.5 shadow-xl flex-1 relative overflow-hidden min-h-[300px]">
               {/* Robust Industrial Alignment for Bottom Control Buttons */}
               <div className="flex flex-col gap-1 shrink-0 select-none">
                 
-                {/* START & STOP ROW - GLOSSY 3D SPHERICAL BUTTON CONTROL INTERFACE */}
+                {/* START & STOP/SELESAI ROW - GLOSSY 3D SPHERICAL BUTTON CONTROL INTERFACE */}
                 <div className="flex justify-around items-center py-1.5 shrink-0 select-none">
                   {/* START / PAUSE / LANJUT SPHERICAL BUTTON */}
                   <div className="flex flex-col items-center gap-1">
                     <button 
                       onClick={handleStartPauseClick}
-                      className={`w-[66px] h-[66px] rounded-full flex flex-col items-center justify-center relative overflow-hidden select-none cursor-pointer transition-all duration-150 border active:scale-95 text-center
-                        ${!isRunning 
-                          ? 'bg-gradient-to-b from-emerald-400 via-emerald-600 to-emerald-950 border-emerald-400/30 shadow-[inset_0_4px_6px_rgba(255,255,255,0.5),_inset_0_-4px_6px_rgba(0,0,0,0.65),_0_5px_10px_rgba(16,185,129,0.3)] hover:shadow-[inset_0_4px_6px_rgba(255,255,255,0.6),_inset_0_-4px_6px_rgba(0,0,0,0.7),_0_7px_14px_rgba(16,185,129,0.45)]'
+                      disabled={batchingMode === 'MANUAL' && isRunning}
+                      className={`w-[66px] h-[66px] rounded-full flex flex-col items-center justify-center relative overflow-hidden select-none transition-all duration-150 border text-center
+                        ${batchingMode === 'MANUAL' && isRunning
+                          ? 'bg-gradient-to-b from-emerald-500/70 via-emerald-700/80 to-emerald-950 border-emerald-400/50 cursor-default shadow-[0_0_16px_rgba(16,185,129,0.45)] animate-pulse'
+                          : !isRunning 
+                          ? 'cursor-pointer active:scale-95 bg-gradient-to-b from-emerald-400 via-emerald-600 to-emerald-950 border-emerald-400/30 shadow-[inset_0_4px_6px_rgba(255,255,255,0.5),_inset_0_-4px_6px_rgba(0,0,0,0.65),_0_5px_10px_rgba(16,185,129,0.3)] hover:shadow-[inset_0_4px_6px_rgba(255,255,255,0.6),_inset_0_-4px_6px_rgba(0,0,0,0.7),_0_7px_14px_rgba(16,185,129,0.45)]'
                           : isPaused
-                          ? 'bg-gradient-to-b from-teal-400 via-emerald-500 to-emerald-900 border-teal-450 shadow-[inset_0_4px_6px_rgba(255,255,255,0.5),_inset_0_-4px_6px_rgba(0,0,0,0.65),_0_5px_10px_rgba(16,185,129,0.3)]'
-                          : 'bg-gradient-to-b from-amber-400 via-amber-600 to-amber-950 border-amber-400/30 shadow-[inset_0_4px_6px_rgba(255,255,255,0.5),_inset_0_-4px_6px_rgba(0,0,0,0.65),_0_5px_10px_rgba(245,158,11,0.3)] hover:shadow-[inset_0_4px_6px_rgba(255,255,255,0.6),_inset_0_-4px_6px_rgba(0,0,0,0.7),_0_7px_14px_rgba(245,158,11,0.45)]'
+                          ? 'cursor-pointer active:scale-95 bg-gradient-to-b from-teal-400 via-emerald-500 to-emerald-900 border-teal-450 shadow-[inset_0_4px_6px_rgba(255,255,255,0.5),_inset_0_-4px_6px_rgba(0,0,0,0.65),_0_5px_10px_rgba(16,185,129,0.3)]'
+                          : 'cursor-pointer active:scale-95 bg-gradient-to-b from-amber-400 via-amber-600 to-amber-950 border-amber-400/30 shadow-[inset_0_4px_6px_rgba(255,255,255,0.5),_inset_0_-4px_6px_rgba(0,0,0,0.65),_0_5px_10px_rgba(245,158,11,0.3)] hover:shadow-[inset_0_4px_6px_rgba(255,255,255,0.6),_inset_0_-4px_6px_rgba(0,0,0,0.7),_0_7px_14px_rgba(245,158,11,0.45)]'
                         }
                       `}
                     >
@@ -22968,30 +24073,36 @@ export default function App() {
                       <div className="absolute top-[2.5px] left-[10%] right-[10%] h-[35%] bg-gradient-to-b from-white/70 via-white/10 to-transparent rounded-t-full opacity-90 pointer-events-none filter blur-[0.2px]" />
                       
                       {/* Bottom Light Bounce reflection */}
-                      <div className={`absolute bottom-[3px] left-[50%] -translate-x-1/2 w-[60%] h-[15%] bg-gradient-to-t to-transparent rounded-b-full pointer-events-none ${isPaused || !isRunning ? 'from-emerald-300/25' : 'from-amber-300/25'}`} />
+                      <div className={`absolute bottom-[3px] left-[50%] -translate-x-1/2 w-[60%] h-[15%] bg-gradient-to-t to-transparent rounded-b-full pointer-events-none ${isPaused || !isRunning || batchingMode === 'MANUAL' ? 'from-emerald-300/25' : 'from-amber-300/25'}`} />
 
                       {/* Micro Glint spark bullet */}
                       <div className="absolute bottom-[9px] right-[20%] w-1.5 h-1.5 bg-white rounded-full opacity-40 pointer-events-none filter blur-[0.4px]" />
                       
                       {/* Inner strong HMI uppercase typography dropshadow lettering */}
-                      <span className="text-[10.5px] font-sans font-black tracking-widest text-white leading-none uppercase select-none z-10 drop-shadow-[0_2px_3px_rgba(0,0,0,0.95)]">
-                        {!isRunning ? 'START' : isPaused ? 'LANJUT' : 'PAUSE'}
+                      <span className="text-[10px] font-sans font-black tracking-widest text-white leading-none uppercase select-none z-10 drop-shadow-[0_2px_3px_rgba(0,0,0,0.95)]">
+                        {batchingMode === 'MANUAL'
+                          ? (isRunning ? 'REKAM' : 'START')
+                          : (!isRunning ? 'START' : isPaused ? 'LANJUT' : 'PAUSE')}
                       </span>
                     </button>
                     <span className="text-[6.5px] font-mono text-slate-500 font-bold uppercase tracking-wider">
-                      {!isRunning ? 'MULAI' : isPaused ? 'LANJUTKAN' : 'JEDA'}
+                      {batchingMode === 'MANUAL'
+                        ? (isRunning ? 'SEDANG REKAM' : 'MULAI REKAM')
+                        : (!isRunning ? 'MULAI' : isPaused ? 'LANJUTKAN' : 'JEDA')}
                     </span>
                   </div>
 
-                  {/* STOP SPHERICAL BUTTON */}
+                  {/* STOP / SELESAI SPHERICAL BUTTON */}
                   <div className="flex flex-col items-center gap-1">
                     <button 
                       onClick={stopBatch}
                       disabled={!isRunning}
                       className={`w-[66px] h-[66px] rounded-full flex flex-col items-center justify-center relative overflow-hidden select-none transition-all duration-150 border active:scale-95 text-center
                         ${isRunning 
-                          ? 'bg-gradient-to-b from-red-400 via-red-650 to-red-955 border-red-400/30 cursor-pointer shadow-[inset_0_4px_6px_rgba(255,255,255,0.5),_inset_0_-4px_6px_rgba(0,0,0,0.65),_0_5px_10px_rgba(239,68,68,0.35)] hover:shadow-[inset_0_4px_6px_rgba(255,255,255,0.6),_inset_0_-4px_6px_rgba(0,0,0,0.7),_0_7px_14px_rgba(239,68,68,0.5)]'
-                          : 'bg-gradient-to-b from-slate-900/40 via-red-955/15 to-slate-950/45 border-slate-800 opacity-40 cursor-not-allowed shadow-[inset_0_3px_5px_rgba(0,0,0,0.8)]'
+                          ? (batchingMode === 'MANUAL'
+                              ? 'bg-gradient-to-b from-cyan-400 via-teal-600 to-teal-950 border-cyan-300/50 cursor-pointer shadow-[inset_0_4px_6px_rgba(255,255,255,0.5),_inset_0_-4px_6px_rgba(0,0,0,0.65),_0_5px_12px_rgba(0,229,255,0.4)] hover:shadow-[inset_0_4px_6px_rgba(255,255,255,0.6),_inset_0_-4px_6px_rgba(0,0,0,0.7),_0_7px_16px_rgba(0,229,255,0.55)]'
+                              : 'bg-gradient-to-b from-red-400 via-red-650 to-red-955 border-red-400/30 cursor-pointer shadow-[inset_0_4px_6px_rgba(255,255,255,0.5),_inset_0_-4px_6px_rgba(0,0,0,0.65),_0_5px_10px_rgba(239,68,68,0.35)] hover:shadow-[inset_0_4px_6px_rgba(255,255,255,0.6),_inset_0_-4px_6px_rgba(0,0,0,0.7),_0_7px_14px_rgba(239,68,68,0.5)]')
+                          : 'bg-gradient-to-b from-slate-900/40 via-slate-900/30 to-slate-950/45 border-slate-800 opacity-40 cursor-not-allowed shadow-[inset_0_3px_5px_rgba(0,0,0,0.8)]'
                         }
                       `}
                     >
@@ -22999,17 +24110,19 @@ export default function App() {
                       {isRunning && (
                         <>
                           <div className="absolute top-[2.5px] left-[10%] right-[10%] h-[35%] bg-gradient-to-b from-white/70 via-white/10 to-transparent rounded-t-full opacity-90 pointer-events-none filter blur-[0.2px]" />
-                          <div className="absolute bottom-[3px] left-[50%] -translate-x-1/2 w-[60%] h-[15%] bg-gradient-to-t from-red-300/25 to-transparent rounded-b-full pointer-events-none" />
+                          <div className={`absolute bottom-[3px] left-[50%] -translate-x-1/2 w-[60%] h-[15%] bg-gradient-to-t to-transparent rounded-b-full pointer-events-none ${batchingMode === 'MANUAL' ? 'from-cyan-300/25' : 'from-red-300/25'}`} />
                           <div className="absolute bottom-[9px] right-[20%] w-1.5 h-1.5 bg-white rounded-full opacity-40 pointer-events-none filter blur-[0.4px]" />
                         </>
                       )}
                       
                       {/* Inner strong HMI uppercase typography dropshadow lettering */}
-                      <span className={`text-[10.5px] font-sans font-black tracking-widest leading-none uppercase select-none z-10 ${isRunning ? 'text-white drop-shadow-[0_2px_3px_rgba(0,0,0,0.95)]' : 'text-slate-600'}`}>
-                        STOP
+                      <span className={`text-[10px] font-sans font-black tracking-widest leading-none uppercase select-none z-10 ${isRunning ? 'text-white drop-shadow-[0_2px_3px_rgba(0,0,0,0.95)]' : 'text-slate-600'}`}>
+                        {batchingMode === 'MANUAL' ? 'SELESAI' : 'STOP'}
                       </span>
                     </button>
-                    <span className="text-[6.5px] font-mono text-slate-500 font-bold uppercase tracking-wider">BERHENTI</span>
+                    <span className="text-[6.5px] font-mono text-slate-500 font-bold uppercase tracking-wider">
+                      {batchingMode === 'MANUAL' ? 'SIMPAN & CETAK' : 'BERHENTI'}
+                    </span>
                   </div>
                 </div>
 
@@ -23018,31 +24131,34 @@ export default function App() {
                   <span className="text-[8px] font-mono text-slate-400 font-black uppercase tracking-wider text-center">MODE BATCHING CONTROL</span>
                   <div className="bg-[#080d19] p-1.5 rounded-[8px] border-2 border-slate-800 flex items-center justify-center gap-2.5 w-full max-w-[360px] mx-auto shadow-2xl">
                     <button
+                      disabled={isRunning}
                       onClick={() => setBatchingMode('MANUAL')}
-                      className={`flex-1 py-5 px-3 text-[11px] font-sans font-black tracking-wider uppercase transition-all rounded-[6px] cursor-pointer text-center leading-none ${
+                      className={`flex-1 py-5 px-3 text-[11px] font-sans font-black tracking-wider uppercase transition-all rounded-[6px] text-center leading-none disabled:opacity-50 disabled:cursor-not-allowed ${
                         batchingMode === 'MANUAL'
-                          ? "bg-slate-700 text-white border-b-4 border-slate-900 shadow-inner font-black"
-                          : "bg-slate-950/40 text-slate-500 hover:text-slate-300 border border-transparent"
+                          ? "bg-slate-700 text-white border-b-4 border-slate-900 shadow-inner font-black cursor-pointer"
+                          : "bg-slate-950/40 text-slate-500 hover:text-slate-300 border border-transparent cursor-pointer"
                       }`}
                     >
                       MANUAL
                     </button>
                     <button
+                      disabled={isRunning}
                       onClick={() => setBatchingMode('SEMI_AUTO')}
-                      className={`flex-1 py-5 px-3 text-[11px] font-sans font-black tracking-wider uppercase transition-all rounded-[6px] cursor-pointer text-center leading-none ${
+                      className={`flex-1 py-5 px-3 text-[11px] font-sans font-black tracking-wider uppercase transition-all rounded-[6px] text-center leading-none disabled:opacity-50 disabled:cursor-not-allowed ${
                         batchingMode === 'SEMI_AUTO'
-                          ? "bg-amber-600 text-white border-b-4 border-amber-805 shadow-inner font-black"
-                          : "bg-slate-950/40 text-slate-500 hover:text-slate-300 border border-transparent"
+                          ? "bg-amber-600 text-white border-b-4 border-amber-805 shadow-inner font-black cursor-pointer"
+                          : "bg-slate-950/40 text-slate-500 hover:text-slate-300 border border-transparent cursor-pointer"
                       }`}
                     >
                       SEMI
                     </button>
                     <button
+                      disabled={isRunning}
                       onClick={() => setBatchingMode('AUTO')}
-                      className={`flex-1 py-5 px-3 text-[11px] font-sans font-black tracking-wider uppercase transition-all rounded-[6px] cursor-pointer text-center leading-none ${
+                      className={`flex-1 py-5 px-3 text-[11px] font-sans font-black tracking-wider uppercase transition-all rounded-[6px] text-center leading-none disabled:opacity-50 disabled:cursor-not-allowed ${
                         batchingMode === 'AUTO'
-                          ? "bg-emerald-600 text-white border-b-4 border-emerald-805 shadow-inner font-black"
-                          : "bg-slate-950/40 text-slate-500 hover:text-slate-300 border border-transparent"
+                          ? "bg-emerald-600 text-white border-b-4 border-emerald-805 shadow-inner font-black cursor-pointer"
+                          : "bg-slate-950/40 text-slate-500 hover:text-slate-300 border border-transparent cursor-pointer"
                       }`}
                     >
                       AUTO

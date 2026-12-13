@@ -13,6 +13,7 @@ import {
   Download,
   Info
 } from "lucide-react";
+import { buildHalfA4DotMatrixTicketHtml } from "../../lib/ticketPrintTemplate";
 
 interface BatchLog {
   id: string;
@@ -144,16 +145,60 @@ const PrintTicketModal: React.FC<ReprintTicketModalProps> = ({
     dateStr = `${d.getDate()}/${d.getMonth() + 1}/${d.getFullYear()}`;
   }
 
+  const handleReprintTicket = () => {
+    const electronApi = (window as any).electronAPI;
+    if (electronApi && typeof electronApi.printTicketSilent === "function") {
+      const ticketHtml = buildHalfA4DotMatrixTicketHtml(log, {
+        companyLogo,
+        companyName: companyName || "PT FARIKA RIAU PERKASA",
+        companyTagline: companyTagline || "ONE STOP CONCRETE SOLUTION",
+        batchingPlantCode: activeBpCode,
+        activeOperatorName: log.operatorName || "",
+        isReprint: true
+      });
+      electronApi
+        .printTicketSilent(ticketHtml)
+        .then((res: any) => {
+          if (!res?.ok) {
+            window.print();
+          }
+        })
+        .catch(() => {
+          window.print();
+        });
+      return;
+    }
+    window.print();
+  };
+
   return (
     <div className="fixed inset-0 z-[1000] flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 overflow-y-auto print:p-0 print:bg-white print:backdrop-blur-none">
       <style dangerouslySetInnerHTML={{
         __html: `
+        @page {
+          size: 210mm 139.7mm;
+          margin: 3.5mm 6mm;
+        }
         @media print {
+          html, body {
+            margin: 0 !important;
+            padding: 0 !important;
+            background: #ffffff !important;
+            max-height: 132mm !important;
+            overflow: hidden !important;
+          }
           body * {
             visibility: hidden !important;
           }
           #print-ticket-re-sheet, #print-ticket-re-sheet * {
             visibility: visible !important;
+            color: #000000 !important;
+            border-color: #000000 !important;
+            background: #ffffff !important;
+            background-color: #ffffff !important;
+            -webkit-font-smoothing: none !important;
+            text-rendering: optimizeSpeed !important;
+            font-weight: 700 !important;
           }
           #print-ticket-re-sheet {
             position: absolute !important;
@@ -161,10 +206,30 @@ const PrintTicketModal: React.FC<ReprintTicketModalProps> = ({
             top: 0 !important;
             width: 100% !important;
             max-width: 100% !important;
+            max-height: 130mm !important;
             border: none !important;
             box-shadow: none !important;
             margin: 0 !important;
-            padding: 10px !important;
+            padding: 0 !important;
+            font-family: Tahoma, Arial, Helvetica, sans-serif !important;
+            font-size: 10px !important;
+            line-height: 1.18 !important;
+            overflow: hidden !important;
+            page-break-after: avoid !important;
+            break-inside: avoid !important;
+          }
+          #print-ticket-re-sheet img {
+            width: 36px !important;
+            height: 36px !important;
+            filter: grayscale(100%) contrast(280%) brightness(85%) !important;
+          }
+          #print-ticket-re-sheet table th,
+          #print-ticket-re-sheet table td {
+            padding: 2px 5px !important;
+            border: 1.5px solid #000000 !important;
+          }
+          #print-ticket-re-sheet .h-20 {
+            height: 44px !important;
           }
           #print-re-controls {
             display: none !important;
@@ -176,12 +241,12 @@ const PrintTicketModal: React.FC<ReprintTicketModalProps> = ({
         <div id="print-re-controls" className="flex items-center justify-between bg-slate-900 border border-slate-800 p-3 rounded-[6px] shadow-lg shrink-0 select-none">
           <span className="text-[11px] font-sans font-black tracking-wider text-cyan-400 uppercase flex items-center gap-1.5">
             <span className="w-2 h-2 rounded-full bg-cyan-500 animate-ping"></span>
-            REPRINT BUKTI TIMBANG SYSTEM BP#1
+            REPRINT BUKTI TIMBANG ({activeBpCode} • HALF-A4 5.5" DOT MATRIX)
           </span>
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => window.print()}
+              onClick={handleReprintTicket}
               className="bg-cyan-600 hover:bg-cyan-500 text-white text-[10px] font-mono font-black uppercase px-4 py-1.5 rounded transition-all cursor-pointer shadow-[0_0_8px_rgba(34,211,238,0.3)] flex items-center gap-1 leading-none"
             >
               Cetak Tiket

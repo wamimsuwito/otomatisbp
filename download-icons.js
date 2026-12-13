@@ -96,43 +96,41 @@ function compilePngToIco(srcPngPath, destIcoPath) {
 async function start() {
   console.log('HMI Packager: Initializing packaging assets...');
 
-  // 1. Check if custom PT. Farika Riau Perkasa icon.png already exists and is valid (> 1KB)
+  // 1. Ensure crisp Batching Plant app icon.png exists in build folder
   const publicDir = path.join(process.cwd(), 'public');
-  const bundledLogoCandidates = [
-    path.join(publicDir, 'icon-512.png'),
-    path.join(publicDir, 'farika-logo.png'),
-  ];
+  const bundledPngPath = path.join(publicDir, 'icon-512.png');
+  const bundledIcoPath = path.join(publicDir, 'app-icon.ico');
   let pngExists = fs.existsSync(pngPath) && fs.statSync(pngPath).size > 1000;
 
   if (pngExists) {
-    console.log('✓ Found custom PT. Farika Riau Perkasa icon.png in build folder.');
+    console.log('✓ Found Batching Plant icon.png in build folder.');
+  } else if (fs.existsSync(bundledPngPath) && fs.statSync(bundledPngPath).size > 1000) {
+    fs.copyFileSync(bundledPngPath, pngPath);
+    console.log('✓ Restored Batching Plant icon-512.png to build/icon.png.');
+    pngExists = true;
   } else {
-    const localLogo = bundledLogoCandidates.find((p) => fs.existsSync(p) && fs.statSync(p).size > 1000);
-    if (localLogo) {
-      fs.copyFileSync(localLogo, pngPath);
-      console.log(`✓ Copied bundled PT. Farika Riau Perkasa logo (${path.basename(localLogo)}) to build/icon.png.`);
+    console.log('No custom icon.png found. Attempting to download fallback icon...');
+    try {
+      await downloadFile(FALLBACK_PNG_URL, pngPath);
+      console.log('✓ Downloaded industrial template icon!');
       pngExists = true;
-    } else {
-      console.log('No custom icon.png found. Attempting to download fallback icon...');
+    } catch (err) {
+      console.log(`Fallback download failed (${err.message}). Using synthetic launcher icon...`);
       try {
-        await downloadFile(FALLBACK_PNG_URL, pngPath);
-        console.log('✓ Downloaded industrial template icon!');
+        fs.writeFileSync(pngPath, Buffer.from(BASE64_FALLBACK_PNG, 'base64'));
         pngExists = true;
-      } catch (err) {
-        console.log(`Fallback download failed (${err.message}). Using synthetic launcher icon...`);
-        try {
-          fs.writeFileSync(pngPath, Buffer.from(BASE64_FALLBACK_PNG, 'base64'));
-          pngExists = true;
-        } catch (writeErr) {
-          console.error('Failed to write fallback icon:', writeErr.message);
-        }
+      } catch (writeErr) {
+        console.error('Failed to write fallback icon:', writeErr.message);
       }
     }
   }
 
-  // 2. Preserve existing multi-resolution build/icon.ico if present; only compile if missing
+  // 2. Preserve existing multi-resolution build/icon.ico (16..256px) or restore from public/app-icon.ico
   if (fs.existsSync(icoPath) && fs.statSync(icoPath).size > 1000) {
-    console.log('✓ Found existing multi-resolution build/icon.ico. Preserving crisp desktop icon...');
+    console.log('✓ Found existing multi-resolution Batching Plant build/icon.ico. Preserving crisp Windows Control Panel & Desktop icon...');
+  } else if (fs.existsSync(bundledIcoPath) && fs.statSync(bundledIcoPath).size > 1000) {
+    fs.copyFileSync(bundledIcoPath, icoPath);
+    console.log('✓ Restored multi-resolution Batching Plant build/icon.ico from public/app-icon.ico.');
   } else if (pngExists) {
     compilePngToIco(pngPath, icoPath);
   } else {

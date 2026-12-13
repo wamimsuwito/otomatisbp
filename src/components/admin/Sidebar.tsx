@@ -25,7 +25,9 @@ import {
   Building2,
   StickyNote,
   ArrowLeftRight,
-  Send
+  Send,
+  FileSpreadsheet,
+  Monitor
 } from "lucide-react";
 
 interface SidebarProps {
@@ -48,8 +50,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
     if (currentRole === "DIREKTUR") {
       return [
         { id: "Dashboard Direktur", label: "Dashboard Direktur", icon: LayoutDashboard },
+        { id: "Mirroring Cabang", label: "Mirroring Cabang (Live)", icon: Monitor },
         { id: "Monitoring Plant", label: "Monitoring Plant", icon: Globe },
         { id: "Database Produksi", label: "Database Produksi (Produksi)", icon: Database },
+        { id: "Laporan Harian", label: "Laporan Harian", icon: FileSpreadsheet },
         { id: "Monitoring Stok", label: "Stok Material", icon: Layers },
         { id: "Monitoring Armada", label: "Monitoring Armada", icon: Truck },
         { id: "Alert Center", label: "Alert Center", icon: AlertOctagon }
@@ -72,11 +76,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
       { id: "Export & Import Data", label: "Export & Import Data", icon: ArrowLeftRight },
       { id: "Joging Material", label: "Joging Material", icon: RefreshCw },
       { id: "Database Produksi", label: "Database Produksi", icon: Database },
+      { id: "Laporan Harian", label: "Laporan Harian", icon: FileSpreadsheet },
       { id: "Print Tiket", label: "Print Tiket", icon: Printer },
       { id: "Kalibrasi Slump", label: "Kalibrasi Slump", icon: Gauge },
       { id: "Pengaturan Alert", label: "Pengaturan Alert", icon: BellRing },
       { id: "Pengaturan Perusahaan", label: "Pengaturan Perusahaan", icon: Building },
       { id: "Pengaturan Plant", label: "Pengaturan Plant & Sync", icon: Globe },
+      { id: "Mirroring Cabang", label: "Mirroring Cabang (Live)", icon: Monitor },
       { id: "Remote Tablet", label: "Remote Tablet", icon: Tablet },
       { id: "Bot Telegram", label: "Bot Telegram", icon: Send },
       { id: "Sticky Note Pelanggan", label: "Sticky Note Pelanggan", icon: StickyNote },

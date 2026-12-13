@@ -520,10 +520,260 @@ export async function syncMasterSnapshotToArchive(): Promise<void> {
   } catch {}
 }
 
+function escapeHtmlCell(val: any): string {
+  return String(val ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function splitBatchDateAndTime(ts: string | Date | undefined): { dateStr: string; timeStr: string } {
+  const raw = ts instanceof Date ? ts.toISOString() : String(ts || "");
+  if (!raw.trim()) return { dateStr: "-", timeStr: "-" };
+
+  const parsed = ts instanceof Date ? ts : new Date(raw);
+  if (!Number.isNaN(parsed.getTime()) && (ts instanceof Date || raw.includes("T") || /^\d{4}-\d{2}-\d{2}/.test(raw))) {
+    const dateStr = parsed.toLocaleDateString("id-ID", {
+      day: "2-digit",
+      month: "2-digit",
+      year: "numeric",
+    });
+    const timeStr = parsed.toLocaleTimeString("id-ID", {
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: false,
+    });
+    return { dateStr, timeStr };
+  }
+
+  // Handle formatted string like "10/12/2026, 22.15.19"
+  const parts = raw.split(/[,\s]+/).filter(Boolean);
+  if (parts.length >= 2) {
+    return { dateStr: parts[0], timeStr: parts[1] };
+  }
+  return { dateStr: raw, timeStr: "-" };
+}
+
+/**
+ * Ekspor riwayat produksi ke file Microsoft Excel (.xls) yang rapi, terpisah per kolom secara otomatis
+ * (kebal terhadap pengaturan regional koma/titik koma Windows), lengkap dengan header, border, & baris GRAND TOTAL.
+ */
+export function exportBatchLogsToExcel(
+  logs: ArchivedBatchRecord[],
+  filenamePrefix = "Laporan_Produksi_BP",
+  reportSubtitle = ""
+): void {
+  const companyName =
+    (typeof localStorage !== "undefined" && localStorage.getItem("company_name")) || "PT. FARIKA BETON";
+  const branchName =
+    (typeof localStorage !== "undefined" && localStorage.getItem("plant_name")) || "PEKANBARU";
+  const bpCode =
+    (typeof localStorage !== "undefined" && localStorage.getItem("batching_plant_code")) || "BP#1";
+
+  const rnd = (val: any) => Math.round(Number(val) || 0);
+  const numFmt = (n: number) => n.toLocaleString("id-ID");
+
+  let sumVol = 0;
+  let sumCycles = 0;
+  let sumTP1 = 0, sumAP1 = 0;
+  let sumTP2 = 0, sumAP2 = 0;
+  let sumTB1 = 0, sumAB1 = 0;
+  let sumTB2 = 0, sumAB2 = 0;
+  let sumTS = 0, sumAS = 0;
+  let sumTA = 0, sumAA = 0;
+
+  const rowsHtml = logs
+    .map((l, idx) => {
+      const { dateStr, timeStr } = splitBatchDateAndTime(l.timestamp);
+      const vol = Number(l.volume) || 0;
+      const cyc = Number(l.mixingCycles) || 1;
+      const tp1 = rnd(l.targets?.pasir1);
+      const ap1 = rnd(l.actuals?.pasir1);
+      const tp2 = rnd(l.targets?.pasir2);
+      const ap2 = rnd(l.actuals?.pasir2);
+      const tb1 = rnd(l.targets?.batu1);
+      const ab1 = rnd(l.actuals?.batu1);
+      const tb2 = rnd(l.targets?.batu2);
+      const ab2 = rnd(l.actuals?.batu2);
+      const ts = rnd(l.targets?.semen);
+      const as_ = rnd(l.actuals?.semen);
+      const ta = rnd(l.targets?.air);
+      const aa = rnd(l.actuals?.air);
+
+      sumVol += vol;
+      sumCycles += cyc;
+      sumTP1 += tp1; sumAP1 += ap1;
+      sumTP2 += tp2; sumAP2 += ap2;
+      sumTB1 += tb1; sumAB1 += ab1;
+      sumTB2 += tb2; sumAB2 += ab2;
+      sumTS += ts; sumAS += as_;
+      sumTA += ta; sumAA += aa;
+
+      const bg = idx % 2 === 1 ? "#f8fafc" : "#ffffff";
+      const tdBase = `border:1px solid #cbd5e1;padding:5px 8px;background:${bg};vertical-align:middle;`;
+      const tdNum = `${tdBase}text-align:right;mso-number-format:"#,##0";`;
+      const tdVol = `${tdBase}text-align:right;font-weight:700;color:#0369a1;mso-number-format:"0.00";`;
+
+      return `
+        <tr>
+          <td style="${tdBase}text-align:center;color:#475569;">${idx + 1}</td>
+          <td style="${tdBase}font-weight:700;white-space:nowrap;">${escapeHtmlCell(l.id)}</td>
+          <td style="${tdBase}text-align:center;white-space:nowrap;mso-number-format:'@';">${escapeHtmlCell(dateStr)}</td>
+          <td style="${tdBase}text-align:center;white-space:nowrap;mso-number-format:'@';">${escapeHtmlCell(timeStr)}</td>
+          <td style="${tdBase}text-align:center;font-weight:700;">${escapeHtmlCell(l.productionMode || "AUTO")}</td>
+          <td style="${tdBase}font-weight:700;text-align:center;color:#0f172a;">${escapeHtmlCell(l.recipeName)}</td>
+          <td style="${tdVol}">${vol.toFixed(2).replace(".", ",")}</td>
+          <td style="${tdBase}text-align:center;">${cyc}</td>
+          <td style="${tdBase}text-align:center;white-space:nowrap;">${escapeHtmlCell(l.slump || "-")}</td>
+          <td style="${tdBase}white-space:nowrap;">${escapeHtmlCell(l.siloSemen || "-")}</td>
+          <td style="${tdBase}min-width:140px;">${escapeHtmlCell(l.pelanggan || "-")}</td>
+          <td style="${tdBase}">${escapeHtmlCell(l.lokasi || "-")}</td>
+          <td style="${tdBase}text-align:center;white-space:nowrap;">${escapeHtmlCell(l.noKendaraan || "-")}</td>
+          <td style="${tdBase}">${escapeHtmlCell(l.sopir || "-")}</td>
+          <td style="${tdBase}">${escapeHtmlCell(l.operatorName || "-")}</td>
+          <td style="${tdNum}">${tp1}</td>
+          <td style="${tdNum}font-weight:600;">${ap1}</td>
+          <td style="${tdNum}">${tp2}</td>
+          <td style="${tdNum}font-weight:600;">${ap2}</td>
+          <td style="${tdNum}">${tb1}</td>
+          <td style="${tdNum}font-weight:600;">${ab1}</td>
+          <td style="${tdNum}">${tb2}</td>
+          <td style="${tdNum}font-weight:600;">${ab2}</td>
+          <td style="${tdNum}">${ts}</td>
+          <td style="${tdNum}font-weight:700;color:#b45309;">${as_}</td>
+          <td style="${tdNum}">${ta}</td>
+          <td style="${tdNum}font-weight:600;color:#0369a1;">${aa}</td>
+        </tr>
+      `;
+    })
+    .join("");
+
+  const printedAt = new Date().toLocaleString("id-ID");
+  const totalVolFormatted = sumVol.toLocaleString("id-ID", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+  const thMain =
+    "border:1px solid #0f172a;background:#1e293b;color:#ffffff;font-weight:700;padding:7px 8px;text-align:center;white-space:nowrap;";
+  const thSub =
+    "border:1px solid #0f172a;background:#334155;color:#f8fafc;font-weight:700;padding:5px 7px;text-align:center;white-space:nowrap;";
+  const tdTotal =
+    "border:2px solid #0f172a;background:#0f172a;color:#ffffff;font-weight:800;padding:7px 8px;text-align:right;mso-number-format:'#,##0';";
+
+  const html = `<!DOCTYPE html>
+<html lang="id" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns="http://www.w3.org/TR/REC-html40">
+<head>
+  <meta charset="UTF-8" />
+  <title>${escapeHtmlCell(filenamePrefix)}</title>
+  <style>
+    body { font-family: Calibri, Arial, sans-serif; font-size: 11pt; color: #0f172a; }
+    table { border-collapse: collapse; }
+  </style>
+</head>
+<body>
+  <table>
+    <tr>
+      <td colspan="27" style="font-size:15pt;font-weight:900;color:#0f172a;padding:6px 4px 2px 4px;">
+        ${escapeHtmlCell(companyName.toUpperCase())} — DATABASE &amp; RIWAYAT PRODUKSI BATCHING PLANT
+      </td>
+    </tr>
+    <tr>
+      <td colspan="27" style="font-size:10pt;color:#334155;padding:0 4px 8px 4px;">
+        Cabang: <b>${escapeHtmlCell(branchName.toUpperCase())}</b> | Unit: <b>${escapeHtmlCell(bpCode.toUpperCase())}</b>
+        ${reportSubtitle ? ` | Periode: <b>${escapeHtmlCell(reportSubtitle)}</b>` : ""}
+        | Total Batch: <b>${logs.length} rit</b> | Total Volume: <b>${escapeHtmlCell(totalVolFormatted)} m³</b> | Total Semen Aktual: <b>${escapeHtmlCell(numFmt(sumAS))} kg</b> | Dicetak: ${escapeHtmlCell(printedAt)}
+      </td>
+    </tr>
+    <thead>
+      <tr>
+        <th rowspan="2" style="${thMain}">No</th>
+        <th rowspan="2" style="${thMain}">ID Batch</th>
+        <th rowspan="2" style="${thMain}">Tanggal</th>
+        <th rowspan="2" style="${thMain}">Jam</th>
+        <th rowspan="2" style="${thMain}">Mode</th>
+        <th rowspan="2" style="${thMain}">Mutu Beton</th>
+        <th rowspan="2" style="${thMain}">Volume (m³)</th>
+        <th rowspan="2" style="${thMain}">Siklus</th>
+        <th rowspan="2" style="${thMain}">Slump</th>
+        <th rowspan="2" style="${thMain}">Silo Semen</th>
+        <th rowspan="2" style="${thMain}">Pelanggan</th>
+        <th rowspan="2" style="${thMain}">Lokasi Proyek</th>
+        <th rowspan="2" style="${thMain}">No. Kendaraan</th>
+        <th rowspan="2" style="${thMain}">Sopir</th>
+        <th rowspan="2" style="${thMain}">Operator</th>
+        <th colspan="2" style="${thMain}background:#0f766e;">PASIR 1 (kg)</th>
+        <th colspan="2" style="${thMain}background:#0f766e;">PASIR 2 (kg)</th>
+        <th colspan="2" style="${thMain}background:#4338ca;">BATU 1 (kg)</th>
+        <th colspan="2" style="${thMain}background:#4338ca;">BATU 2 (kg)</th>
+        <th colspan="2" style="${thMain}background:#b45309;">SEMEN (kg)</th>
+        <th colspan="2" style="${thMain}background:#0369a1;">AIR (kg)</th>
+      </tr>
+      <tr>
+        <th style="${thSub}">Target</th>
+        <th style="${thSub}">Aktual</th>
+        <th style="${thSub}">Target</th>
+        <th style="${thSub}">Aktual</th>
+        <th style="${thSub}">Target</th>
+        <th style="${thSub}">Aktual</th>
+        <th style="${thSub}">Target</th>
+        <th style="${thSub}">Aktual</th>
+        <th style="${thSub}">Target</th>
+        <th style="${thSub}">Aktual</th>
+        <th style="${thSub}">Target</th>
+        <th style="${thSub}">Aktual</th>
+      </tr>
+    </thead>
+    <tbody>
+      ${rowsHtml}
+      <tr>
+        <td colspan="6" style="border:2px solid #0f172a;background:#0f172a;color:#ffffff;font-weight:900;padding:7px 10px;text-align:left;">
+          GRAND TOTAL (${logs.length} BATCH)
+        </td>
+        <td style="border:2px solid #0f172a;background:#0f172a;color:#38bdf8;font-weight:900;padding:7px 8px;text-align:right;mso-number-format:'0.00';">
+          ${sumVol.toFixed(2).replace(".", ",")}
+        </td>
+        <td style="border:2px solid #0f172a;background:#0f172a;color:#ffffff;font-weight:800;padding:7px 8px;text-align:center;">
+          ${sumCycles}
+        </td>
+        <td colspan="7" style="border:2px solid #0f172a;background:#0f172a;color:#94a3b8;font-weight:700;padding:7px 8px;text-align:right;">
+          Total Material (kg) →
+        </td>
+        <td style="${tdTotal}">${sumTP1}</td>
+        <td style="${tdTotal}color:#5eead4;">${sumAP1}</td>
+        <td style="${tdTotal}">${sumTP2}</td>
+        <td style="${tdTotal}color:#5eead4;">${sumAP2}</td>
+        <td style="${tdTotal}">${sumTB1}</td>
+        <td style="${tdTotal}color:#a5b4fc;">${sumAB1}</td>
+        <td style="${tdTotal}">${sumTB2}</td>
+        <td style="${tdTotal}color:#a5b4fc;">${sumAB2}</td>
+        <td style="${tdTotal}">${sumTS}</td>
+        <td style="${tdTotal}color:#fcd34d;">${sumAS}</td>
+        <td style="${tdTotal}">${sumTA}</td>
+        <td style="${tdTotal}color:#7dd3fc;">${sumAA}</td>
+      </tr>
+    </tbody>
+  </table>
+</body>
+</html>`;
+
+  const blob = new Blob(["\uFEFF", html], { type: "application/vnd.ms-excel;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `${filenamePrefix}_${new Date().toISOString().slice(0, 10)}.xls`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
 export function exportBatchLogsToCsv(logs: ArchivedBatchRecord[], filenamePrefix = "Laporan_Produksi_BP"): void {
+  const DELIM = ";";
   const headers = [
+    "No",
     "ID Batch",
-    "Waktu",
+    "Tanggal",
+    "Jam",
     "Mode",
     "Mutu Beton",
     "Volume (m3)",
@@ -551,7 +801,7 @@ export function exportBatchLogsToCsv(logs: ArchivedBatchRecord[], filenamePrefix
 
   const escapeCsv = (val: any) => {
     const s = String(val ?? "");
-    if (s.includes(",") || s.includes('"') || s.includes("\n")) {
+    if (s.includes(DELIM) || s.includes('"') || s.includes("\n") || s.includes("\r")) {
       return `"${s.replace(/"/g, '""')}"`;
     }
     return s;
@@ -559,23 +809,17 @@ export function exportBatchLogsToCsv(logs: ArchivedBatchRecord[], filenamePrefix
 
   const rnd = (val: any) => Math.round(Number(val) || 0);
 
-  const rows = logs.map((l) => {
-    const tsText =
-      l.timestamp instanceof Date
-        ? l.timestamp.toLocaleString("id-ID")
-        : (() => {
-            const parsed = new Date(String(l.timestamp));
-            return !Number.isNaN(parsed.getTime()) && String(l.timestamp).includes("T")
-              ? parsed.toLocaleString("id-ID")
-              : String(l.timestamp || "");
-          })();
+  const rows = logs.map((l, idx) => {
+    const { dateStr, timeStr } = splitBatchDateAndTime(l.timestamp);
 
     return [
+      idx + 1,
       l.id,
-      tsText,
+      dateStr,
+      timeStr,
       l.productionMode || "AUTO",
       l.recipeName,
-      (Number(l.volume) || 0).toFixed(2),
+      (Number(l.volume) || 0).toFixed(2).replace(".", ","),
       l.mixingCycles || 1,
       l.slump || "",
       l.siloSemen || "",
@@ -598,10 +842,11 @@ export function exportBatchLogsToCsv(logs: ArchivedBatchRecord[], filenamePrefix
       rnd(l.actuals?.air)
     ]
       .map(escapeCsv)
-      .join(",");
+      .join(DELIM);
   });
 
-  const csvContent = "\uFEFF" + [headers.map(escapeCsv).join(","), ...rows].join("\r\n");
+  // Baris "sep=;" memerintahkan Microsoft Excel langsung memecah kolom secara otomatis di semua regional Windows
+  const csvContent = "\uFEFF" + [`sep=${DELIM}`, headers.map(escapeCsv).join(DELIM), ...rows].join("\r\n");
   const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
@@ -612,3 +857,4 @@ export function exportBatchLogsToCsv(logs: ArchivedBatchRecord[], filenamePrefix
   document.body.removeChild(a);
   URL.revokeObjectURL(url);
 }
+

@@ -3,7 +3,7 @@
   "description": "Lisa Batch Plant HMI - Professional Application for Batching Plant Operators",
   "author": "Wamin Suwito",
   "private": true,
-  "version": "0.0.0",
+  "version": "2026.12.11",
   "type": "module",
   "main": "electron.cjs",
   "scripts": {

@@ -48,10 +48,18 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onHardwareButtonUpdate: (callback) => subscribeChannel('hardware:button-update', callback),
   onDisplaysChanged: (callback) => subscribeChannel('displays:changed', callback),
 
-  // Pemilihan USB Serial Port Arduino Mega 2560 di Electron
+  // Pemilihan USB Serial Port Arduino Mega 2560 di Electron (Web Serial fallback + Native COM Auto-Connect)
   setPreferredSerialPort: (portName) => ipcRenderer.send('serial:set-preferred-port', portName),
   selectSerialPort: (portId) => ipcRenderer.send('serial:select-port-response', portId),
   onSerialPortsAvailable: (callback) => subscribeChannel('serial:ports-available', callback),
+  arduinoIsNativeSupported: () => ipcRenderer.invoke('arduino:is-native-supported'),
+  arduinoConnect: (portName, baudRate) => ipcRenderer.invoke('arduino:connect', { portName, baudRate }),
+  arduinoDisconnect: () => ipcRenderer.invoke('arduino:disconnect'),
+  arduinoWrite: (text) => ipcRenderer.invoke('arduino:write', text),
+  arduinoGetStatus: () => ipcRenderer.invoke('arduino:get-status'),
+  onArduinoStatusUpdate: (callback) => subscribeChannel('arduino:status-update', callback),
+  onArduinoRxLine: (callback) => subscribeChannel('arduino:rx-line', callback),
+  onArduinoLog: (callback) => subscribeChannel('arduino:log', callback),
 
   // Koneksi 4 Port COM PCI Express DB9 - Indikator Timbangan GSC SGW-3015s
   listScaleComPorts: () => ipcRenderer.invoke('scale:list-ports'),
@@ -69,6 +77,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   cloudSyncSaveConfig: (payload) => ipcRenderer.invoke('cloudSync:save-config', payload),
   cloudSyncClearCredentials: () => ipcRenderer.invoke('cloudSync:clear-credentials'),
   cloudSyncPushSnapshot: (snapshot) => ipcRenderer.invoke('cloudSync:push-snapshot', snapshot),
+  cloudSyncFetchBranchDailyReports: (branchName, productionDate) =>
+    ipcRenderer.invoke('cloudSync:fetch-branch-daily-reports', { branchName, productionDate }),
+  cloudSyncFetchAllLivePlants: () => ipcRenderer.invoke('cloudSync:fetch-all-live-plants'),
   onCloudSyncStatusUpdated: (callback) => subscribeChannel('cloudSync:status-updated', callback),
 
   // Permanent Append-Only Local Archive Storage (Drive D:, E:, F:, dll.)
