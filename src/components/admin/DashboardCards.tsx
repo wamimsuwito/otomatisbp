@@ -1,5 +1,5 @@
 import React from "react";
-import { Factory, Droplet, Users, Radio } from "lucide-react";
+import { Factory, Droplet, Users } from "lucide-react";
 
 interface DashboardCardsProps {
   isSystemOnline?: boolean;

@@ -40,9 +40,8 @@ const localWss = new WebSocket.Server({ server: localServer });
 let localClients = [];
 let mainWindow = null;
 let mimicWindow = null;
-let adminStickyWindow = null;
 
-// Cache state terbaru di Main Process agar Window 2 & Admin Sticky Note selalu mendapat sinkronisasi instan
+// Cache state terbaru di Main Process agar Window 2 selalu mendapat sinkronisasi instan
 let latestPlantState = {
   batchId: '',
   batchingPlantCode: 'PKU-BP#1',
@@ -131,7 +130,7 @@ function buildAdminNoteStatusSnapshot() {
 
 // Helper: Kirim pesan IPC ke semua window aktif secara bersamaan tanpa delay
 function broadcastToAllWindows(channel, payload) {
-  const targets = [mainWindow, mimicWindow, adminStickyWindow];
+  const targets = [mainWindow, mimicWindow];
   for (const win of targets) {
     if (win && !win.isDestroyed() && win.webContents && !win.webContents.isDestroyed()) {
       win.webContents.send(channel, payload);
@@ -276,7 +275,6 @@ localWss.on('connection', (ws) => {
       if (data.type === 'STATE_UPDATE' && data.states && typeof data.states === 'object') {
         ws._isHmiHost = true;
         latestPlantState = { ...latestPlantState, ...data.states };
-        sendToWindow(adminStickyWindow, 'hmi:state-updated', latestPlantState);
       }
 
       // Lacak tombol hold/momentary milik client remote (Android/Tablet) untuk safety auto-OFF jika Wi-Fi putus
@@ -443,7 +441,6 @@ localApp.post('/api/admin-note/customer', (req, res) => {
       c.send(wsMsg);
     }
   });
-  sendToWindow(adminStickyWindow, 'hmi:state-updated', latestPlantState);
 
   res.json({
     ok: true,
@@ -486,15 +483,7 @@ localApp.get('/api/local-ip', (req, res) => {
   res.json({ ips: getLocalIpv4Addresses() });
 });
 
-localApp.get('/tablet', (req, res) => {
-  res.sendFile(path.join(builtDistPath, 'index.html'));
-});
-
 localApp.get('/mimic', (req, res) => {
-  res.sendFile(path.join(builtDistPath, 'index.html'));
-});
-
-localApp.get('/admin-note', (req, res) => {
   res.sendFile(path.join(builtDistPath, 'index.html'));
 });
 
@@ -570,12 +559,9 @@ function createMainWindow() {
 
   mainWindow.on('closed', () => {
     mainWindow = null;
-    // Tutup Window 2 & Admin Sticky Note otomatis saat Window 1 ditutup agar tidak ada proses yatim
+    // Tutup Window 2 otomatis saat Window 1 ditutup agar tidak ada proses yatim
     if (mimicWindow && !mimicWindow.isDestroyed()) {
       mimicWindow.close();
-    }
-    if (adminStickyWindow && !adminStickyWindow.isDestroyed()) {
-      adminStickyWindow.close();
     }
   });
 }
@@ -646,83 +632,15 @@ function createMimicWindow() {
   return mimicWindow;
 }
 
-function createAdminStickyWindow(options = {}) {
-  if (adminStickyWindow && !adminStickyWindow.isDestroyed()) {
-    if (adminStickyWindow.isMinimized()) adminStickyWindow.restore();
-    adminStickyWindow.setAlwaysOnTop(true, 'floating');
-    adminStickyWindow.show();
-    adminStickyWindow.focus();
-  } else {
-    const { primaryDisplay } = getDisplayLayout();
-    const workArea = primaryDisplay.workArea;
-    const winWidth = 370;
-    const winHeight = 510;
-    const posX = workArea.x + Math.max(12, workArea.width - winWidth - 20);
-    const posY = workArea.y + 20;
-
-    adminStickyWindow = new BrowserWindow({
-      x: posX,
-      y: posY,
-      width: winWidth,
-      height: winHeight,
-      minWidth: 320,
-      minHeight: 54,
-      maxWidth: 520,
-      fullscreen: false,
-      maximizable: false,
-      frame: false,
-      alwaysOnTop: true,
-      movable: true,
-      resizable: true,
-      skipTaskbar: false,
-      title: 'Sticky Note Admin Produksi (BP1 · BP2 · BP3)',
-      icon: path.join(__dirname, process.platform === 'win32' ? 'build/icon.ico' : 'build/icon.png'),
-      webPreferences: {
-        nodeIntegration: false,
-        contextIsolation: true,
-        preload: path.join(__dirname, 'preload.cjs')
-      },
-      backgroundColor: '#0b1120',
-      show: false
-    });
-
-    try {
-      adminStickyWindow.setAlwaysOnTop(true, 'floating');
-      adminStickyWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
-    } catch {}
-
-    loadRendererView(adminStickyWindow, 'admin-note');
-
-    adminStickyWindow.once('ready-to-show', () => {
-      if (!adminStickyWindow || adminStickyWindow.isDestroyed()) return;
-      adminStickyWindow.show();
-      sendToWindow(adminStickyWindow, 'hmi:state-updated', latestPlantState);
-      sendToWindow(mainWindow, 'hmi:request-state', {});
-    });
-
-    adminStickyWindow.on('closed', () => {
-      adminStickyWindow = null;
-    });
-  }
-
-  if (options && options.minimizeMainWindow && mainWindow && !mainWindow.isDestroyed()) {
-    if (mainWindow.isFullScreen()) mainWindow.setFullScreen(false);
-    mainWindow.minimize();
-  }
-
-  return adminStickyWindow;
-}
-
 // ============================================================================
-// 3. REAL-TIME IPC CHANNELS (MAIN <-> WINDOW 1 <-> WINDOW 2 <-> STICKY NOTE)
+// 3. REAL-TIME IPC CHANNELS (MAIN <-> WINDOW 1 <-> WINDOW 2)
 // ============================================================================
 
-// Sinkronisasi state dari Layar 1 ke Main Process & diteruskan ke Layar 2 + Admin Sticky Note (+ fallback ke Android WS jika WS host belum aktif)
+// Sinkronisasi state dari Layar 1 ke Main Process & diteruskan ke Layar 2 (+ fallback ke Android WS jika WS host belum aktif)
 ipcMain.on('hmi:sync-state', (_event, statePayload) => {
   if (statePayload && typeof statePayload === 'object') {
     latestPlantState = { ...latestPlantState, ...statePayload };
     sendToWindow(mimicWindow, 'hmi:state-updated', latestPlantState);
-    sendToWindow(adminStickyWindow, 'hmi:state-updated', latestPlantState);
     if (!hasActiveHmiWsHost()) {
       broadcastStateToWsClients(latestPlantState);
     }
@@ -763,7 +681,7 @@ ipcMain.on('serial:select-port-response', (_event, portId) => {
   }
 });
 
-// Kontrol jendela Dual-Monitor & Sticky Note dari Renderer
+// Kontrol jendela Dual-Monitor dari Renderer
 ipcMain.on('open-mimic-window', () => {
   createMimicWindow();
 });
@@ -774,49 +692,11 @@ ipcMain.on('close-mimic-window', () => {
   }
 });
 
-ipcMain.on('open-admin-sticky-window', (_event, options) => {
-  createAdminStickyWindow(options || {});
-});
-
-ipcMain.on('close-admin-sticky-window', () => {
-  if (adminStickyWindow && !adminStickyWindow.isDestroyed()) {
-    adminStickyWindow.close();
-  }
-});
-
 ipcMain.on('restore-main-window', () => {
   if (mainWindow && !mainWindow.isDestroyed()) {
     if (mainWindow.isMinimized()) mainWindow.restore();
     mainWindow.show();
     mainWindow.focus();
-  }
-});
-
-ipcMain.on('sticky:set-always-on-top', (event, flag) => {
-  const targetWin = (adminStickyWindow && !adminStickyWindow.isDestroyed())
-    ? adminStickyWindow
-    : BrowserWindow.fromWebContents(event.sender);
-  if (targetWin && !targetWin.isDestroyed()) {
-    targetWin.setAlwaysOnTop(Boolean(flag), 'floating');
-  }
-});
-
-ipcMain.on('sticky:set-compact', (event, payload) => {
-  const { collapsed, expandedHeight } = payload || {};
-  const targetWin = (adminStickyWindow && !adminStickyWindow.isDestroyed())
-    ? adminStickyWindow
-    : BrowserWindow.fromWebContents(event.sender);
-  if (targetWin && !targetWin.isDestroyed() && targetWin !== mainWindow) {
-    const [curWidth] = targetWin.getSize();
-    const targetH = collapsed ? 56 : Math.max(360, Math.min(720, Number(expandedHeight) || 510));
-    targetWin.setSize(curWidth, targetH);
-  }
-});
-
-ipcMain.on('sticky:minimize', (event) => {
-  const targetWin = BrowserWindow.fromWebContents(event.sender);
-  if (targetWin && !targetWin.isDestroyed()) {
-    targetWin.minimize();
   }
 });
 

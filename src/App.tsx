@@ -5,23 +5,11 @@
 
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { 
-  Play, 
-  Square, 
   AlertOctagon, 
   Settings, 
-  Database, 
   Droplets, 
-  Weight, 
   Zap, 
-  Activity, 
-  History, 
   CheckCircle2, 
-  AlertCircle,
-  Menu,
-  ChevronRight,
-  ChevronDown,
-  RefreshCcw,
-  Power,
   Bell,
   User,
   Package,
@@ -30,13 +18,10 @@ import {
   X,
   LogOut,
   ShieldAlert,
-  MessageSquare,
   Send,
-  Clock,
   Sliders,
   Usb,
   Save,
-  StickyNote,
   Radio,
   Truck,
   Lock
@@ -45,9 +30,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import { LoginModal } from "./components/admin/LoginModal";
 import { LoginPortal } from "./components/admin/LoginPortal";
 import { AdminDashboard } from "./components/admin/AdminDashboard";
-import { TabletPage } from "./components/admin/TabletPage";
 import { MimicControlPanel } from "./components/MimicControlPanel";
-import { AdminProduksiStickyNote } from "./components/AdminProduksiStickyNote";
 import { MixingSequence, loadInitialMixingSequence } from "./components/admin/MixingSequenceConfig";
 import { BatchConfigModal, StandbyRfidArmada } from "./components/BatchConfigModal";
 import {
@@ -106,7 +89,6 @@ import {
   stepWaitingDoorClosed,
   stepWaitingScaleZero,
   evaluateRemainingTarget,
-  failMaterialCycle,
 } from "./lib/multiWeighingEngine";
 
 // Background timer Web Worker using Blob URL to bypass browser throttling when tab is minimized/inactive
@@ -348,15 +330,6 @@ const resolveRecipeAggregateTargets = (recipe?: Recipe | null) => {
   return { pasir1, pasir2, batu1, batu2 };
 };
 
-const SCALE_CAPACITIES = {
-  pasir: 5000,          // Kapasitas loadcell timbangan pasir Mode 1/2 (kg)
-  batu: 5000,           // Kapasitas loadcell timbangan batu Mode 1/2 (kg)
-  accumulative: 10000,  // Kapasitas loadcell timbangan akumulatif pasir + batu Mode 2 (kg)
-  semen: 2000,          // Kapasitas loadcell timbangan semen (kg)
-  air: 1000,            // Kapasitas loadcell timbangan air (kg)
-  waiting_hopper: 10000, // Kapasitas fisik waiting hopper (kg)
-};
-
 type ScaleCapacitiesConfig = {
   pasir: number;
   batu: number;
@@ -399,56 +372,6 @@ interface BatchMultiStageState {
 }
 
 // --- Components ---
-
-const TargetAndScaleBlock = ({ 
-  label, 
-  actual, 
-  target, 
-  unit = "kg", 
-  isActive, 
-  isComplete 
-}: { 
-  label: string; 
-  actual: number; 
-  target: number; 
-  unit?: string; 
-  isActive: boolean; 
-  isComplete: boolean; 
-}) => {
-  return (
-    <div className="flex flex-col gap-1 w-full">
-      {/* Top Box: TARGET (Indigo Blue) */}
-      <div className="bg-[#132247] border border-[#1b3469] rounded-[4px] px-3 py-1.5 flex flex-col justify-center min-h-[55px] shadow-sm select-none">
-        <span className="text-[9px] font-sans font-bold uppercase tracking-wider text-[#7dd3fc]">TARGET</span>
-        <div className="font-mono text-xl font-bold tracking-tight text-white flex items-baseline justify-between">
-          <span>{target} <span className="text-[10px] font-sans font-semibold text-[#38bdf8] uppercase">{unit}</span></span>
-          <div className="w-1.5 h-1.5 rounded-full bg-[#38bdf8]/55" />
-        </div>
-      </div>
-
-      {/* Bottom Box: Material Weights (Fluorescent Electric Green on Dark Slate) */}
-      <div className="bg-[#101622] border border-[#1e293b] rounded-[4px] px-3 py-2 flex flex-col justify-center min-h-[65px] relative overflow-hidden shadow-inner select-none group">
-        <span className="text-[9px] font-sans font-black uppercase tracking-wider text-[#94a3b8]">{label}</span>
-        <div className="font-mono text-2xl font-black tracking-tighter text-[#00ff9c] flex items-baseline justify-between leading-none mt-1">
-          <span className={isActive ? 'text-[#00ffd0]' : isComplete ? 'text-[#00ff9c]' : 'text-[#02c383]'}>
-            {actual.toFixed(0)} <span className="text-[10px] font-sans font-bold text-[#64748b] uppercase">{unit}</span>
-          </span>
-          <div className={`w-2 h-2 rounded-full ${isActive ? 'bg-[#00ffd0] shadow-[0_0_8px_#00ffd0]' : isComplete ? 'bg-[#00ff9c]' : 'bg-[#1e293b]'}`} />
-        </div>
-        
-        {/* Fill level line underneath */}
-        <div className="absolute bottom-0 left-0 w-full h-[3px] bg-[#1e293b]">
-          <motion.div 
-            initial={{ width: 0 }}
-            animate={{ width: `${Math.min(100, (actual / (target || 1)) * 100)}%` }}
-            className={`h-full ${isComplete ? 'bg-[#00ff9c]' : isActive ? 'bg-[#00ffd0]' : 'bg-slate-600'}`}
-            transition={{ duration: 0.1 }}
-          />
-        </div>
-      </div>
-    </div>
-  );
-};
 
 const FarikaLogo = ({ logoSrc }: { logoSrc?: string }) => {
   const [imgFailed, setImgFailed] = useState(false);
@@ -503,44 +426,6 @@ const getIndonesianDate = (date: Date) => {
   return `${dayName}, ${day}/${month}/${year}`;
 };
 
-const ControlButton = ({ 
-  onClick, 
-  icon: Icon, 
-  label, 
-  activeColor, 
-  disabled = false,
-  variant = 'primary'
-}: { 
-  onClick: () => void; 
-  icon: any; 
-  label: string; 
-  activeColor: string; 
-  disabled?: boolean;
-  variant?: 'primary' | 'danger' | 'warning';
-}) => {
-  const baseClasses = "flex flex-col items-center justify-center gap-1.5 px-3 py-3 rounded-[4px] font-bold uppercase tracking-tight transition-all duration-200 disabled:opacity-30 disabled:cursor-not-allowed border-none shadow-md active:scale-95";
-  
-  const variants = {
-    primary: "bg-[#444] text-white hover:bg-[#555]",
-    danger: "bg-accent-red text-white hover:opacity-90",
-    warning: "bg-accent-yellow text-black hover:opacity-90",
-    start: "bg-accent-green text-black hover:opacity-90"
-  };
-
-  const currentVariant = variant === 'primary' && activeColor.includes('green') ? 'start' : variant;
-
-  return (
-    <button 
-      onClick={onClick} 
-      disabled={disabled}
-      className={`${baseClasses} ${variants[currentVariant as keyof typeof variants]}`}
-    >
-      <Icon size={18} />
-      <span className="text-[10px] text-center leading-tight">{label}</span>
-    </button>
-  );
-};
-
 const ScadaDiagram = ({ 
   isRunning, 
   currentStep, 
@@ -556,6 +441,7 @@ const ScadaDiagram = ({
   setMoistureControl,
   pasirMoisture = 0,
   batuMoisture = 0,
+  airAdjustment = 0,
   onMoistureClick,
   quarryAggregate,
   setQuarryAggregate,
@@ -621,6 +507,7 @@ const ScadaDiagram = ({
   semenInMixer = 0,
   waterInMixer = 0,
   activeVolume = 0,
+  activeTopupVolume = 0,
   compressorActive = false,
   vibratorActive = false,
   klaksonActive = false,
@@ -666,6 +553,7 @@ const ScadaDiagram = ({
   setMoistureControl: (v: boolean) => void;
   pasirMoisture?: number;
   batuMoisture?: number;
+  airAdjustment?: number;
   onMoistureClick?: () => void;
   quarryAggregate: boolean;
   setQuarryAggregate: (v: boolean) => void;
@@ -740,6 +628,7 @@ const ScadaDiagram = ({
   semenInMixer?: number;
   waterInMixer?: number;
   activeVolume?: number;
+  activeTopupVolume?: number;
   compressorActive?: boolean;
   vibratorActive?: boolean;
   onManualDeviceToggle?: (deviceKey: string, newValue?: boolean) => void;
@@ -1600,6 +1489,7 @@ const ScadaDiagram = ({
 
   const scadaContainerRef = useRef<HTMLDivElement | null>(null);
   const [prodPanelBox, setProdPanelBox] = useState<{ left: number; top: number; width: number; height: number } | null>(null);
+  const [bottomJmfBox, setBottomJmfBox] = useState<{ left: number; top: number; width: number; height: number; auxTop: number } | null>(null);
 
   useEffect(() => {
     const el = scadaContainerRef.current;
@@ -1611,11 +1501,23 @@ const ScadaDiagram = ({
       // Match SVG viewBox="45 -30 1085 640" with preserveAspectRatio="xMinYMin meet"
       // Original foreignObject slot: x=68, y=-18, width=462, height=176
       const scale = Math.min(w / 1085, h / 640);
+      const leftPx = Math.round((68 - 45) * scale);
       setProdPanelBox({
-        left: Math.round((68 - 45) * scale),
+        left: leftPx,
         top: Math.round((-18 - (-30)) * scale),
         width: Math.round(462 * scale),
         height: Math.round(176 * scale),
+      });
+      // Bottom-left 2-column slot below aggregate conveyor (y=430) & inclined roller (y=458.5), left of mixer truck (x=661.5)
+      const bottomTopPx = Math.round((466 - (-30)) * scale);
+      const baseBottomH = Math.round(142 * scale);
+      const availBottomH = Math.max(baseBottomH, h - bottomTopPx - 6);
+      setBottomJmfBox({
+        left: leftPx,
+        top: bottomTopPx,
+        width: Math.round(566 * scale),
+        height: Math.min(Math.round(178 * scale), availBottomH),
+        auxTop: Math.round((433 - (-30)) * scale),
       });
     };
     updateBox();
@@ -4362,63 +4264,270 @@ const ScadaDiagram = ({
         </div>
       </div>
 
-      {/* Manual Auxiliary Panel for Compressor, Vibrator, Klakson */}
+      {/* BOTTOM-LEFT 2-COLUMN INFO: KOLOM 1 (JMF AKTIF 1 M³) & KOLOM 2 (TARGET TIMBANGAN PER MIXING) */}
+      {(() => {
+        const jmfAgg = resolveRecipeAggregateTargets(selectedRecipe);
+        let jmfDetail = selectedRecipe?.jobMixDetails;
+        if (!jmfDetail && selectedRecipe) {
+          const latestList = loadLatestRecipesFromStorage();
+          const normName = normalizeMutuName(selectedRecipe.name).toLowerCase().replace(/[^a-z0-9]/g, '');
+          const normId = String(selectedRecipe.id || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+          const matched = latestList.find((r) => {
+            const rId = String(r.id || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+            const rName = normalizeMutuName(r.name).toLowerCase().replace(/[^a-z0-9]/g, '');
+            return (normId && rId === normId) || (normName && rName === normName);
+          });
+          if (matched?.jobMixDetails) jmfDetail = matched.jobMixDetails;
+        }
+
+        const jmfP1 = jmfAgg.pasir1;
+        const jmfP2 = jmfAgg.pasir2;
+        const jmfB1 = jmfAgg.batu1;
+        const jmfB2 = jmfAgg.batu2;
+        const jmfSemen = parseSafeJmfNumber(jmfDetail?.semen ?? selectedRecipe?.targets?.semen);
+        const jmfAir = parseSafeJmfNumber(jmfDetail?.air ?? selectedRecipe?.targets?.air);
+        const jmfAdditive = parseSafeJmfNumber(jmfDetail?.additive ?? (selectedRecipe as any)?.additive);
+        const jmfAggTotal = Math.round(jmfP1 + jmfP2 + jmfB1 + jmfB2);
+        const jmfTotalWeight = Math.round(jmfP1 + jmfP2 + jmfB1 + jmfB2 + jmfSemen + jmfAir + jmfAdditive);
+
+        const safeCycles = Math.max(1, Number(totalCycles) || 1);
+        const safePhysicalVol = Math.max(0, Number(activeVolume) || 0);
+        const perMixVol =
+          safePhysicalVol > 0
+            ? parseFloat((safePhysicalVol / safeCycles).toFixed(2))
+            : volumePerBatch > 0
+              ? parseFloat(volumePerBatch.toFixed(2))
+              : 0;
+
+        const pMul = moistureControl ? 1 + (Number(pasirMoisture) || 0) / 100 : 1;
+        const bMul = moistureControl ? 1 + (Number(batuMoisture) || 0) / 100 : 1;
+        const aMul = moistureControl ? 1 + (Number(airAdjustment) || 0) / 100 : 1;
+
+        const mixP1 = jmfP1 <= 0 ? 0 : Math.round(jmfP1 * perMixVol * pMul);
+        const mixP2 = jmfP2 <= 0 ? 0 : Math.round(jmfP2 * perMixVol * pMul);
+        const mixB1 = jmfB1 <= 0 ? 0 : Math.round(jmfB1 * perMixVol * bMul);
+        const mixB2 = jmfB2 <= 0 ? 0 : Math.round(jmfB2 * perMixVol * bMul);
+        const mixSemen = Math.round(jmfSemen * perMixVol);
+        const mixAir = Math.round(jmfAir * perMixVol * aMul);
+        const mixAdditive = parseFloat((jmfAdditive * perMixVol).toFixed(2));
+        const mixPasirTot = mixP1 + mixP2;
+        const mixBatuTot = mixB1 + mixB2;
+        const mixTotalWeight = Math.round(mixP1 + mixP2 + mixB1 + mixB2 + mixSemen + mixAir + mixAdditive);
+
+        const fmtKg = (v: number) => Math.round(v).toLocaleString('id-ID');
+        const fmtDec = (v: number) => {
+          const rounded = Math.round(v * 100) / 100;
+          return Number.isInteger(rounded)
+            ? rounded.toLocaleString('id-ID')
+            : rounded.toLocaleString('id-ID', { minimumFractionDigits: 1, maximumFractionDigits: 2 });
+        };
+
+        const mutuLabel = selectedRecipe ? normalizeMutuName(selectedRecipe.name) : '-';
+        const hasTopup = (Number(activeTopupVolume) || 0) > 0;
+
+        const jmfRows = [
+          { key: 'p1', label: 'Pasir 1', sub: quarryPasir1, val: `${fmtKg(jmfP1)} kg`, zero: jmfP1 <= 0 },
+          { key: 'p2', label: 'Pasir 2', sub: quarryPasir2, val: `${fmtKg(jmfP2)} kg`, zero: jmfP2 <= 0 },
+          { key: 'b1', label: 'Batu 1', sub: quarryBatu1, val: `${fmtKg(jmfB1)} kg`, zero: jmfB1 <= 0 },
+          { key: 'b2', label: 'Batu 2', sub: quarryBatu2, val: `${fmtKg(jmfB2)} kg`, zero: jmfB2 <= 0 },
+          { key: 'sm', label: 'Semen', sub: '', val: `${fmtKg(jmfSemen)} kg`, zero: jmfSemen <= 0 },
+          { key: 'ar', label: 'Air', sub: '', val: `${fmtKg(jmfAir)} L`, zero: jmfAir <= 0 },
+          { key: 'ad', label: 'Additive', sub: '', val: `${fmtDec(jmfAdditive)} L`, zero: jmfAdditive <= 0 },
+        ];
+
+        const mixRows = [
+          { key: 'p1', label: 'Pasir 1', val: `${fmtKg(mixP1)} kg`, zero: mixP1 <= 0 },
+          { key: 'p2', label: 'Pasir 2', val: `${fmtKg(mixP2)} kg`, zero: mixP2 <= 0 },
+          { key: 'b1', label: 'Batu 1', val: `${fmtKg(mixB1)} kg`, zero: mixB1 <= 0 },
+          { key: 'b2', label: 'Batu 2', val: `${fmtKg(mixB2)} kg`, zero: mixB2 <= 0 },
+          { key: 'sm', label: 'Semen', val: `${fmtKg(mixSemen)} kg`, zero: mixSemen <= 0 },
+          { key: 'ar', label: 'Air', val: `${fmtKg(mixAir)} L`, zero: mixAir <= 0 },
+          { key: 'ad', label: 'Additive', val: `${fmtDec(mixAdditive)} L`, zero: mixAdditive <= 0 },
+        ];
+
+        return (
+          <div
+            style={
+              bottomJmfBox
+                ? {
+                    left: `${bottomJmfBox.left}px`,
+                    top: `${bottomJmfBox.top}px`,
+                    width: `${bottomJmfBox.width}px`,
+                    height: `${bottomJmfBox.height}px`,
+                  }
+                : {
+                    left: '2.1%',
+                    bottom: '1.2%',
+                    width: '52%',
+                    height: '24%',
+                  }
+            }
+            className="absolute z-10 pointer-events-auto grid grid-cols-2 gap-2 select-none antialiased"
+          >
+            {/* KOLOM 1: JMF PROSES SEDANG BERJALAN (PER 1 M³) */}
+            <div className="bg-[#070d1a] border border-cyan-400/50 rounded-[8px] shadow-[0_8px_24px_rgba(0,0,0,0.75)] flex flex-col overflow-hidden text-white">
+              <div className="bg-[#0d1730] border-b border-cyan-500/30 px-2.5 py-1 flex items-center justify-between gap-1.5 shrink-0">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span className="w-1.5 h-1.5 rounded-full bg-[#00ffd0] shrink-0" />
+                  <span className="text-[10px] xl:text-[11px] font-sans font-black tracking-wider text-[#00ffd0] uppercase truncate">
+                    JMF AKTIF
+                  </span>
+                </div>
+                <span className="px-1.5 py-0.5 rounded bg-cyan-950/90 border border-cyan-400/50 text-[9.5px] font-mono font-extrabold text-cyan-200 whitespace-nowrap shrink-0">
+                  {mutuLabel} • 1 M³
+                </span>
+              </div>
+
+              <div className="flex-1 overflow-y-auto px-2.5 py-0.5 bg-[#060b16] divide-y divide-slate-800/60 scrollbar-thin">
+                {jmfRows.map((row) => (
+                  <div
+                    key={row.key}
+                    title={row.sub ? `${row.label} (${row.sub})` : row.label}
+                    className="py-[1.5px] flex items-center justify-between gap-1.5 text-[10px] xl:text-[10.5px] font-mono leading-tight"
+                  >
+                    <span className={`truncate ${row.zero ? 'text-slate-500 font-medium' : 'text-slate-200 font-bold'}`}>
+                      {row.label}
+                    </span>
+                    <span className={`shrink-0 tabular-nums ${row.zero ? 'text-slate-600 font-medium' : 'text-cyan-200 font-extrabold'}`}>
+                      {row.val}
+                    </span>
+                  </div>
+                ))}
+              </div>
+
+              <div className="bg-[#0b1327] border-t border-cyan-500/25 px-2.5 py-1 flex items-center justify-between gap-1 text-[9.5px] font-mono shrink-0">
+                <span className="text-slate-400 font-bold truncate">
+                  AGG: <strong className="text-slate-200">{fmtKg(jmfAggTotal)}</strong> kg
+                </span>
+                <span className="text-[#00ff9c] font-black whitespace-nowrap shrink-0">
+                  TOTAL: {fmtKg(jmfTotalWeight)} kg
+                </span>
+              </div>
+            </div>
+
+            {/* KOLOM 2: TARGET TIMBANGAN PER MIXING (VOLUME ÷ JUMLAH MIXING) */}
+            <div className="bg-[#070d1a] border border-amber-400/50 rounded-[8px] shadow-[0_8px_24px_rgba(0,0,0,0.75)] flex flex-col overflow-hidden text-white">
+              <div className="bg-[#18130a] border-b border-amber-500/35 px-2.5 py-1 flex items-center justify-between gap-1 shrink-0">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0" />
+                  <span className="text-[10px] xl:text-[11px] font-sans font-black tracking-wider text-amber-300 uppercase truncate">
+                    TARGET / MIX
+                  </span>
+                  {moistureControl && (
+                    <span
+                      title={`Moisture Control aktif (Pasir ${pasirMoisture}%, Batu ${batuMoisture}%, Air ${airAdjustment}%)`}
+                      className="px-1 py-0.2 rounded bg-cyan-950/90 border border-cyan-400/50 text-[8px] font-mono font-black text-cyan-300 shrink-0"
+                    >
+                      MC
+                    </span>
+                  )}
+                </div>
+                <span
+                  title={
+                    hasTopup
+                      ? `Mixing nyata ${formatProdVol(safePhysicalVol)} m³ ÷ ${safeCycles} mix (+Topup ${formatProdVol(activeTopupVolume)} m³ JMF)`
+                      : `Target ${formatProdVol(safePhysicalVol)} m³ ÷ ${safeCycles} mixing = ${formatProdVol(perMixVol)} m³/mix`
+                  }
+                  className="px-1.5 py-0.5 rounded bg-amber-950/90 border border-amber-400/50 text-[9.5px] font-mono font-extrabold text-amber-200 whitespace-nowrap shrink-0"
+                >
+                  {formatProdVol(perMixVol)} M³ ({formatProdVol(safePhysicalVol)}÷{safeCycles}
+                  {hasTopup ? ` +${formatProdVol(activeTopupVolume)}TP` : ''})
+                </span>
+              </div>
+
+              <div className="flex-1 overflow-y-auto px-2.5 py-0.5 bg-[#060b16] divide-y divide-slate-800/60 scrollbar-thin">
+                {mixRows.map((row) => (
+                  <div
+                    key={row.key}
+                    className="py-[1.5px] flex items-center justify-between gap-1.5 text-[10px] xl:text-[10.5px] font-mono leading-tight"
+                  >
+                    <span className={`truncate ${row.zero ? 'text-slate-500 font-medium' : 'text-slate-200 font-bold'}`}>
+                      {row.label}
+                    </span>
+                    <span className={`shrink-0 tabular-nums ${row.zero ? 'text-slate-600 font-medium' : 'text-amber-300 font-black'}`}>
+                      {row.val}
+                    </span>
+                  </div>
+                ))}
+              </div>
+
+              <div className="bg-[#141008] border-t border-amber-500/25 px-2.5 py-1 flex items-center justify-between gap-1 text-[9.5px] font-mono shrink-0">
+                <span className="text-slate-400 font-bold truncate">
+                  PS:<strong className="text-slate-200">{fmtKg(mixPasirTot)}</strong> BT:<strong className="text-slate-200">{fmtKg(mixBatuTot)}</strong>
+                </span>
+                <span className="text-amber-300 font-black whitespace-nowrap shrink-0">
+                  TOTAL: {fmtKg(mixTotalWeight)} kg
+                </span>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Manual Auxiliary Panel for Compressor, Vibrator, Klakson (compact horizontal strip above JMF panels so zero overlap) */}
       {!isAuto && (
-        <div className="absolute bottom-3 left-3 bg-[#0a0f1d]/90 backdrop-blur border border-slate-700/60 p-2 rounded flex flex-col gap-2 shadow-lg select-none z-10 w-44">
-          <div className="text-[10px] font-bold text-cyan-400 tracking-wider border-b border-slate-700/50 pb-1 flex items-center justify-between font-mono">
-            <span>AUXILIARY HMI</span>
+        <div
+          style={
+            bottomJmfBox
+              ? { left: `${bottomJmfBox.left}px`, top: `${bottomJmfBox.auxTop}px` }
+              : { left: '2.1%', top: '72.5%' }
+          }
+          className="absolute bg-[#0a0f1d]/95 backdrop-blur border border-slate-700/70 px-2 py-1 rounded flex items-center gap-1.5 shadow-lg select-none z-20"
+        >
+          <div className="text-[9px] font-bold text-cyan-400 tracking-wider pr-1.5 border-r border-slate-700/60 flex items-center gap-1 font-mono shrink-0">
+            <span>AUX</span>
             <span className={`w-1.5 h-1.5 rounded-full ${isPowerOn ? 'bg-emerald-500 animate-ping' : 'bg-slate-600'}`} />
           </div>
-          
+
           {/* Compressor Button */}
-          <button 
+          <button
             type="button"
             disabled={!isPowerOn}
-            className={`flex items-center justify-between p-1.5 rounded text-xs font-semibold select-none transition-colors duration-150 ${
+            className={`flex items-center gap-1.5 px-2 py-0.5 rounded text-[9.5px] font-semibold select-none transition-colors duration-150 ${
               !isPowerOn
                 ? 'bg-slate-900/50 text-slate-600 border border-slate-800/60 cursor-not-allowed opacity-60'
-                : compressorActive 
-                  ? 'bg-emerald-600/20 text-emerald-400 border border-emerald-500/55 font-bold cursor-pointer' 
+                : compressorActive
+                  ? 'bg-emerald-600/20 text-emerald-400 border border-emerald-500/55 font-bold cursor-pointer'
                   : 'bg-slate-800/40 text-slate-400 border border-slate-700/40 hover:bg-slate-800/80 font-medium cursor-pointer'
             }`}
             {...getDeviceHandlers('compressor')}
           >
-            <span className="font-mono text-[10px]">KOMPRESOR</span>
-            <span className={`w-2 h-2 rounded-full ${compressorActive ? 'bg-emerald-500 animate-pulse' : 'bg-slate-600'}`} />
+            <span className="font-mono">KOMPRESOR</span>
+            <span className={`w-1.5 h-1.5 rounded-full ${compressorActive ? 'bg-emerald-500 animate-pulse' : 'bg-slate-600'}`} />
           </button>
 
           {/* Vibrator Button */}
-          <button 
+          <button
             type="button"
             disabled={!isPowerOn}
-            className={`flex items-center justify-between p-1.5 rounded text-xs font-semibold select-none transition-colors duration-150 ${
+            className={`flex items-center gap-1.5 px-2 py-0.5 rounded text-[9.5px] font-semibold select-none transition-colors duration-150 ${
               !isPowerOn
                 ? 'bg-slate-900/50 text-slate-600 border border-slate-800/60 cursor-not-allowed opacity-60'
-                : vibratorActive 
-                  ? 'bg-emerald-600/20 text-emerald-400 border border-emerald-500/55 font-bold cursor-pointer' 
+                : vibratorActive
+                  ? 'bg-emerald-600/20 text-emerald-400 border border-emerald-500/55 font-bold cursor-pointer'
                   : 'bg-slate-800/40 text-slate-400 border border-slate-700/40 hover:bg-slate-800/80 font-medium cursor-pointer'
             }`}
             {...getDeviceHandlers('vibrator')}
           >
-            <span className="font-mono text-[10px]">VIBRATOR</span>
-            <span className={`w-2 h-2 rounded-full ${vibratorActive ? 'bg-emerald-500 animate-pulse' : 'bg-slate-600'}`} />
+            <span className="font-mono">VIBRATOR</span>
+            <span className={`w-1.5 h-1.5 rounded-full ${vibratorActive ? 'bg-emerald-500 animate-pulse' : 'bg-slate-600'}`} />
           </button>
 
           {/* Klakson Button */}
-          <button 
+          <button
             type="button"
             disabled={!isPowerOn}
-            className={`flex items-center justify-between p-1.5 rounded text-xs font-semibold select-none transition-colors duration-150 ${
+            className={`flex items-center gap-1.5 px-2 py-0.5 rounded text-[9.5px] font-semibold select-none transition-colors duration-150 ${
               !isPowerOn
                 ? 'bg-slate-900/50 text-slate-600 border border-slate-800/60 cursor-not-allowed opacity-60'
                 : getDeviceStatus('klakson')
-                  ? 'bg-amber-600/20 text-amber-400 border border-amber-500/55 font-bold cursor-pointer' 
+                  ? 'bg-amber-600/20 text-amber-400 border border-amber-500/55 font-bold cursor-pointer'
                   : 'bg-slate-800/40 text-slate-400 border border-slate-700/40 hover:bg-slate-800/80 font-medium cursor-pointer'
             }`}
             {...getDeviceHandlers('klakson')}
           >
-            <span className="font-mono text-[10px]">KLAKSON</span>
-            <span className={`w-2 h-2 rounded-full ${getDeviceStatus('klakson') ? 'bg-amber-500 animate-pulse' : 'bg-slate-600'}`} />
+            <span className="font-mono">KLAKSON</span>
+            <span className={`w-1.5 h-1.5 rounded-full ${getDeviceStatus('klakson') ? 'bg-amber-500 animate-pulse' : 'bg-slate-600'}`} />
           </button>
         </div>
       )}
@@ -5029,15 +5138,6 @@ const PrintTicketModal = ({
   );
 };
 
-function escapePrintHtml(str: any): string {
-  return String(str ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
 function formatPrintoutSlump(raw?: string | number | null): string {
   const s = String(raw ?? '').trim();
   if (!s) return '12 ± 2 cm';
@@ -5081,7 +5181,6 @@ interface TopCompanyHeaderProps {
   isLogoutLocked?: boolean;
   onFillSiloClick: () => void;
   onMimicClick: () => void;
-  onStickyNoteClick?: () => void;
   onAdminClick: () => void;
 }
 
@@ -5101,7 +5200,6 @@ const TopCompanyHeader = ({
   isLogoutLocked = false,
   onFillSiloClick,
   onMimicClick,
-  onStickyNoteClick,
   onAdminClick,
 }: TopCompanyHeaderProps) => {
   return (
@@ -5227,19 +5325,6 @@ const TopCompanyHeader = ({
           <Sliders size={10} className="text-cyan-400" />
           <span>Panel Mimic</span>
         </button>
-
-        {/* Sticky Note Admin Produksi */}
-        {onStickyNoteClick && (
-          <button
-            type="button"
-            onClick={onStickyNoteClick}
-            className="bg-amber-950/75 hover:bg-amber-900/90 border border-amber-500/40 rounded-full px-2.5 h-7 flex items-center gap-1.5 text-[10px] text-amber-200 cursor-pointer transition-colors uppercase font-bold whitespace-nowrap"
-            title="Buka Sticky Note Admin Produksi (Pelanggan & Lokasi BP1-BP3)"
-          >
-            <StickyNote size={10} className="text-amber-400" />
-            <span>Admin Note</span>
-          </button>
-        )}
 
         {/* Pilih Tema Tampilan HMI (1 klik langsung ganti, tanpa perlu login Admin) */}
         <ThemeSwitcherButton />
@@ -5370,7 +5455,7 @@ export default function App() {
     return fresh;
   };
 
-  const currentViewRef = useRef<'portal' | 'hmi' | 'admin-login' | 'admin-dashboard' | 'tablet' | 'mimic' | 'admin-note'>('portal');
+  const currentViewRef = useRef<'portal' | 'hmi' | 'admin-login' | 'admin-dashboard' | 'mimic'>('portal');
   const relayActuatorSnapshotRef = useRef({
     activeSiloSemen: "Silo 1",
     mixerShaftActive: false,
@@ -6940,7 +7025,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (currentView === 'tablet' || currentView === 'mimic' || currentView === 'admin-note') return;
+    if (currentView === 'mimic') return;
 
     // Auto-buka 4 COM port PCI Express DB9 (GSC SGW-3015s) saat Electron desktop siap
     scaleIndicatorService.autoConnectFromSavedSettingsOnce();
@@ -7295,19 +7380,9 @@ export default function App() {
   }, [isDone]);
 
   const [isMimicOverlayOpen, setIsMimicOverlayOpen] = useState(false);
-  const [isStickyNoteOpen, setIsStickyNoteOpen] = useState(false);
 
   // Admin Login and Session state
-  const [currentView, setCurrentView] = useState<'portal' | 'hmi' | 'admin-login' | 'admin-dashboard' | 'tablet' | 'mimic' | 'admin-note'>(() => {
-    const isAdminNotePath =
-      window.location.pathname.includes('/admin-note') ||
-      window.location.hash.includes('admin-note') ||
-      window.location.search.includes('view=admin-note');
-
-    if (isAdminNotePath) {
-      return 'admin-note';
-    }
-
+  const [currentView, setCurrentView] = useState<'portal' | 'hmi' | 'admin-login' | 'admin-dashboard' | 'mimic'>(() => {
     const isMimicPath =
       window.location.pathname.includes('/mimic') ||
       window.location.hash.includes('mimic') ||
@@ -7317,16 +7392,6 @@ export default function App() {
       return 'mimic';
     }
 
-    const isTabletPath = 
-      window.location.pathname.includes('/tablet') || 
-      window.location.hash.includes('tablet') || 
-      window.location.search.includes('view=tablet') ||
-      window.location.port === '3001';
-      
-    if (isTabletPath) {
-      return 'tablet';
-    }
-
     const savedUserStr = localStorage.getItem("batching_plant_active_user");
     if (savedUserStr) {
       try {
@@ -7334,8 +7399,6 @@ export default function App() {
         const role = u.jabatan?.toUpperCase() || "";
         if (role === "OPERATOR") {
           return 'hmi';
-        } else if (role === "ADMIN PRODUKSI") {
-          return 'admin-note';
         } else if (["ADMIN", "DIREKTUR", "SUPERVISOR", "LOGISTIK"].includes(role)) {
           localStorage.setItem('admin_session', 'true');
           return 'admin-dashboard';
@@ -7379,18 +7442,6 @@ export default function App() {
   // Guard system to enforce strict view-access-control (No bypass possible)
   useEffect(() => {
     const checkAccess = () => {
-      const isAdminNotePath =
-        window.location.pathname.includes('/admin-note') ||
-        window.location.hash.includes('admin-note') ||
-        window.location.search.includes('view=admin-note');
-
-      if (isAdminNotePath) {
-        if (currentView !== 'admin-note') {
-          setCurrentView('admin-note');
-        }
-        return;
-      }
-
       const isMimicPath =
         window.location.pathname.includes('/mimic') ||
         window.location.hash.includes('mimic') ||
@@ -7399,19 +7450,6 @@ export default function App() {
       if (isMimicPath) {
         if (currentView !== 'mimic') {
           setCurrentView('mimic');
-        }
-        return;
-      }
-
-      const isTabletPath = 
-        window.location.pathname.includes('/tablet') || 
-        window.location.hash.includes('tablet') || 
-        window.location.search.includes('view=tablet') ||
-        window.location.port === '3001';
-        
-      if (isTabletPath) {
-        if (currentView !== 'tablet') {
-          setCurrentView('tablet');
         }
         return;
       }
@@ -7430,10 +7468,6 @@ export default function App() {
         if (role === "OPERATOR") {
           if (currentView !== 'hmi') {
             setCurrentView('hmi');
-          }
-        } else if (role === "ADMIN PRODUKSI") {
-          if (currentView !== 'admin-note') {
-            setCurrentView('admin-note');
           }
         } else if (["ADMIN", "DIREKTUR", "SUPERVISOR", "LOGISTIK"].includes(role)) {
           if (currentView !== 'admin-dashboard') {
@@ -8831,7 +8865,7 @@ export default function App() {
   };
 
   flushRelaysToSerialRef.current = (updateLeds = false) => {
-    if (currentViewRef.current === 'tablet' || currentViewRef.current === 'mimic' || currentViewRef.current === 'admin-note') return;
+    if (currentViewRef.current === 'mimic') return;
     const { pinStatesMap, states } = computeRelayPinStates();
     if (updateLeds) {
       setActivePins(pinStatesMap);
@@ -9241,6 +9275,7 @@ export default function App() {
   const manualPeakSemenRef = useRef<number>(0);
   const manualPeakAirRef = useRef<number>(0);
   const manualLogSavedRef = useRef<boolean>(false);
+  const autoLogSavedRef = useRef<boolean>(false);
 
   // Ever-opened gates/buttons trackers during manual session
   const wasPasir1EverOpenedRef = useRef<boolean>(false);
@@ -11221,6 +11256,7 @@ export default function App() {
     accumBatu2Ref.current = 0;
     accumSemenRef.current = 0;
     accumAirRef.current = 0;
+    autoLogSavedRef.current = false;
 
     weighedBatchNosRef.current = {
       pasir: 1,
@@ -12136,9 +12172,13 @@ export default function App() {
   };
 
   const stopBatch = () => {
-    const wasManual = (isRunningRef.current || isRunning) && !isAutoRef.current;
+    const wasRunningNow = isRunningRef.current || isRunning;
+    const wasManual = wasRunningNow && !isAutoRef.current;
+    const wasAuto = wasRunningNow && isAutoRef.current;
     if (wasManual) {
       saveManualLog();
+    } else if (wasAuto) {
+      saveAutoStoppedLog();
     }
     activeTopupVolumeRef.current = 0;
     setActiveTopupVolume(0);
@@ -19981,7 +20021,296 @@ export default function App() {
     ]);
   };
 
+  const saveAutoStoppedLog = (): boolean => {
+    if (autoLogSavedRef.current) return false;
+
+    // 1. Akumulasi material yang sudah tuntas di-discharge pada siklus / tahap sebelumnya
+    const baseP1 = Math.max(0, accumPasir1Ref.current);
+    const baseP2 = Math.max(0, accumPasir2Ref.current);
+    const baseB1 = Math.max(0, accumBatu1Ref.current);
+    const baseB2 = Math.max(0, accumBatu2Ref.current);
+    const baseS = Math.max(0, accumSemenRef.current);
+    const baseA = Math.max(0, accumAirRef.current);
+
+    // 2. Hitung porsi material pada pass aktif saat ini yang SUDAH di-discharge (tidak menghitung yang masih tertahan di hopper timbang)
+    const pCycle = autoMaterialCyclesRef.current.pasir;
+    const bCycle = autoMaterialCyclesRef.current.batu;
+    const pPhase = hopperDischargeStatesRef.current.pasir?.phase;
+    const bPhase = hopperDischargeStatesRef.current.batu?.phase;
+    const sPhase = hopperDischargeStatesRef.current.semen?.phase;
+    const aPhase = hopperDischargeStatesRef.current.air?.phase;
+
+    let addP1 = 0;
+    let addP2 = 0;
+    const curP1 = Math.max(0, actualPasir1Ref.current);
+    const curP2 = Math.max(0, actualPasir2Ref.current);
+    const curPTot = curP1 + curP2;
+    if (curPTot > 0) {
+      const pDone = pPhase === 'done' || pPhase === 'checking_remaining';
+      const pMidDump =
+        passDumpedRef.current.pasir ||
+        pCycle.status === 'DUMPING' ||
+        pCycle.status === 'WAITING_ZERO' ||
+        pCycle.status === 'CHECKING_REMAINING_TARGET' ||
+        pPhase === 'draining' ||
+        pPhase === 'clearing' ||
+        pPhase === 'closing' ||
+        pPhase === 'waiting_door_closed' ||
+        pPhase === 'waiting_scale_zero';
+      if (pDone) {
+        addP1 = curP1;
+        addP2 = curP2;
+      } else if (pMidDump) {
+        const curScaleP = Math.max(0, Number(scalesRef.current.pasir?.actual) || 0);
+        const remP = curScaleP <= EMPTY_THRESHOLD_PASIR ? 0 : curScaleP;
+        const startWeightP = Math.max(curPTot, pCycle.weightBeforeDump || 0);
+        const dumpedP = Math.max(0, startWeightP - remP);
+        const ratioP = startWeightP > 0 ? Math.max(0, Math.min(1, dumpedP / startWeightP)) : 0;
+        addP1 = curP1 * ratioP;
+        addP2 = curP2 * ratioP;
+      }
+    }
+
+    let addB1 = 0;
+    let addB2 = 0;
+    const curB1 = Math.max(0, actualBatu1Ref.current);
+    const curB2 = Math.max(0, actualBatu2Ref.current);
+    const curBTot = curB1 + curB2;
+    if (curBTot > 0) {
+      const bDone = bPhase === 'done' || bPhase === 'checking_remaining';
+      const bMidDump =
+        passDumpedRef.current.batu ||
+        bCycle.status === 'DUMPING' ||
+        bCycle.status === 'WAITING_ZERO' ||
+        bCycle.status === 'CHECKING_REMAINING_TARGET' ||
+        bPhase === 'draining' ||
+        bPhase === 'clearing' ||
+        bPhase === 'closing' ||
+        bPhase === 'waiting_door_closed' ||
+        bPhase === 'waiting_scale_zero';
+      if (bDone) {
+        addB1 = curB1;
+        addB2 = curB2;
+      } else if (bMidDump) {
+        const curScaleB = Math.max(0, Number(scalesRef.current.batu?.actual) || 0);
+        const remB = curScaleB <= EMPTY_THRESHOLD_BATU ? 0 : curScaleB;
+        const startWeightB = Math.max(curBTot, bCycle.weightBeforeDump || 0);
+        const dumpedB = Math.max(0, startWeightB - remB);
+        const ratioB = startWeightB > 0 ? Math.max(0, Math.min(1, dumpedB / startWeightB)) : 0;
+        addB1 = curB1 * ratioB;
+        addB2 = curB2 * ratioB;
+      }
+    }
+
+    let addS = 0;
+    const curS = Math.max(0, actualSemenRef.current);
+    if (curS > 0) {
+      const sDone = sPhase === 'done' || sPhase === 'clearing' || sPhase === 'closing';
+      const sMidDump = passDumpedRef.current.semen || sPhase === 'draining';
+      if (sDone) {
+        addS = curS;
+      } else if (sMidDump) {
+        const curScaleS = Math.max(0, Number(scalesRef.current.semen?.actual) || 0);
+        const remS = curScaleS <= EMPTY_THRESHOLD_SEMEN ? 0 : curScaleS;
+        addS = Math.max(0, curS - remS);
+      }
+    }
+
+    let addA = 0;
+    const curA = Math.max(0, actualAirRef.current);
+    if (curA > 0) {
+      const aDone = aPhase === 'done' || aPhase === 'clearing' || aPhase === 'closing';
+      const aMidDump = passDumpedRef.current.air || aPhase === 'draining';
+      if (aDone) {
+        addA = curA;
+      } else if (aMidDump) {
+        const curScaleA = Math.max(0, Number(scalesRef.current.air?.actual) || 0);
+        const remA = curScaleA <= EMPTY_THRESHOLD_AIR ? 0 : curScaleA;
+        addA = Math.max(0, curA - remA);
+      }
+    }
+
+    const physActP1 = Math.round((baseP1 + addP1) * 10) / 10;
+    const physActP2 = Math.round((baseP2 + addP2) * 10) / 10;
+    const physActB1 = Math.round((baseB1 + addB1) * 10) / 10;
+    const physActB2 = Math.round((baseB2 + addB2) * 10) / 10;
+    const physActS = Math.round((baseS + addS) * 10) / 10;
+    const physActA = Math.round((baseA + addA) * 10) / 10;
+    const totalPhysDischarged = physActP1 + physActP2 + physActB1 + physActB2 + physActS + physActA;
+
+    if (totalPhysDischarged <= 0) {
+      setRelayLogs(prev => [
+        {
+          id: 'STOP-AUTO-EMPTY-' + Math.random().toString(36).substring(7).toUpperCase(),
+          timestamp: new Date(),
+          message: '[AUTO STOP] Produksi dihentikan sebelum ada material yang di-discharge — tidak ada tiket dicetak.',
+          type: 'info',
+        },
+        ...prev,
+      ]);
+      return false;
+    }
+
+    autoLogSavedRef.current = true;
+
+    // Hitung jumlah siklus & volume yang sudah ter-discharge
+    const hasMultiStageInCurrentCycle =
+      (pCycle?.accumulatedDumped || 0) > 0 ||
+      (bCycle?.accumulatedDumped || 0) > 0 ||
+      (multiStageRef.current?.semen?.dischargedTotal || 0) > 0 ||
+      (multiStageRef.current?.air?.dischargedTotal || 0) > 0;
+    const hasCurrentCycleDischarged =
+      (addP1 + addP2 + addB1 + addB2 + addS + addA) > 0 ||
+      hasMultiStageInCurrentCycle ||
+      passDumpedRef.current.pasir ||
+      passDumpedRef.current.batu ||
+      passDumpedRef.current.semen ||
+      passDumpedRef.current.air;
+
+    const totalPlannedCycles = Math.max(1, totalCyclesRef.current || activeMixingCount || 1);
+    const physicalOrderVol = Math.max(0.1, Number(activeVolumeRef.current || activeVolume || 1));
+    const volPerMix =
+      volumePerBatchRef.current ||
+      volumePerBatch ||
+      parseFloat((physicalOrderVol / totalPlannedCycles).toFixed(2));
+    const completedPrevCycles = Math.max(
+      currentBatchRef.current,
+      Math.max(0, (weighingCycleRef.current || 1) - 1)
+    );
+    const dischargedCycles = Math.min(
+      totalPlannedCycles,
+      Math.max(1, completedPrevCycles + (hasCurrentCycleDischarged ? 1 : 0))
+    );
+    const physicalDischargedVol =
+      dischargedCycles >= totalPlannedCycles
+        ? physicalOrderVol
+        : parseFloat(Math.min(physicalOrderVol, dischargedCycles * volPerMix).toFixed(2));
+
+    const topupVol = Math.max(0, Number(activeTopupVolumeRef.current) || 0);
+    const recordedVolume = parseFloat((physicalDischargedVol + topupVol).toFixed(2));
+    const topupJmf = computePureJmfTargets(selectedRecipe, topupVol);
+
+    const jmfAggStopLog = resolveRecipeAggregateTargets(selectedRecipe);
+    const recP1 = jmfAggStopLog.pasir1;
+    const recP2 = jmfAggStopLog.pasir2;
+    const recB1 = jmfAggStopLog.batu1;
+    const recB2 = jmfAggStopLog.batu2;
+
+    const physTargets =
+      dischargedCycles >= totalPlannedCycles && orderTotalTargetsRef.current
+        ? orderTotalTargetsRef.current
+        : selectedRecipe
+          ? computeFullTargetsForCycle(selectedRecipe, physicalDischargedVol)
+          : {
+              pasir: Math.round((recP1 + recP2) * physicalDischargedVol * 10) / 10,
+              batu: Math.round((recB1 + recB2) * physicalDischargedVol * 10) / 10,
+              semen: Math.round(400 * physicalDischargedVol * 10) / 10,
+              air: Math.round(180 * physicalDischargedVol * 10) / 10,
+              pasir1: Math.round(recP1 * physicalDischargedVol * 10) / 10,
+              pasir2: Math.round(recP2 * physicalDischargedVol * 10) / 10,
+              batu1: Math.round(recB1 * physicalDischargedVol * 10) / 10,
+              batu2: Math.round(recB2 * physicalDischargedVol * 10) / 10,
+            };
+
+    const targetPasir = Math.round((physTargets.pasir + topupJmf.pasir) * 10) / 10;
+    const targetPasir1 = Math.round((physTargets.pasir1 + topupJmf.pasir1) * 10) / 10;
+    const targetPasir2 = Math.round((physTargets.pasir2 + topupJmf.pasir2) * 10) / 10;
+    const targetBatu = Math.round((physTargets.batu + topupJmf.batu) * 10) / 10;
+    const targetBatu1 = Math.round((physTargets.batu1 + topupJmf.batu1) * 10) / 10;
+    const targetBatu2 = Math.round((physTargets.batu2 + topupJmf.batu2) * 10) / 10;
+    const targetSemen = Math.round((physTargets.semen + topupJmf.semen) * 10) / 10;
+    const targetAir = Math.round((physTargets.air + topupJmf.air) * 10) / 10;
+
+    const actP1 = Math.round((physActP1 + topupJmf.pasir1) * 10) / 10;
+    const actP2 = Math.round((physActP2 + topupJmf.pasir2) * 10) / 10;
+    const actB1 = Math.round((physActB1 + topupJmf.batu1) * 10) / 10;
+    const actB2 = Math.round((physActB2 + topupJmf.batu2) * 10) / 10;
+    const actS = Math.round((physActS + topupJmf.semen) * 10) / 10;
+    const actA = Math.round((physActA + topupJmf.air) * 10) / 10;
+
+    // Bersihkan accumulator agar tidak terhitung ulang
+    actualPasir1Ref.current = 0;
+    actualPasir2Ref.current = 0;
+    actualBatu1Ref.current = 0;
+    actualBatu2Ref.current = 0;
+    actualSemenRef.current = 0;
+    actualAirRef.current = 0;
+    accumPasir1Ref.current = 0;
+    accumPasir2Ref.current = 0;
+    accumBatu1Ref.current = 0;
+    accumBatu2Ref.current = 0;
+    accumSemenRef.current = 0;
+    accumAirRef.current = 0;
+    activeTopupVolumeRef.current = 0;
+    setActiveTopupVolume(0);
+
+    const stoppedLog: BatchLog = {
+      id: batchIdRef.current || batchId || Math.random().toString(36).substring(7).toUpperCase(),
+      timestamp: new Date(),
+      recipeName: normalizeMutuName(selectedRecipe?.name) || "K300",
+      data: {
+        pasir: targetPasir,
+        batu: targetBatu,
+        semen: targetSemen,
+        air: targetAir
+      },
+      targets: {
+        pasir1: Math.round(targetPasir1 * 10) / 10,
+        pasir2: Math.round(targetPasir2 * 10) / 10,
+        batu1: Math.round(targetBatu1 * 10) / 10,
+        batu2: Math.round(targetBatu2 * 10) / 10,
+        semen: Math.round(targetSemen * 10) / 10,
+        air: Math.round(targetAir * 10) / 10
+      },
+      actuals: {
+        pasir1: actP1,
+        pasir2: actP2,
+        batu1: actB1,
+        batu2: actB2,
+        semen: actS,
+        air: actA
+      },
+      status: 'sukses',
+      volume: recordedVolume,
+      mixingCycles: dischargedCycles,
+      slump: activeSlump,
+      siloSemen: activeSiloSemen,
+      mixingTime: activeMixingTime,
+      pelanggan: activePelangganRef.current,
+      lokasi: activeLokasiRef.current,
+      noKendaraan: activeNoKendaraanRef.current,
+      sopir: activeSopirRef.current,
+      productionMode: 'AUTO',
+      startTime: autoStartTime || new Date(Date.now() - (activeMixingTime * 1000)).toLocaleTimeString('id-ID'),
+      endTime: new Date().toLocaleTimeString('id-ID'),
+      operatorName: getLoggedInOperatorName(),
+      quarryPasir1: quarryPasir1Ref.current,
+      quarryPasir2: quarryPasir2Ref.current,
+      quarryBatu1: quarryBatu1Ref.current,
+      quarryBatu2: quarryBatu2Ref.current
+    };
+
+    setLogs(prev => [stoppedLog, ...prev].slice(0, 200));
+    triggerBatchPrintout(stoppedLog);
+    triggerHmiToast(
+      `AUTO Stop — Tiket dicetak (${recordedVolume} m³) • Pasir: ${actP1 + actP2} kg, Batu: ${actB1 + actB2} kg, Semen: ${actS} kg, Air: ${actA} L`
+    );
+
+    setRelayLogs(prev => [
+      {
+        id: 'STOP-AUTO-REC-' + Math.random().toString(36).substring(7).toUpperCase(),
+        timestamp: new Date(),
+        message: `[AUTO STOP • CETAK TIKET] Material ter-discharge (${dischargedCycles}x mixing / ${recordedVolume} m³) — PS1: ${actP1} kg, PS2: ${actP2} kg | BT1: ${actB1} kg, BT2: ${actB2} kg | SM: ${actS} kg | AIR: ${actA} L`,
+        type: 'done'
+      },
+      ...prev
+    ]);
+    return true;
+  };
+
   const saveLog = () => {
+    if (autoLogSavedRef.current) return;
+    autoLogSavedRef.current = true;
     // Accumulate the final active cycle's actuals before saving
     accumPasir1Ref.current += actualPasir1Ref.current;
     accumPasir2Ref.current += actualPasir2Ref.current;
@@ -20217,8 +20546,8 @@ export default function App() {
 
   // Keep incoming message handler updated on every render to ensure it has the latest React scope
   incomingMessageHandlerRef.current = (rawMsg: string) => {
-    // Only the main HMI view acts as state authority; tablet/mimic/admin-note views never attach this listener.
-    if (currentView === 'tablet' || currentView === 'mimic' || currentView === 'admin-note') {
+    // Only the main HMI view acts as state authority; mimic view never attaches this listener.
+    if (currentView === 'mimic') {
       return;
     }
 
@@ -20369,7 +20698,7 @@ export default function App() {
 
   // 1. Connection Manager (Setup once on mount, keep persistently alive)
   useEffect(() => {
-    if (currentView === 'tablet' || currentView === 'mimic' || currentView === 'admin-note') return;
+    if (currentView === 'mimic') return;
     const channel = new BroadcastChannel('remote_tablet_sync');
     tabletChannelRef.current = channel;
 
@@ -20454,7 +20783,7 @@ export default function App() {
 
   // 2. Realtime Broadcaster (Fires lightweight transmissions on device/sensor status updates)
   useEffect(() => {
-    if (currentView === 'tablet' || currentView === 'mimic' || currentView === 'admin-note') return;
+    if (currentView === 'mimic') return;
     sendRealtimeStateSync();
   }, [
     gatePasir1SiloOpen,
@@ -20674,15 +21003,6 @@ export default function App() {
     );
   };
 
-  const handleOpenStickyNote = (options?: { minimizeMainWindow?: boolean }) => {
-    const api = (window as any).electronAPI;
-    if (api?.openAdminStickyWindow) {
-      api.openAdminStickyWindow(options || {});
-    } else {
-      setIsStickyNoteOpen((prev) => !prev);
-    }
-  };
-
   if (currentView === 'admin-dashboard') {
     return (
       <>
@@ -20741,7 +21061,6 @@ export default function App() {
           setDriverBtnPressed={setDriverBtnPressed}
           airPressure={airPressure}
           localLiveMirrorPayload={buildCurrentLiveMirrorPayload()}
-          onOpenStickyNote={() => handleOpenStickyNote()}
           onLogout={() => {
             localStorage.removeItem('admin_session');
             localStorage.removeItem('batching_plant_active_user');
@@ -20749,12 +21068,6 @@ export default function App() {
             setCurrentView('portal');
           }}
         />
-        {isStickyNoteOpen && (
-          <AdminProduksiStickyNote
-            isStandaloneWindow={false}
-            onClose={() => setIsStickyNoteOpen(false)}
-          />
-        )}
         {activePrintLog && (
           <PrintTicketModal
             log={activePrintLog}
@@ -20771,35 +21084,8 @@ export default function App() {
     );
   }
 
-  if (currentView === 'admin-note') {
-    const isDedicatedQueryWindow =
-      window.location.pathname.includes('/admin-note') ||
-      window.location.hash.includes('admin-note') ||
-      window.location.search.includes('view=admin-note');
-
-    return (
-      <AdminProduksiStickyNote
-        isStandaloneWindow={true}
-        onLogout={
-          isDedicatedQueryWindow
-            ? undefined
-            : () => {
-                localStorage.removeItem('admin_session');
-                localStorage.removeItem('batching_plant_active_user');
-                window.dispatchEvent(new Event("active_user_session_sync"));
-                setCurrentView('portal');
-              }
-        }
-      />
-    );
-  }
-
   if (currentView === 'mimic') {
     return <MimicControlPanel />;
-  }
-
-  if (currentView === 'tablet') {
-    return <TabletPage />;
   }
 
   // Unified SCADA & ERP Central Portal Security Gate
@@ -20812,12 +21098,6 @@ export default function App() {
           const role = matchedUser.jabatan?.toUpperCase() || "";
           if (role === "OPERATOR") {
             setCurrentView('hmi');
-          } else if (role === "ADMIN PRODUKSI") {
-            setCurrentView('admin-note');
-            const api = (window as any).electronAPI;
-            if (api?.openAdminStickyWindow) {
-              api.openAdminStickyWindow({ minimizeMainWindow: true });
-            }
           } else {
             setCurrentView('admin-dashboard');
           }
@@ -21448,7 +21728,6 @@ export default function App() {
             setIsMimicOverlayOpen(true);
           }
         }}
-        onStickyNoteClick={isPlantOperator ? undefined : () => handleOpenStickyNote()}
         onAdminClick={() => setIsHmiAdminOpen(true)}
       />
 
@@ -23856,6 +24135,7 @@ export default function App() {
                   setMoistureControl={setMoistureControl}
                   pasirMoisture={pasirMoisture}
                   batuMoisture={batuMoisture}
+                  airAdjustment={airAdjustment}
                   onMoistureClick={() => setIsMoistureOpen(true)}
                   quarryAggregate={quarryAggregate}
                   setQuarryAggregate={setQuarryAggregate}
@@ -23873,6 +24153,7 @@ export default function App() {
                   currentBatch={currentBatch}
                   targetBatch={targetBatch}
                   activeVolume={activeVolume}
+                  activeTopupVolume={activeTopupVolume}
                   siloWeights={siloWeights}
                   jumlahSilo={jumlahSilo}
                   gatePasirSiloOpen={gatePasirSiloOpen}
@@ -24372,13 +24653,6 @@ export default function App() {
         accept="image/*" 
         className="hidden" 
       />
-
-      {isStickyNoteOpen && (
-        <AdminProduksiStickyNote
-          isStandaloneWindow={false}
-          onClose={() => setIsStickyNoteOpen(false)}
-        />
-      )}
 
       {renderElectronSerialModal()}
     </div>

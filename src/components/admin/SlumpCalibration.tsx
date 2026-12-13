@@ -1,5 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from "react";
-import { motion, AnimatePresence } from "motion/react";
+import React, { useState, useEffect, useMemo } from "react";
 import { 
   Gauge, 
   Settings2, 
@@ -14,10 +13,8 @@ import {
   Check, 
   AlertTriangle, 
   RefreshCw,
-  Edit2,
   ChevronDown,
   ChevronRight,
-  HelpCircle,
   EyeOff,
   Eye
 } from "lucide-react";

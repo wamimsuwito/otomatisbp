@@ -7,20 +7,11 @@ import {
   Building,
   Truck,
   Layers,
-  Thermometer,
-  Percent,
-  CheckCircle,
   Eye,
   FileText,
-  Clock,
-  Compass,
   AlertOctagon,
-  RefreshCw,
-  Search,
   Filter,
-  Check,
-  MapPin,
-  Calendar
+  MapPin
 } from "lucide-react";
 
 interface DirectorDashboardProps {

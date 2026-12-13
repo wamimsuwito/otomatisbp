@@ -83,7 +83,7 @@ export function getSavedArduinoSerialConfig(): { port: string; baudRate: number 
 function isSecondarySlaveWindow(): boolean {
   if (typeof window === "undefined") return false;
   const loc = `${window.location.pathname} ${window.location.hash} ${window.location.search}`.toLowerCase();
-  return loc.includes("mimic") || loc.includes("tablet") || loc.includes("admin-note");
+  return loc.includes("mimic");
 }
 
 function getElectronApi(): any {

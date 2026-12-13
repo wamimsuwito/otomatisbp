@@ -4,16 +4,12 @@ import {
   Search, 
   Trash2, 
   Edit2, 
-  Plus, 
   Save, 
-  X, 
   Undo, 
   Check, 
   AlertTriangle, 
   Sparkles, 
-  TrendingUp, 
   Calendar,
-  FileSpreadsheet,
   ArrowUpDown,
   AlertCircle
 } from "lucide-react";

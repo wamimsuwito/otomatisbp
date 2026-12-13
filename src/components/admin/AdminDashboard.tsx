@@ -12,7 +12,6 @@ import { JobMixFormula } from "./JobMixFormula";
 import { UserManagement } from "./UserManagement";
 import { DatabaseProduksi } from "./DatabaseProduksi";
 import { PrintTiket } from "./PrintTiket";
-import { RemoteTablet } from "./RemoteTablet";
 import { DirectorDashboard } from "../director/DirectorDashboard";
 import { TanpaOperator } from "./TanpaOperator";
 import { DriverArmadaManagement } from "./DriverArmadaManagement";
@@ -23,29 +22,18 @@ import { TelegramBotConfig } from "./TelegramBotConfig";
 import { LaporanHarian } from "./LaporanHarian";
 import { LiveMirroringWall } from "./LiveMirroringWall";
 import { LiveMirrorPayload } from "../../lib/cloudMonitoring";
-import { getSyncStats, savePlantIdentity, getPlantIdentity, queueForCloudSync } from "../../lib/syncService";
+import { savePlantIdentity } from "../../lib/syncService";
 import {
-  BookOpen,
   Layout,
   Settings,
-  Cpu,
-  Tv,
-  Users2,
   AlertOctagon,
-  FileCheck,
-  Zap,
-  Clock,
   Wrench,
   Compass,
-  Database,
   Globe,
-  Cloud,
-  Laptop,
   Building2,
   Save,
   CheckCircle2,
   Scale,
-  StickyNote,
   KeyRound
 } from "lucide-react";
 
@@ -148,7 +136,6 @@ interface AdminDashboardProps {
   airPressure?: number;
   system2WeighingMethod?: 'kumulatif' | 'independen';
   setSystem2WeighingMethod?: React.Dispatch<React.SetStateAction<'kumulatif' | 'independen'>>;
-  onOpenStickyNote?: () => void;
   localLiveMirrorPayload?: LiveMirrorPayload | null;
 }
 
@@ -206,7 +193,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   driverBtnPressed = false,
   setDriverBtnPressed,
   airPressure = 0.0,
-  onOpenStickyNote,
   localLiveMirrorPayload = null
 }) => {
   const [activeMenu, setActiveMenu] = useState(() => {
@@ -234,14 +220,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [capacitySavedMsg, setCapacitySavedMsg] = useState<string | null>(null);
   const [companySavedMsg, setCompanySavedMsg] = useState<string | null>(null);
   const [plantIdentitySavedMsg, setPlantIdentitySavedMsg] = useState<string | null>(null);
-  const [cloudSyncSavedMsg, setCloudSyncSavedMsg] = useState<string | null>(null);
-  const [isSyncingSimulated, setIsSyncingSimulated] = useState(false);
-  const [syncHistoryLogs, setSyncHistoryLogs] = useState<string[]>(() => {
-    return [
-      `[${new Date().toLocaleTimeString()}] SISTEM INS-INITIALIZED. Menunggu sinkronisasi data pertama.`,
-      `[${new Date().toLocaleTimeString()}] DATABASE LOKAL AKTIF: Mengantre data offline.`
-    ];
-  });
 
   // Draft states for Setting -> Tipe Sistem & Hopper
   const defaultGates: FlowControlGatesConfig = {
@@ -513,7 +491,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       ].includes(menuName);
     }
     if (role === "SUPERVISOR") {
-      return ["Dashboard", "Mirroring Cabang", "Database Produksi", "Laporan Harian", "Print Tiket", "Pengaturan Alert"].includes(menuName);
+      return ["Dashboard", "Mirroring Cabang", "Database Produksi", "Laporan Harian", "Print Tiket"].includes(menuName);
     }
     if (role === "LOGISTIK") {
       return ["Dashboard", "Mirroring Cabang", "Database Produksi", "Laporan Harian", "Setting", "Joging Material"].includes(menuName);
@@ -1912,10 +1890,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         setTimeout(() => {
                           setPlantIdentitySavedMsg((curr) => (curr === msg ? null : curr));
                         }, 4000);
-                        setSyncHistoryLogs(prev => [
-                          `[${new Date().toLocaleTimeString()}] IDENTITAS DIPERBARUI -> ID: ${plantIdState}, Lokasi: ${plantNameState}`,
-                          ...prev
-                        ]);
                       }}
                       className="w-full flex items-center justify-center gap-2 bg-[#00ffd0]/10 hover:bg-[#00ffd0]/20 border border-[#00ffd0]/30 hover:border-[#00ffd0] text-[#00ffd0] font-sans font-black text-[10px] tracking-widest uppercase py-3 rounded transition-all cursor-pointer shadow-[0_0_8px_rgba(0,255,208,0.1)] hover:shadow-[0_0_15px_rgba(0,255,208,0.3)]"
                     >
@@ -1949,47 +1923,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             <div className="mt-6 bg-[#0c1220] border-t border-slate-850/50 pt-4 flex justify-between text-[8px] font-mono text-slate-500 uppercase select-none shrink-0">
               <span>SINKRONISASI ASINKRON: PEMBUNGKUS MULTI-PLANT AUTOMATIC INTEGRATED CONCRETE</span>
               <span>VERSI SISTEM: SCADA v2.4a-CLOUD</span>
-            </div>
-          </div>
-        );
-
-      case "Remote Tablet":
-        return (
-          <RemoteTablet />
-        );
-
-      case "Sticky Note Pelanggan":
-        return (
-          <div className="flex-1 bg-[#0b1329]/80 border border-[#1e293b]/70 rounded-[6px] p-6 flex flex-col justify-between overflow-y-auto scrollbar-thin">
-            <div className="space-y-5 max-w-2xl">
-              <div className="flex items-center gap-2.5 text-amber-300">
-                <StickyNote size={20} />
-                <h4 className="text-sm font-sans font-black tracking-widest uppercase">
-                  STICKY NOTE ADMIN PRODUKSI (BP1 · BP2 · BP3)
-                </h4>
-              </div>
-              <p className="text-[11px] font-sans text-slate-300 leading-relaxed">
-                Jendela kecil mengambang (Always-on-Top) khusus Admin Produksi untuk mengisi nama <strong>Pelanggan</strong> dan <strong>Lokasi</strong> pada batch yang sedang berjalan di BP1, BP2, maupun BP3 secara real-time, tanpa mengganggu pekerjaan di aplikasi lain.
-              </p>
-              <div className="bg-[#070b13] border border-slate-800 rounded-[6px] p-4 space-y-2 text-[11px] text-slate-300">
-                <div className="font-bold text-cyan-300 uppercase text-[10px]">Alur Kerja Otomatis:</div>
-                <ul className="list-disc pl-4 space-y-1 text-slate-400">
-                  <li>Setiap ada produksi aktif yang belum diisi Pelanggan &amp; Lokasi, kartu plant akan tampil otomatis dengan status <span className="text-amber-300 font-bold">BELUM LENGKAP</span>.</li>
-                  <li>Data yang disimpan sebelum mixing selesai langsung masuk ke database batch dan hasil printout tiket.</li>
-                  <li>Setelah diisi, status berubah menjadi <span className="text-emerald-300 font-bold">KOMPLIT</span> dan tetap tampil di layar sampai ada produksi baru di plant tersebut.</li>
-                  <li>Login khusus Admin Produksi tersedia melalui akun NIK <span className="font-mono text-white font-bold">12007</span> (PIN default <span className="font-mono text-white font-bold">prod</span>).</li>
-                </ul>
-              </div>
-              <div>
-                <button
-                  type="button"
-                  onClick={() => onOpenStickyNote?.()}
-                  className="px-4 py-2.5 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 font-sans font-black text-[11px] tracking-wider uppercase flex items-center gap-2 cursor-pointer transition-colors whitespace-nowrap"
-                >
-                  <StickyNote size={15} />
-                  <span>Buka Sticky Note Mengambang Sekarang</span>
-                </button>
-              </div>
             </div>
           </div>
         );
@@ -2030,17 +1963,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         </div>
 
         <div className="flex items-center gap-2">
-          {onOpenStickyNote && (
-            <button
-              type="button"
-              onClick={onOpenStickyNote}
-              className="px-2.5 py-1 rounded-[4px] bg-amber-950/70 hover:bg-amber-900/80 border border-amber-500/40 text-amber-200 font-sans font-bold text-[10px] uppercase flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0"
-              title="Buka Sticky Note Admin Produksi Mengambang"
-            >
-              <StickyNote size={12} className="text-amber-400" />
-              <span>Sticky Note BP1-BP3</span>
-            </button>
-          )}
           <button
             type="button"
             onClick={() => window.dispatchEvent(new Event("open_license_manager"))}

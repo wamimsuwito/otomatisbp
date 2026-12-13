@@ -12,10 +12,8 @@ import {
   Database,
   Printer,
   Gauge,
-  BellRing,
   Building,
   LogOut,
-  Tablet,
   Globe,
   Truck,
   Layers,
@@ -23,7 +21,6 @@ import {
   UserX,
   Scale,
   Building2,
-  StickyNote,
   ArrowLeftRight,
   Send,
   FileSpreadsheet,
@@ -79,13 +76,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
       { id: "Laporan Harian", label: "Laporan Harian", icon: FileSpreadsheet },
       { id: "Print Tiket", label: "Print Tiket", icon: Printer },
       { id: "Kalibrasi Slump", label: "Kalibrasi Slump", icon: Gauge },
-      { id: "Pengaturan Alert", label: "Pengaturan Alert", icon: BellRing },
       { id: "Pengaturan Perusahaan", label: "Pengaturan Perusahaan", icon: Building },
       { id: "Pengaturan Plant", label: "Pengaturan Plant & Sync", icon: Globe },
       { id: "Mirroring Cabang", label: "Mirroring Cabang (Live)", icon: Monitor },
-      { id: "Remote Tablet", label: "Remote Tablet", icon: Tablet },
       { id: "Bot Telegram", label: "Bot Telegram", icon: Send },
-      { id: "Sticky Note Pelanggan", label: "Sticky Note Pelanggan", icon: StickyNote },
       { id: "Tanpa Operator", label: "Tanpa Operator", icon: UserX }
     ];
   };

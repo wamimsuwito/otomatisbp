@@ -1,16 +1,12 @@
 import React, { useState, useEffect } from "react";
 import { 
   Truck, 
-  Settings, 
   Activity, 
   Gauge, 
   AlertTriangle, 
   CheckCircle2, 
   UserMinus, 
-  RefreshCw, 
-  Wifi,
   Square,
-  Play,
   Save
 } from "lucide-react";
 

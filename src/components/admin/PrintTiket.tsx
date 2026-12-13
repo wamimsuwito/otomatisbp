@@ -2,15 +2,9 @@ import React, { useState } from "react";
 import {
   Search,
   Printer,
-  Calendar,
   User,
   Truck,
   MapPin,
-  Check,
-  AlertCircle,
-  FileText,
-  Clock,
-  Download,
   Info
 } from "lucide-react";
 import { buildHalfA4DotMatrixTicketHtml } from "../../lib/ticketPrintTemplate";

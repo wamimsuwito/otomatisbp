@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import { motion, AnimatePresence } from "motion/react";
-import { ShieldCheck, AlertTriangle, X, ShieldAlert, KeyRound, User } from "lucide-react";
+import { ShieldCheck, X, ShieldAlert, KeyRound, User } from "lucide-react";
 
 interface LoginModalProps {
   onSuccess: () => void;
