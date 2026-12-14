@@ -8,6 +8,8 @@
  * serta membaca telemetri sensor & tombol fisik panel operator secara real-time.
  */
 
+import { IS_DEMO_MODE } from "./demoMode";
+
 export type SerialStatus = "DISCONNECTED" | "CONNECTING" | "CONNECTED" | "ERROR" | "RECONNECTING";
 export type TelemetryCallback = (data: any) => void;
 
@@ -162,6 +164,10 @@ class WebSerialManager {
     const saved = getSavedArduinoSerialConfig();
     this.activePortName = saved.port;
     this.activeBaudRate = saved.baudRate;
+
+    if (IS_DEMO_MODE) {
+      return;
+    }
 
     this.registerPhysicalUSBListeners();
     void this.initTransportAndAutoConnect();
@@ -398,6 +404,9 @@ class WebSerialManager {
    * Membuka koneksi ke Arduino Mega 2560 (Prioritas Native COM50 di Electron, fallback Web Serial di browser)
    */
   public async connect(baudRate?: number, preferredPortName?: string): Promise<boolean> {
+    if (IS_DEMO_MODE) {
+      return false;
+    }
     const saved = getSavedArduinoSerialConfig();
     const targetPort = (preferredPortName && preferredPortName.trim()) || saved.port || DEFAULT_ARDUINO_COM_PORT;
     const targetBaud = baudRate || saved.baudRate || DEFAULT_ARDUINO_BAUD_RATE;

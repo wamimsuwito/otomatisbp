@@ -4,8 +4,8 @@
 // - bpCodeFull : kolom "Kode Unit BP (Badge & Tiket)" (localStorage: batching_plant_code)
 // - bpLabel    : 4 karakter terakhir dari bpCodeFull (contoh: "PKU-BP#1" -> "BP#1")
 
-export const DEFAULT_FIREBASE_PROJECT_ID = "gen-lang-client-0934043564";
-export const DEFAULT_FIREBASE_DATABASE_ID = "ai-studio-android-monitori-e2d568e6-908b-4edc-9c62-638d6115f9c2";
+export const DEFAULT_FIREBASE_PROJECT_ID = "farika-batching-plant-3adc0";
+export const DEFAULT_FIREBASE_DATABASE_ID = "(default)";
 
 export const LIVE_MIRRORING_CONFIG_KEY = "live_mirroring_config_v1";
 export const LIVE_MIRRORING_CONFIG_EVENT = "live_mirroring_config_updated";
@@ -106,6 +106,7 @@ export interface PlantCloudSnapshot {
   bpFullName: string;
   productionDate: string; // YYYY-MM-DD (Asia/Jakarta WIB)
   todayVolumeM3: number;
+  currentMixingVolumeM3: number;
   todayBatchCount: number;
   currentConcreteGrade: string;
   status: "ACTIVE" | "IDLE";
@@ -133,6 +134,7 @@ export interface CloudSyncStatus {
     bpLabel?: string;
     productionDate?: string;
     todayVolumeM3?: number;
+    currentMixingVolumeM3?: number;
     todayBatchCount?: number;
     status?: string;
   } | null;
@@ -273,6 +275,7 @@ export function buildPlantCloudSnapshot(params: {
   isRunning: boolean;
   isPaused?: boolean;
   currentConcreteGrade?: string;
+  currentMixingVolumeM3?: number;
   siloWeights?: number[];
   jumlahSilo?: number;
   liveMirrorPayload?: LiveMirrorPayload;
@@ -284,6 +287,11 @@ export function buildPlantCloudSnapshot(params: {
   const bpLabel = formatShortBpLabel(rawBpCode);
   const { productionDate, todayVolumeM3, todayBatchCount } = computeTodayProductionSummary(params.logs);
   const isActive = Boolean(params.isRunning && !params.isPaused);
+  const rawMixingVol = Number(params.currentMixingVolumeM3);
+  const currentMixingVolumeM3 =
+    isActive && Number.isFinite(rawMixingVol) && rawMixingVol > 0
+      ? Math.round(rawMixingVol * 100) / 100
+      : 0;
   const branchSeg = sanitizeDocIdSegment(rawBranch, "CABANG");
   const codeSeg = sanitizeDocIdSegment(rawBpCode, "BP1");
   const docId = `${branchSeg}__${codeSeg}`;
@@ -375,6 +383,7 @@ export function buildPlantCloudSnapshot(params: {
     bpFullName: rawBpFullName,
     productionDate,
     todayVolumeM3,
+    currentMixingVolumeM3,
     todayBatchCount,
     currentConcreteGrade: isActive ? String(params.currentConcreteGrade || "").trim() : "",
     status: isActive ? "ACTIVE" : "IDLE",
@@ -478,6 +487,7 @@ export interface CloudLivePlantDoc {
   bpFullName: string;
   productionDate: string;
   todayVolumeM3: number;
+  currentMixingVolumeM3?: number;
   todayBatchCount: number;
   currentConcreteGrade: string;
   status: "ACTIVE" | "IDLE";

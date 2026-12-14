@@ -456,7 +456,7 @@ export const CloudSyncPanel: React.FC<CloudSyncPanelProps> = ({
                 value={serviceAccountPaste}
                 onChange={(e) => setServiceAccountPaste(e.target.value)}
                 rows={4}
-                placeholder='Tempel seluruh isi JSON Service Account di sini: { "type": "service_account", "project_id": "gen-lang-client-0934043564", ... }'
+                placeholder='Tempel seluruh isi JSON Service Account di sini: { "type": "service_account", "project_id": "farika-batching-plant-3adc0", ... }'
                 className="w-full bg-[#030712] border border-slate-700 focus:border-cyan-500 text-emerald-300 p-2 rounded text-[9.5px] font-mono outline-none resize-y"
               />
               <p className="text-[8px] font-mono text-slate-500 leading-relaxed">

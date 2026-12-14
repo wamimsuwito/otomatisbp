@@ -10,6 +10,8 @@
  *    pita tinta tampak gelap, tajam, dan mudah dibaca di lembar asli maupun tembusan karbon.
  */
 
+import { IS_DEMO_MODE } from './demoMode';
+
 export interface TicketPrintOptions {
   companyLogo?: string;
   companyName: string;
@@ -17,6 +19,7 @@ export interface TicketPrintOptions {
   batchingPlantCode: string;
   activeOperatorName?: string;
   isReprint?: boolean;
+  isDemo?: boolean;
 }
 
 function escapePrintHtml(str: any): string {
@@ -145,13 +148,19 @@ export function buildHalfA4DotMatrixTicketHtml(log: any, opts: TicketPrintOption
     ? `<img src="${escapePrintHtml(opts.companyLogo)}" class="logo-img" alt="Logo" />`
     : `<div class="logo-box">PT FARIKA<br>RIAU<br>PERKASA</div>`;
 
-  const docTitle = opts.isReprint
-    ? `SALINAN BUKTI TIMBANG (${escapePrintHtml(opts.batchingPlantCode)})`
-    : `BUKTI TIMBANG (${escapePrintHtml(opts.batchingPlantCode)})`;
+  const isDemoTicket = opts.isDemo ?? IS_DEMO_MODE;
 
-  const footerNote = opts.isReprint
-    ? `Dokumen dicetak ulang otomatis oleh sistem | Waktu Cetak Ulang: ${escapePrintHtml(printTime)}`
-    : `Dokumen ini dibuat secara otomatis oleh sistem | Waktu Cetak: ${escapePrintHtml(printTime)}`;
+  const docTitle = isDemoTicket
+    ? `VERSI DEMO - BUKTI TIMBANG SIMULASI (${escapePrintHtml(opts.batchingPlantCode)})`
+    : opts.isReprint
+      ? `SALINAN BUKTI TIMBANG (${escapePrintHtml(opts.batchingPlantCode)})`
+      : `BUKTI TIMBANG (${escapePrintHtml(opts.batchingPlantCode)})`;
+
+  const footerNote = isDemoTicket
+    ? `*** VERSI DEMO - HANYA UNTUK SIMULASI - BUKAN TIKET RESMI *** | Waktu: ${escapePrintHtml(printTime)}`
+    : opts.isReprint
+      ? `Dokumen dicetak ulang otomatis oleh sistem | Waktu Cetak Ulang: ${escapePrintHtml(printTime)}`
+      : `Dokumen ini dibuat secara otomatis oleh sistem | Waktu Cetak: ${escapePrintHtml(printTime)}`;
 
   return `<!DOCTYPE html>
 <html lang="id">
@@ -393,9 +402,14 @@ export function buildHalfA4DotMatrixTicketHtml(log: any, opts: TicketPrintOption
         <strong>BP-${escapePrintHtml(opts.batchingPlantCode)}-${escapePrintHtml(log?.id || '000000')}</strong>
       </div>
     </div>
+    ${
+      isDemoTicket
+        ? `<div style="border:2px dashed #000000;padding:3px 6px;margin-top:4px;text-align:center;font-size:10px;font-weight:900;letter-spacing:0.6px;text-transform:uppercase;">*** VERSI DEMO — HANYA UNTUK SIMULASI — BUKAN SURAT JALAN / TIKET RESMI ***</div>`
+        : ''
+    }
     <div class="banner">
       <span class="banner-title">${docTitle}</span>
-      <span class="badge">${escapePrintHtml(modeLabel)}</span>
+      <span class="badge">${escapePrintHtml(isDemoTicket ? 'DEMO' : modeLabel)}</span>
     </div>
     <div class="meta-grid">
       <div>

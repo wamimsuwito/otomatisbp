@@ -1,4 +1,5 @@
 // Service & Command Parser untuk Bot Telegram Terintegrasi di Electron HMI
+import { IS_DEMO_MODE } from './demoMode';
 
 export interface TelegramWhitelistEntry {
   chatId: string;
@@ -251,6 +252,7 @@ export async function testTelegramBotConnection(token: string): Promise<{
 }
 
 export async function sendTelegramReply(chatId: string, text: string, isLocalSimulation?: boolean): Promise<boolean> {
+  if (IS_DEMO_MODE) return false;
   if (isLocalSimulation || !chatId || chatId === 'SIM_LOCAL') {
     window.dispatchEvent(
       new CustomEvent(LOCAL_LOG_EVENT, {

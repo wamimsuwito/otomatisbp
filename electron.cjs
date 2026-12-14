@@ -1938,8 +1938,8 @@ function setupArduinoNativeIpcHandlers() {
 //    Menulis langsung ke Firestore Named Database menggunakan Google OAuth2
 //    Service Account JWT (Node built-in crypto + https, tanpa dependency berat)
 // ============================================================================
-const DEFAULT_CLOUD_PROJECT_ID = 'gen-lang-client-0934043564';
-const DEFAULT_CLOUD_DATABASE_ID = 'ai-studio-android-monitori-e2d568e6-908b-4edc-9c62-638d6115f9c2';
+const DEFAULT_CLOUD_PROJECT_ID = 'farika-batching-plant-3adc0';
+const DEFAULT_CLOUD_DATABASE_ID = '(default)';
 const GOOGLE_OAUTH_TOKEN_HOST = 'oauth2.googleapis.com';
 const GOOGLE_OAUTH_TOKEN_PATH = '/token';
 const FIRESTORE_API_HOST = 'firestore.googleapis.com';
@@ -2347,6 +2347,11 @@ async function pushPlantSnapshotToFirestore(snapshot) {
   const todayBatchCount = Math.max(0, Math.floor(Number(snapshot?.todayBatchCount) || 0));
   const currentConcreteGrade = String(snapshot?.currentConcreteGrade || '').trim().slice(0, 60);
   const statusStr = snapshot?.status === 'ACTIVE' ? 'ACTIVE' : 'IDLE';
+  const rawMixingVol = Number(snapshot?.currentMixingVolumeM3);
+  const currentMixingVolumeM3 =
+    statusStr === 'ACTIVE' && Number.isFinite(rawMixingVol) && rawMixingVol > 0
+      ? Math.round(rawMixingVol * 100) / 100
+      : 0;
   const lastUpdatedMillis = Date.now();
 
   const branchSeg = sanitizeFirestoreDocSegment(branchName, 'CABANG');
@@ -2375,6 +2380,7 @@ async function pushPlantSnapshotToFirestore(snapshot) {
       bpFullName: { stringValue: bpFullName },
       productionDate: { stringValue: productionDate },
       todayVolumeM3: { doubleValue: todayVolumeM3 },
+      currentMixingVolumeM3: { doubleValue: currentMixingVolumeM3 },
       todayBatchCount: { integerValue: String(todayBatchCount) },
       currentConcreteGrade: { stringValue: currentConcreteGrade },
       status: { stringValue: statusStr },
@@ -2408,6 +2414,7 @@ async function pushPlantSnapshotToFirestore(snapshot) {
       bpLabel,
       productionDate,
       todayVolumeM3,
+      currentMixingVolumeM3,
       todayBatchCount,
       status: statusStr
     };
@@ -2612,6 +2619,7 @@ function setupCloudSyncIpcHandlers() {
           bpFullName,
           productionDate: String(f.productionDate?.stringValue || ''),
           todayVolumeM3: Number(f.todayVolumeM3?.doubleValue ?? f.todayVolumeM3?.integerValue ?? 0) || 0,
+          currentMixingVolumeM3: Number(f.currentMixingVolumeM3?.doubleValue ?? f.currentMixingVolumeM3?.integerValue ?? 0) || 0,
           todayBatchCount: Number(f.todayBatchCount?.integerValue ?? f.todayBatchCount?.doubleValue ?? 0) || 0,
           currentConcreteGrade: String(f.currentConcreteGrade?.stringValue || '').trim(),
           status: String(f.status?.stringValue || 'IDLE').toUpperCase() === 'ACTIVE' ? 'ACTIVE' : 'IDLE',

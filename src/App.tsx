@@ -44,7 +44,22 @@ import { QuarryAggregateModal } from "./components/QuarryAggregateModal";
 import { ThemeSwitcherButton } from "./components/ThemeSwitcherButton";
 import { webSerialService, SerialStatus, getSavedArduinoSerialConfig } from "./lib/webSerial";
 import { buildHalfA4DotMatrixTicketHtml } from "./lib/ticketPrintTemplate";
-import { scaleIndicatorService, ScaleChannel, ScaleChannelState } from "./lib/scaleIndicatorService";
+import {
+  scaleIndicatorService,
+  ScaleChannel,
+  ScaleChannelState,
+  AGGREGATE_SCALE_STEP_KG,
+  snapAggregateWeightKg,
+  ceilAggregateWeightKg,
+  quantizeScaleWeight,
+} from "./lib/scaleIndicatorService";
+import {
+  IS_DEMO_MODE,
+  DEMO_BANNER_PRIMARY,
+  DEMO_BANNER_SECONDARY,
+  DEMO_OPERATOR_USER,
+  DEFAULT_TRUCK_IMAGE_URL,
+} from "./lib/demoMode";
 import { loadRelayConfig } from "./components/admin/relay-config/ConfigState";
 import { queueForCloudSync } from "./lib/syncService";
 import {
@@ -3209,11 +3224,11 @@ const ScadaDiagram = ({
         <g 
           id="truck" 
           transform="translate(670, 484.5) scale(0.68)" 
-          onClick={onTruckClick}
-          className="cursor-pointer"
+          onClick={IS_DEMO_MODE ? undefined : onTruckClick}
+          className={IS_DEMO_MODE ? "" : "cursor-pointer"}
         >
           <image 
-            href={truckImage || "./truck.png"} 
+            href={truckImage || DEFAULT_TRUCK_IMAGE_URL} 
             x="-12.5" 
             y="-10" 
             width="245" 
@@ -4980,12 +4995,20 @@ const PrintTicketModal = ({
             </div>
           </div>
 
+          {IS_DEMO_MODE && (
+            <div className="mt-3 border-2 border-dashed border-amber-700 bg-amber-50 py-1.5 px-3 text-center rounded-[3px]">
+              <span className="text-[10.5px] font-mono font-black tracking-wider text-amber-950 uppercase">
+                *** VERSI DEMO — HANYA UNTUK SIMULASI — BUKAN SURAT JALAN / TIKET RESMI ***
+              </span>
+            </div>
+          )}
+
           <div className="my-4 bg-slate-100 border border-slate-200 py-1.5 text-center flex items-center justify-center gap-3.5 rounded-[3px]">
             <span className="text-slate-800 font-sans font-black tracking-widest text-[12.5px] uppercase">
-              BUKTI TIMBANG ({batchingPlantCode})
+              {IS_DEMO_MODE ? `VERSI DEMO - BUKTI TIMBANG SIMULASI (${batchingPlantCode})` : `BUKTI TIMBANG (${batchingPlantCode})`}
             </span>
             <span className="text-[9px] font-mono font-black text-white bg-slate-900 border border-slate-800 px-2 py-0.5 rounded leading-none">
-              {modeLabel}
+              {IS_DEMO_MODE ? 'DEMO' : modeLabel}
             </span>
           </div>
 
@@ -5231,82 +5254,96 @@ const TopCompanyHeader = ({
           <span>{batchingPlantName}</span>
         </div>
 
-        {/* Operation Mode Clickable Indicator: S = Simulasi, R = Real / Produksi Nyata */}
-        <button
-          type="button"
-          onClick={onToggleOperationMode}
-          title={
-            operationMode === 'PRODUKSI'
-              ? 'Mode Real / Produksi Nyata (R) — Klik untuk ganti ke Mode Simulasi (S)'
-              : 'Mode Simulasi (S) — Klik untuk ganti ke Mode Real / Produksi Nyata (R)'
-          }
-          className={`flex items-center justify-center gap-1.5 font-mono text-[11px] font-black min-w-[38px] px-2.5 h-7 rounded-full border uppercase select-none leading-none cursor-pointer transition-all active:scale-95 flex-nowrap ${
-            operationMode === 'PRODUKSI'
-              ? 'bg-emerald-950/90 hover:bg-emerald-900 text-emerald-300 border-emerald-500/50 shadow-[0_0_10px_rgba(16,185,129,0.25)]'
-              : 'bg-amber-950/90 hover:bg-amber-900 text-amber-300 border-amber-500/50 shadow-[0_0_10px_rgba(245,158,11,0.2)]'
-          }`}
-        >
-          <span className={`w-1.5 h-1.5 rounded-full ${operationMode === 'PRODUKSI' ? 'bg-emerald-400' : 'bg-amber-400'}`} />
-          <span>{operationMode === 'PRODUKSI' ? 'R' : 'S'}</span>
-        </button>
-
-        {/* Koneksi Kabel USB Kontroler */}
-        <button
-          type="button"
-          onClick={() => {
-            if (serialStatus === 'CONNECTED') {
-              webSerialService.disconnect();
-            } else {
-              const cfg = getSavedArduinoSerialConfig();
-              webSerialService.connect(cfg.baudRate, cfg.port);
+        {/* Operation Mode Clickable Indicator: S = Simulasi, R = Real / Produksi Nyata (terkunci SIMULASI di Versi Demo) */}
+        {IS_DEMO_MODE ? (
+          <div
+            title="Versi Demo — Terkunci pada Mode Simulasi"
+            className="flex items-center justify-center gap-1.5 font-mono text-[10px] font-black px-2.5 h-7 rounded-full border uppercase select-none leading-none bg-amber-950/90 text-amber-300 border-amber-500/60 shadow-[0_0_10px_rgba(245,158,11,0.2)] whitespace-nowrap"
+          >
+            <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
+            <span>DEMO SIMULASI</span>
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={onToggleOperationMode}
+            title={
+              operationMode === 'PRODUKSI'
+                ? 'Mode Real / Produksi Nyata (R) — Klik untuk ganti ke Mode Simulasi (S)'
+                : 'Mode Simulasi (S) — Klik untuk ganti ke Mode Real / Produksi Nyata (R)'
             }
-          }}
-          title={serialStatus === 'CONNECTED'
-            ? `Kontroler Terhubung via ${webSerialService.getActivePortName()} (Klik untuk memutus)`
-            : `Hubungkan Kabel USB Kontroler (${webSerialService.getActivePortName()}) agar 27 Relai bekerja nyata`}
-          className={`flex items-center gap-1.5 font-mono text-[9px] font-black px-2.5 h-7 rounded-full border uppercase cursor-pointer transition-all whitespace-nowrap ${
-            serialStatus === 'CONNECTED'
-              ? 'bg-emerald-950/85 hover:bg-emerald-900 text-emerald-300 border-emerald-500/50 shadow-[0_0_10px_rgba(16,185,129,0.25)]'
-              : serialStatus === 'CONNECTING' || serialStatus === 'RECONNECTING'
-                ? 'bg-amber-950/85 text-amber-300 border-amber-500/50 animate-pulse'
-                : 'bg-slate-900/90 hover:bg-amber-950/70 text-amber-300 border-amber-600/40'
-          }`}
-        >
-          <Usb size={11} className={serialStatus === 'CONNECTED' ? 'text-emerald-400' : 'text-amber-400'} />
-          <span>
-            {webSerialService.getActivePortName()}: {serialStatus === 'CONNECTED' ? 'ON' : serialStatus === 'CONNECTING' ? 'SYNC...' : serialStatus === 'RECONNECTING' ? 'RETRY' : 'CONNECT'}
-          </span>
-        </button>
+            className={`flex items-center justify-center gap-1.5 font-mono text-[11px] font-black min-w-[38px] px-2.5 h-7 rounded-full border uppercase select-none leading-none cursor-pointer transition-all active:scale-95 flex-nowrap ${
+              operationMode === 'PRODUKSI'
+                ? 'bg-emerald-950/90 hover:bg-emerald-900 text-emerald-300 border-emerald-500/50 shadow-[0_0_10px_rgba(16,185,129,0.25)]'
+                : 'bg-amber-950/90 hover:bg-amber-900 text-amber-300 border-amber-500/50 shadow-[0_0_10px_rgba(245,158,11,0.2)]'
+            }`}
+          >
+            <span className={`w-1.5 h-1.5 rounded-full ${operationMode === 'PRODUKSI' ? 'bg-emerald-400' : 'bg-amber-400'}`} />
+            <span>{operationMode === 'PRODUKSI' ? 'R' : 'S'}</span>
+          </button>
+        )}
 
-        {/* Operator Profile with Custom Logout Button */}
+        {/* Koneksi Kabel USB Kontroler (disembunyikan pada Versi Demo) */}
+        {!IS_DEMO_MODE && (
+          <button
+            type="button"
+            onClick={() => {
+              if (serialStatus === 'CONNECTED') {
+                webSerialService.disconnect();
+              } else {
+                const cfg = getSavedArduinoSerialConfig();
+                webSerialService.connect(cfg.baudRate, cfg.port);
+              }
+            }}
+            title={serialStatus === 'CONNECTED'
+              ? `Kontroler Terhubung via ${webSerialService.getActivePortName()} (Klik untuk memutus)`
+              : `Hubungkan Kabel USB Kontroler (${webSerialService.getActivePortName()}) agar 27 Relai bekerja nyata`}
+            className={`flex items-center gap-1.5 font-mono text-[9px] font-black px-2.5 h-7 rounded-full border uppercase cursor-pointer transition-all whitespace-nowrap ${
+              serialStatus === 'CONNECTED'
+                ? 'bg-emerald-950/85 hover:bg-emerald-900 text-emerald-300 border-emerald-500/50 shadow-[0_0_10px_rgba(16,185,129,0.25)]'
+                : serialStatus === 'CONNECTING' || serialStatus === 'RECONNECTING'
+                  ? 'bg-amber-950/85 text-amber-300 border-amber-500/50 animate-pulse'
+                  : 'bg-slate-900/90 hover:bg-amber-950/70 text-amber-300 border-amber-600/40'
+            }`}
+          >
+            <Usb size={11} className={serialStatus === 'CONNECTED' ? 'text-emerald-400' : 'text-amber-400'} />
+            <span>
+              {webSerialService.getActivePortName()}: {serialStatus === 'CONNECTED' ? 'ON' : serialStatus === 'CONNECTING' ? 'SYNC...' : serialStatus === 'RECONNECTING' ? 'RETRY' : 'CONNECT'}
+            </span>
+          </button>
+        )}
+
+        {/* Operator Profile with Custom Logout Button (tanpa Logout di Versi Demo) */}
         <div className="flex items-center gap-1.5 shrink-0 select-none">
           <div className="bg-[#1e293b]/70 border border-cyan-800/60 rounded-full px-3 h-7 flex items-center gap-1.5 text-[9.5px] text-slate-200 uppercase font-bold">
             <User size={10} className="text-[#00ffd0]" />
             <span>OP: {activeOperator?.nama || "Unknown"}</span>
           </div>
 
-          <button
-            type="button"
-            onClick={onLogoutClick}
-            aria-disabled={isLogoutLocked}
-            className={
-              isLogoutLocked
-                ? "bg-slate-900/80 border border-amber-500/45 rounded-full px-2.5 h-7 flex items-center gap-1.5 text-[9.5px] text-amber-300/80 transition-all font-sans font-black tracking-wide cursor-not-allowed uppercase opacity-80"
-                : "bg-rose-950/70 hover:bg-rose-900 border border-rose-800/80 rounded-full px-2.5 h-7 flex items-center gap-1.5 text-[9.5px] text-rose-300 hover:text-white transition-all font-sans font-black tracking-wide cursor-pointer uppercase shadow-[0_0_6px_rgba(239,68,68,0.1)] active:scale-95"
-            }
-            title={
-              isLogoutLocked
-                ? "Logout terkunci selama produksi berjalan / pause. Selesaikan atau hentikan produksi terlebih dahulu."
-                : "Logout Operator Session"
-            }
-          >
-            {isLogoutLocked ? (
-              <Lock size={10} className="text-amber-400" />
-            ) : (
-              <LogOut size={10} className="text-rose-400" />
-            )}
-            <span>{isLogoutLocked ? "LOGOUT (LOCKED)" : "LOGOUT"}</span>
-          </button>
+          {!IS_DEMO_MODE && (
+            <button
+              type="button"
+              onClick={onLogoutClick}
+              aria-disabled={isLogoutLocked}
+              className={
+                isLogoutLocked
+                  ? "bg-slate-900/80 border border-amber-500/45 rounded-full px-2.5 h-7 flex items-center gap-1.5 text-[9.5px] text-amber-300/80 transition-all font-sans font-black tracking-wide cursor-not-allowed uppercase opacity-80"
+                  : "bg-rose-950/70 hover:bg-rose-900 border border-rose-800/80 rounded-full px-2.5 h-7 flex items-center gap-1.5 text-[9.5px] text-rose-300 hover:text-white transition-all font-sans font-black tracking-wide cursor-pointer uppercase shadow-[0_0_6px_rgba(239,68,68,0.1)] active:scale-95"
+              }
+              title={
+                isLogoutLocked
+                  ? "Logout terkunci selama produksi berjalan / pause. Selesaikan atau hentikan produksi terlebih dahulu."
+                  : "Logout Operator Session"
+              }
+            >
+              {isLogoutLocked ? (
+                <Lock size={10} className="text-amber-400" />
+              ) : (
+                <LogOut size={10} className="text-rose-400" />
+              )}
+              <span>{isLogoutLocked ? "LOGOUT (LOCKED)" : "LOGOUT"}</span>
+            </button>
+          )}
         </div>
 
         {/* Isi Silo */}
@@ -5333,8 +5370,8 @@ const TopCompanyHeader = ({
         {/* Pilih Tema Tampilan HMI (1 klik langsung ganti, tanpa perlu login Admin) */}
         <ThemeSwitcherButton />
 
-        {/* Ikon kecil Setting Operator (akses terbatas ke Menu Admin) */}
-        {onOperatorSettingsClick && (
+        {/* Ikon kecil Setting Operator (akses terbatas ke Menu Admin — dinonaktifkan pada Versi Demo) */}
+        {!IS_DEMO_MODE && onOperatorSettingsClick && (
           <button
             type="button"
             onClick={onOperatorSettingsClick}
@@ -5398,15 +5435,17 @@ const TopCompanyHeader = ({
           </span>
         </div>
 
-        {/* Subtle industrial gears trigger button */}
-        <button
-          type="button"
-          onClick={onAdminClick}
-          className="p-1.5 hover:bg-slate-800/80 hover:text-cyan-400 border border-transparent hover:border-slate-700 rounded-full text-slate-500/60 transition-all cursor-pointer active:scale-95"
-          title="Akses Administrator HMI"
-        >
-          <Settings size={13} className="animate-spin" style={{ animationDuration: '8s' }} />
-        </button>
+        {/* Subtle industrial gears trigger button (dinonaktifkan pada Versi Demo) */}
+        {!IS_DEMO_MODE && (
+          <button
+            type="button"
+            onClick={onAdminClick}
+            className="p-1.5 hover:bg-slate-800/80 hover:text-cyan-400 border border-transparent hover:border-slate-700 rounded-full text-slate-500/60 transition-all cursor-pointer active:scale-95"
+            title="Akses Administrator HMI"
+          >
+            <Settings size={13} className="animate-spin" style={{ animationDuration: '8s' }} />
+          </button>
+        )}
       </div>
     </nav>
   );
@@ -5563,8 +5602,56 @@ export default function App() {
   const manualDumpSummaryRef = useRef<ManualDumpSummary>(manualDumpSummary);
   manualDumpSummaryRef.current = manualDumpSummary;
 
+  // Akumulator internal kontinu khusus simulasi timbangan Aggregate (Pasir & Batu)
+  // agar pembacaan naik/turun mulus per kelipatan 5 kg (0, 5, 10, 15, 20...) tanpa macet pada pulsa jogging kecil.
+  const simRawAggRef = useRef({ pasir: 0, batu: 0 });
+
+  const syncSimRawAgg = (mat: 'pasir' | 'batu', currentActual: number) => {
+    const raw = simRawAggRef.current[mat];
+    if (currentActual <= 0) {
+      simRawAggRef.current[mat] = 0;
+    } else if (Math.abs(snapAggregateWeightKg(raw) - currentActual) >= AGGREGATE_SCALE_STEP_KG) {
+      simRawAggRef.current[mat] = currentActual;
+    }
+    return simRawAggRef.current[mat];
+  };
+
+  const stepSimAggregateUp = (mat: 'pasir' | 'batu', currentActual: number, inc: number, targetCap: number): number => {
+    if (inc <= 0) return snapAggregateWeightKg(currentActual);
+    const capSnapped = ceilAggregateWeightKg(targetCap);
+    const baseRaw = syncSimRawAgg(mat, currentActual);
+    const nextRaw = Math.min(capSnapped, baseRaw + inc);
+    simRawAggRef.current[mat] = nextRaw;
+    if (nextRaw >= targetCap) {
+      simRawAggRef.current[mat] = capSnapped;
+      return capSnapped;
+    }
+    return snapAggregateWeightKg(nextRaw);
+  };
+
+  const stepSimAggregateDown = (mat: 'pasir' | 'batu', currentActual: number, dec: number): number => {
+    if (dec <= 0) return snapAggregateWeightKg(currentActual);
+    const baseRaw = syncSimRawAgg(mat, currentActual);
+    const nextRaw = Math.max(0, baseRaw - dec);
+    simRawAggRef.current[mat] = nextRaw;
+    return snapAggregateWeightKg(nextRaw);
+  };
+
   const setScalesSync = (updater: (prev: typeof INITIAL_SCALES) => typeof INITIAL_SCALES) => {
-    const next = updater(scalesRef.current);
+    let next = updater(scalesRef.current);
+
+    // Enforced division 5 kg untuk indikator Aggregate (Pasir & Batu) sesuai loadcell lapangan (0, 5, 10, 15, 20...)
+    const snappedPasir = snapAggregateWeightKg(next.pasir.actual);
+    const snappedBatu = snapAggregateWeightKg(next.batu.actual);
+    if (next.pasir.actual !== snappedPasir || next.batu.actual !== snappedBatu) {
+      next = {
+        ...next,
+        pasir: next.pasir.actual !== snappedPasir ? { ...next.pasir, actual: snappedPasir } : next.pasir,
+        batu: next.batu.actual !== snappedBatu ? { ...next.batu, actual: snappedBatu } : next.batu,
+      };
+    }
+    if (next.pasir.actual <= 0) simRawAggRef.current.pasir = 0;
+    if (next.batu.actual <= 0) simRawAggRef.current.batu = 0;
     
     // Capture peak scale data in manual / semi-auto mode to prevent 0 reading issues
     if (isRunningRef.current) {
@@ -5771,13 +5858,15 @@ export default function App() {
     // Append-only permanent archive (tidak pernah menimpa atau menghapus riwayat lama)
     void archiveCompletedBatches(logsWithPlant);
 
-    // Automated Cloud Queueing Layer
-    logsWithPlant.forEach(item => {
-      if (item.id && !queuedLogIdsRef.current.has(item.id)) {
-        queuedLogIdsRef.current.add(item.id);
-        queueForCloudSync("production", item);
-      }
-    });
+    // Automated Cloud Queueing Layer (nonaktif pada Versi Demo)
+    if (!IS_DEMO_MODE) {
+      logsWithPlant.forEach(item => {
+        if (item.id && !queuedLogIdsRef.current.has(item.id)) {
+          queuedLogIdsRef.current.add(item.id);
+          queueForCloudSync("production", item);
+        }
+      });
+    }
   }, [logs]);
 
   // Sinkronkan salinan Master Data ke folder arsip pilihan user setiap ada perubahan data master
@@ -6703,13 +6792,15 @@ export default function App() {
         localStorage.setItem('hmi_relay_logs', JSON.stringify(logsWithPlant));
       } catch {}
 
-      // Automated Cloud Queueing Layer
-      logsWithPlant.forEach(item => {
-        if (item.id && !queuedRelayIdsRef.current.has(item.id)) {
-          queuedRelayIdsRef.current.add(item.id);
-          queueForCloudSync("relay_log", item);
-        }
-      });
+      // Automated Cloud Queueing Layer (nonaktif pada Versi Demo)
+      if (!IS_DEMO_MODE) {
+        logsWithPlant.forEach(item => {
+          if (item.id && !queuedRelayIdsRef.current.has(item.id)) {
+            queuedRelayIdsRef.current.add(item.id);
+            queueForCloudSync("relay_log", item);
+          }
+        });
+      }
     }, 400);
     return () => window.clearTimeout(timer);
   }, [relayLogs]);
@@ -6996,12 +7087,24 @@ export default function App() {
   const [alarmMessage, setAlarmMessage] = useState<string | null>(null);
   const [configTrigger, setConfigTrigger] = useState(0);
 
-  // Setiap kali aplikasi terbuka (termasuk auto-start saat Windows booting), selalu mulai di mode Real / Produksi ("R")
-  const [operationMode, setOperationMode] = useState<'SIMULASI' | 'PRODUKSI'>('PRODUKSI');
+  // Setiap kali aplikasi terbuka (termasuk auto-start saat Windows booting), selalu mulai di mode Real / Produksi ("R"),
+  // kecuali pada Versi Demo yang selalu terkunci di mode SIMULASI ("S").
+  const [operationMode, setOperationMode] = useState<'SIMULASI' | 'PRODUKSI'>(
+    IS_DEMO_MODE ? 'SIMULASI' : 'PRODUKSI'
+  );
 
   const operationModeRef = useRef<'SIMULASI' | 'PRODUKSI'>(operationMode);
 
   useEffect(() => {
+    if (IS_DEMO_MODE) {
+      if (operationMode !== 'SIMULASI') {
+        setOperationMode('SIMULASI');
+        return;
+      }
+      operationModeRef.current = 'SIMULASI';
+      document.title = 'VERSI DEMO - Lisa Batch Plant HMI (Hanya Untuk Simulasi)';
+      return;
+    }
     operationModeRef.current = operationMode;
     localStorage.setItem('operation_mode', operationMode);
   }, [operationMode]);
@@ -7095,13 +7198,14 @@ export default function App() {
       lastTelemetryTimestampRef.current = evt.timestamp || Date.now();
 
       if (operationModeRef.current === 'PRODUKSI') {
+        const quantizedWeight = quantizeScaleWeight(targetCh, evt.weight);
         setScalesSync(prev => {
-          if (!prev[targetCh] || prev[targetCh].actual === evt.weight) return prev;
+          if (!prev[targetCh] || prev[targetCh].actual === quantizedWeight) return prev;
           return {
             ...prev,
             [targetCh]: {
               ...prev[targetCh],
-              actual: evt.weight,
+              actual: quantizedWeight,
             },
           };
         });
@@ -7423,6 +7527,10 @@ export default function App() {
       return 'mimic';
     }
 
+    if (IS_DEMO_MODE) {
+      return 'hmi';
+    }
+
     const savedUserStr = localStorage.getItem("batching_plant_active_user");
     if (savedUserStr) {
       try {
@@ -7441,6 +7549,9 @@ export default function App() {
 
   const [isOperatorLoginOpen, setIsOperatorLoginOpen] = useState(false);
   const [activeOperator, setActiveOperator] = useState<any>(() => {
+    if (IS_DEMO_MODE) {
+      return DEMO_OPERATOR_USER;
+    }
     const saved = localStorage.getItem("batching_plant_active_user");
     if (saved) {
       try {
@@ -7455,6 +7566,9 @@ export default function App() {
   const activeOperatorRef = useRef<any>(activeOperator);
   activeOperatorRef.current = activeOperator;
   const getLoggedInOperatorName = () => {
+    if (IS_DEMO_MODE) {
+      return DEMO_OPERATOR_USER.nama;
+    }
     if (activeOperatorRef.current?.nama) {
       return String(activeOperatorRef.current.nama).trim();
     }
@@ -7481,6 +7595,13 @@ export default function App() {
       if (isMimicPath) {
         if (currentView !== 'mimic') {
           setCurrentView('mimic');
+        }
+        return;
+      }
+
+      if (IS_DEMO_MODE) {
+        if (currentView !== 'hmi') {
+          setCurrentView('hmi');
         }
         return;
       }
@@ -7783,6 +7904,7 @@ export default function App() {
     };
   }, []);
   const [truckImage, setTruckImage] = useState<string | null>(() => {
+    if (IS_DEMO_MODE) return DEFAULT_TRUCK_IMAGE_URL;
     return localStorage.getItem('hmi_truck_image') || null;
   });
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -8267,7 +8389,9 @@ export default function App() {
   const [plantName, setPlantName] = useState<string>(() => localStorage.getItem('plant_name') || 'Pekanbaru');
   const [plantCompany, setPlantCompany] = useState<string>(() => localStorage.getItem('plant_company') || 'PT Farika Riau Perkasa');
   const [plantAddress, setPlantAddress] = useState<string>(() => localStorage.getItem('plant_address') || '');
-  const [plantRegistered, setPlantRegistered] = useState<boolean>(() => localStorage.getItem('plant_registered') === 'true');
+  const [plantRegistered, setPlantRegistered] = useState<boolean>(() =>
+    IS_DEMO_MODE ? true : localStorage.getItem('plant_registered') === 'true'
+  );
 
   // Sync state changes in administrative settings
   useEffect(() => {
@@ -8643,6 +8767,7 @@ export default function App() {
   const triggerCloudMonitoringPush = useRef<() => void>(() => {});
   triggerCloudMonitoringPush.current = () => {
     try {
+      if (IS_DEMO_MODE) return;
       if (typeof window === 'undefined') return;
       const viewParam = new URLSearchParams(window.location.search).get('view');
       if (viewParam) return; // Hanya Window 1 (Main HMI) yang mengirim ke Cloud agar tidak dobel
@@ -8657,6 +8782,7 @@ export default function App() {
         isRunning: cur.isRunning,
         isPaused: cur.isPaused,
         currentConcreteGrade: cur.recipeName,
+        currentMixingVolumeM3: cur.activeVolume,
         siloWeights: cur.siloWeights,
         jumlahSilo: cur.jumlahSilo,
         // Hanya sertakan liveMirrorPayload jika saklar ON (jika OFF, 0 byte ekstra)
@@ -8702,7 +8828,7 @@ export default function App() {
       triggerCloudMonitoringPush.current();
     }, 1500);
     return () => clearTimeout(timer);
-  }, [logs, isRunning, isPaused, plantName, batchingPlantCode, batchingPlantName, selectedRecipe?.name, siloWeights, jumlahSilo]);
+  }, [logs, isRunning, isPaused, activeVolume, plantName, batchingPlantCode, batchingPlantName, selectedRecipe?.name, siloWeights, jumlahSilo]);
 
   // Heartbeat berkala tiap 45 detik agar status ACTIVE/IDLE selalu segar di Android & otomatis reset jam 00:00 WIB
   useEffect(() => {
@@ -15057,7 +15183,7 @@ export default function App() {
         if (isPasirDosing) {
           const inc = (50.4 + Math.random() * 25.2) * 0.1; // +40% simulasi
           const limit = next.pasir.target > 0 ? next.pasir.target : (scaleCapacities.pasir || 5000);
-          next.pasir.actual = parseFloat(Math.min(limit, next.pasir.actual + inc).toFixed(1));
+          next.pasir.actual = stepSimAggregateUp('pasir', next.pasir.actual, inc, limit);
           next.pasir.isActive = true;
           if (next.pasir.actual >= limit && next.pasir.target > 0) next.pasir.isComplete = true;
           changed = true;
@@ -15073,7 +15199,7 @@ export default function App() {
         if (isBatuDosing) {
           const inc = (31.5 + Math.random() * 15.75) * 0.1; // +40% simulasi
           const limit = next.batu.target > 0 ? next.batu.target : (scaleCapacities.batu || 5000);
-          next.batu.actual = parseFloat(Math.min(limit, next.batu.actual + inc).toFixed(1));
+          next.batu.actual = stepSimAggregateUp('batu', next.batu.actual, inc, limit);
           next.batu.isActive = true;
           if (next.batu.actual >= limit && next.batu.target > 0) next.batu.isComplete = true;
           changed = true;
@@ -15154,7 +15280,7 @@ export default function App() {
           const decBatu = (189 + Math.random() * 126) * 0.1;
           const isSys2Seq = batchingPlantModeRef.current === 'SYSTEM_2';
           if ((gatePasirHopperOpen || gatePasir2HopperOpen) && !isPasirAuto) {
-            const nextPasirVal = parseFloat(Math.max(0, next.pasir.actual - decPasir).toFixed(1));
+            const nextPasirVal = stepSimAggregateDown('pasir', next.pasir.actual, decPasir);
             next.pasir.actual = nextPasirVal <= EMPTY_THRESHOLD_PASIR ? 0 : nextPasirVal;
             const shouldAdvanceSandSemi = next.pasir.actual === 0 && batchingModeRef.current === 'SEMI_AUTO' && multiStageRef.current && (
               !multiStageRef.current.pasir.isFinalStageForMat ||
@@ -15179,7 +15305,7 @@ export default function App() {
             changed = true;
           }
           if ((gateBatuHopperOpen || gateBatu2HopperOpen) && !isBatuAuto) {
-            const nextBatuVal = parseFloat(Math.max(0, next.batu.actual - decBatu).toFixed(1));
+            const nextBatuVal = stepSimAggregateDown('batu', next.batu.actual, decBatu);
             next.batu.actual = nextBatuVal <= EMPTY_THRESHOLD_BATU ? 0 : nextBatuVal;
             if (next.batu.actual === 0 && batchingModeRef.current === 'SEMI_AUTO' && multiStageRef.current && !multiStageRef.current.batu.isFinalStageForMat && next.batu.target > 0) {
               const adv = advanceMultiStageAfterDischarge(multiStageRef.current, scaleCapacitiesRef.current, batchingPlantModeRef.current, { pasir: false, batu: true, semen: false, air: false });
@@ -15544,7 +15670,9 @@ export default function App() {
                   
                   // Increment Sand weight smoothly
                   const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (25.2 + Math.random() * 18.9) * 0.1; // +40% simulasi pasir
-                  updated.pasir.actual = Math.min(pasirTarget, updated.pasir.actual + inc);
+                  if (inc > 0) {
+                    updated.pasir.actual = stepSimAggregateUp('pasir', updated.pasir.actual, inc, pasirTarget);
+                  }
                   
                   if (updated.pasir.actual >= pasirTarget) {
                     updated.pasir.isComplete = true;
@@ -15586,7 +15714,9 @@ export default function App() {
                       const predP1 = stepFastFeedPrediction('pasir1', updated.pasir.actual, 0, pasir1Target, fastLimit_pasir1, pasir1Tol, isPasirJogActive);
                       const pasir1Cutoff = !isPasirJogActive ? predP1.effectiveNoJogCutoff : pasir1Target;
                       const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (75.6 + Math.random() * 37.8) * 0.1;
-                      updated.pasir.actual = Math.min(pasir1Cutoff, updated.pasir.actual + inc);
+                      if (inc > 0) {
+                        updated.pasir.actual = stepSimAggregateUp('pasir', updated.pasir.actual, inc, pasir1Cutoff);
+                      }
 
                       if (!isPasirJogActive) {
                         if (updated.pasir.actual >= pasir1Cutoff) {
@@ -15683,7 +15813,9 @@ export default function App() {
                       setGatePasir2SiloOpen(false);
 
                       const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (25.2 + Math.random() * 18.9) * 0.1;
-                      updated.pasir.actual = Math.min(pasir1Target, updated.pasir.actual + inc);
+                      if (inc > 0) {
+                        updated.pasir.actual = stepSimAggregateUp('pasir', updated.pasir.actual, inc, pasir1Target);
+                      }
 
                       jogState_pasir1.timer += 100;
                       if (jogState_pasir1.timer >= pasir1Trig.onTimeSec * 1000 || updated.pasir.actual >= pasir1Target) {
@@ -15749,7 +15881,9 @@ export default function App() {
                       const predP2 = stepFastFeedPrediction('pasir2', updated.pasir.actual, pasir1Target, pasirTarget, fastLimit_pasir2, pasir2Tol, isPasirJogActive);
                       const pasir2Cutoff = !isPasirJogActive ? predP2.effectiveNoJogCutoff : pasirTarget;
                       const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (75.6 + Math.random() * 37.8) * 0.1;
-                      updated.pasir.actual = Math.min(pasir2Cutoff, updated.pasir.actual + inc);
+                      if (inc > 0) {
+                        updated.pasir.actual = stepSimAggregateUp('pasir', updated.pasir.actual, inc, pasir2Cutoff);
+                      }
 
                       if (!isPasirJogActive) {
                         if (updated.pasir.actual >= pasir2Cutoff) {
@@ -15842,7 +15976,9 @@ export default function App() {
                       setGatePasir2SiloOpen(true);
 
                       const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (25.2 + Math.random() * 18.9) * 0.1;
-                      updated.pasir.actual = Math.min(pasirTarget, updated.pasir.actual + inc);
+                      if (inc > 0) {
+                        updated.pasir.actual = stepSimAggregateUp('pasir', updated.pasir.actual, inc, pasirTarget);
+                      }
 
                       jogState_pasir2.timer += 100;
                       if (jogState_pasir2.timer >= pasir2Trig.onTimeSec * 1000 || updated.pasir.actual >= pasirTarget) {
@@ -15958,7 +16094,9 @@ export default function App() {
                   
                   // Increment Stone weight smoothly
                   const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (15.75 + Math.random() * 9.45) * 0.1; // +40% simulasi batu
-                  updated.batu.actual = Math.min(batuTarget, updated.batu.actual + inc);
+                  if (inc > 0) {
+                    updated.batu.actual = stepSimAggregateUp('batu', updated.batu.actual, inc, batuTarget);
+                  }
                   
                   if (updated.batu.actual >= batuTarget) {
                     updated.batu.isComplete = true;
@@ -16000,7 +16138,9 @@ export default function App() {
                         const predB1 = stepFastFeedPrediction('batu1', updated.batu.actual, 0, batu1Target, fastLimit_batu1, batu1Tol, isBatuJogActive);
                         const batu1Cutoff = !isBatuJogActive ? predB1.effectiveNoJogCutoff : batu1Target;
                         const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (47.25 + Math.random() * 25.2) * 0.1;
-                        updated.batu.actual = Math.min(batu1Cutoff, updated.batu.actual + inc);
+                        if (inc > 0) {
+                          updated.batu.actual = stepSimAggregateUp('batu', updated.batu.actual, inc, batu1Cutoff);
+                        }
 
                         if (!isBatuJogActive) {
                           if (updated.batu.actual >= batu1Cutoff) {
@@ -16097,7 +16237,9 @@ export default function App() {
                         setGateBatu2SiloOpen(false);
 
                         const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (15.75 + Math.random() * 9.45) * 0.1;
-                        updated.batu.actual = Math.min(batu1Target, updated.batu.actual + inc);
+                        if (inc > 0) {
+                          updated.batu.actual = stepSimAggregateUp('batu', updated.batu.actual, inc, batu1Target);
+                        }
 
                         jogState_batu1.timer += 100;
                         if (jogState_batu1.timer >= batu1Trig.onTimeSec * 1000 || updated.batu.actual >= batu1Target) {
@@ -16163,7 +16305,9 @@ export default function App() {
                         const predB2 = stepFastFeedPrediction('batu2', updated.batu.actual, batu1Target, batuTarget, fastLimit_batu2, batu2Tol, isBatuJogActive);
                         const batu2Cutoff = !isBatuJogActive ? predB2.effectiveNoJogCutoff : batuTarget;
                         const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (47.25 + Math.random() * 25.2) * 0.1;
-                        updated.batu.actual = Math.min(batu2Cutoff, updated.batu.actual + inc);
+                        if (inc > 0) {
+                          updated.batu.actual = stepSimAggregateUp('batu', updated.batu.actual, inc, batu2Cutoff);
+                        }
 
                         if (!isBatuJogActive) {
                           if (updated.batu.actual >= batu2Cutoff) {
@@ -16256,7 +16400,9 @@ export default function App() {
                         setGateBatu2SiloOpen(true);
 
                         const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (15.75 + Math.random() * 9.45) * 0.1;
-                        updated.batu.actual = Math.min(batuTarget, updated.batu.actual + inc);
+                        if (inc > 0) {
+                          updated.batu.actual = stepSimAggregateUp('batu', updated.batu.actual, inc, batuTarget);
+                        }
 
                         jogState_batu2.timer += 100;
                         if (jogState_batu2.timer >= batu2Trig.onTimeSec * 1000 || updated.batu.actual >= batuTarget) {
@@ -17321,7 +17467,7 @@ export default function App() {
                         const simDrainMult = operationModeRef.current === 'PRODUKSI' ? 1 : 4.2;
                         const drainPasir = Math.min(prev.pasir.actual, (37.5 + Math.random() * 22.5) * 0.1 * simDrainMult);
                         if (operationModeRef.current !== 'PRODUKSI') {
-                          next.pasir.actual = Math.max(0, next.pasir.actual - drainPasir);
+                          next.pasir.actual = stepSimAggregateDown('pasir', prev.pasir.actual, drainPasir);
                         }
                         if (drainPasir > 0) {
                           aggregateTransitQueueRef.current.push({ amount: drainPasir, ticksNeeded: 45 });
@@ -17420,7 +17566,7 @@ export default function App() {
                         const simDrainMult = operationModeRef.current === 'PRODUKSI' ? 1 : 4.2;
                         const drainBatu = Math.min(prev.batu.actual, (45 + Math.random() * 30) * 0.1 * simDrainMult);
                         if (operationModeRef.current !== 'PRODUKSI') {
-                          next.batu.actual = Math.max(0, next.batu.actual - drainBatu);
+                          next.batu.actual = stepSimAggregateDown('batu', prev.batu.actual, drainBatu);
                         }
                         if (drainBatu > 0) {
                           aggregateTransitQueueRef.current.push({ amount: drainBatu, ticksNeeded: 32 });
@@ -17516,7 +17662,7 @@ export default function App() {
                     const simDrainMult = operationModeRef.current === 'PRODUKSI' ? 1 : 4.2;
                     const drainPasir = Math.min(prev.pasir.actual, (37.5 + Math.random() * 22.5) * 0.1 * simDrainMult);
                     if (operationModeRef.current !== 'PRODUKSI') {
-                      next.pasir.actual = Math.max(0, next.pasir.actual - drainPasir);
+                      next.pasir.actual = stepSimAggregateDown('pasir', prev.pasir.actual, drainPasir);
                     }
                     if (drainPasir > 0) {
                       aggregateTransitQueueRef.current.push({ amount: drainPasir, ticksNeeded: 45 });
@@ -17554,7 +17700,7 @@ export default function App() {
                     const simDrainMult = operationModeRef.current === 'PRODUKSI' ? 1 : 4.2;
                     const drainBatu = Math.min(prev.batu.actual, (45 + Math.random() * 30) * 0.1 * simDrainMult);
                     if (operationModeRef.current !== 'PRODUKSI') {
-                      next.batu.actual = Math.max(0, next.batu.actual - drainBatu);
+                      next.batu.actual = stepSimAggregateDown('batu', prev.batu.actual, drainBatu);
                     }
                     if (drainBatu > 0) {
                       aggregateTransitQueueRef.current.push({ amount: drainBatu, ticksNeeded: 32 });
@@ -18397,8 +18543,9 @@ export default function App() {
                   const drain = (50.4 + Math.random() * 25.2) * 0.1; // +40% simulasi dumping pasir
                   let pDrained = 0;
                   if (operationModeRef.current !== 'PRODUKSI') {
-                    pDrained = Math.min(prev.pasir.actual, drain);
-                    nextScales.pasir.actual = Math.max(0, prev.pasir.actual - pDrained);
+                    const nextVal = stepSimAggregateDown('pasir', prev.pasir.actual, drain);
+                    pDrained = Math.max(0, prev.pasir.actual - nextVal);
+                    nextScales.pasir.actual = nextVal;
                   } else {
                     pDrained = Math.max(0, prev.pasir.actual - nextScales.pasir.actual);
                   }
@@ -18428,8 +18575,9 @@ export default function App() {
                 const drain = (50.4 + Math.random() * 25.2) * 0.1; // +40% simulasi dumping pasir
                 let pDrained = 0;
                 if (operationModeRef.current !== 'PRODUKSI') {
-                  pDrained = Math.min(prev.pasir.actual, drain);
-                  nextScales.pasir.actual = Math.max(0, prev.pasir.actual - pDrained);
+                  const nextVal = stepSimAggregateDown('pasir', prev.pasir.actual, drain);
+                  pDrained = Math.max(0, prev.pasir.actual - nextVal);
+                  nextScales.pasir.actual = nextVal;
                 } else {
                   pDrained = Math.max(0, prev.pasir.actual - nextScales.pasir.actual);
                 }
@@ -18687,8 +18835,9 @@ export default function App() {
                   const drain = (63 + Math.random() * 25.2) * 0.1; // +40% simulasi dumping batu
                   let bDrained = 0;
                   if (operationModeRef.current !== 'PRODUKSI') {
-                    bDrained = Math.min(prev.batu.actual, drain);
-                    nextScales.batu.actual = Math.max(0, prev.batu.actual - bDrained);
+                    const nextVal = stepSimAggregateDown('batu', prev.batu.actual, drain);
+                    bDrained = Math.max(0, prev.batu.actual - nextVal);
+                    nextScales.batu.actual = nextVal;
                   } else {
                     bDrained = Math.max(0, prev.batu.actual - nextScales.batu.actual);
                   }
@@ -18718,8 +18867,9 @@ export default function App() {
                 const drain = (63 + Math.random() * 25.2) * 0.1; // +40% simulasi dumping batu
                 let bDrained = 0;
                 if (operationModeRef.current !== 'PRODUKSI') {
-                  bDrained = Math.min(prev.batu.actual, drain);
-                  nextScales.batu.actual = Math.max(0, prev.batu.actual - bDrained);
+                  const nextVal = stepSimAggregateDown('batu', prev.batu.actual, drain);
+                  bDrained = Math.max(0, prev.batu.actual - nextVal);
+                  nextScales.batu.actual = nextVal;
                 } else {
                   bDrained = Math.max(0, prev.batu.actual - nextScales.batu.actual);
                 }
@@ -21038,7 +21188,7 @@ export default function App() {
     );
   };
 
-  if (currentView === 'admin-dashboard') {
+  if (!IS_DEMO_MODE && currentView === 'admin-dashboard') {
     return (
       <>
         <AdminDashboard 
@@ -21123,8 +21273,8 @@ export default function App() {
     return <MimicControlPanel />;
   }
 
-  // Unified SCADA & ERP Central Portal Security Gate
-  if (currentView === 'portal') {
+  // Unified SCADA & ERP Central Portal Security Gate (dinonaktifkan pada Versi Demo)
+  if (!IS_DEMO_MODE && currentView === 'portal') {
     return (
       <LoginPortal 
         plantId={plantId || "PKU01"} 
@@ -21141,8 +21291,8 @@ export default function App() {
     );
   }
 
-  // Initial Mandatory Plant Identity Registration Check
-  if (!plantRegistered) {
+  // Initial Mandatory Plant Identity Registration Check (dilewati pada Versi Demo)
+  if (!IS_DEMO_MODE && !plantRegistered) {
     return (
       <div className="h-screen w-screen bg-[#070b13] text-slate-100 flex items-center justify-center p-6 select-none font-sans">
         <div className="w-full max-w-lg bg-[#0b1329] border border-cyan-500 rounded-lg p-8 shadow-[0_0_35px_rgba(6,182,212,0.15)] flex flex-col gap-6 relative">
@@ -21557,8 +21707,8 @@ export default function App() {
             semen: { ...prev.semen },
             air: { ...prev.air }
           };
-          if (valPasir !== null) next.pasir.actual = parseFloat(valPasir.toFixed(1));
-          if (valBatu !== null) next.batu.actual = parseFloat(valBatu.toFixed(1));
+          if (valPasir !== null) next.pasir.actual = snapAggregateWeightKg(valPasir);
+          if (valBatu !== null) next.batu.actual = snapAggregateWeightKg(valBatu);
           if (valSemen !== null) next.semen.actual = parseFloat(valSemen.toFixed(1));
           if (valAir !== null) next.air.actual = parseFloat(valAir.toFixed(1));
           return next;
@@ -21716,6 +21866,32 @@ export default function App() {
 
   return (
     <div className="hmi-root-shell h-screen max-h-screen w-screen max-w-full overflow-hidden bg-[#070b13] text-slate-100 font-sans flex flex-col p-2">
+      {/* Banner Permanen Khusus Versi Demo (Hanya tampil saat build DEMO) */}
+      {IS_DEMO_MODE && (
+        <div
+          id="demo-mode-banner"
+          className="mb-1.5 px-3 py-1 bg-gradient-to-r from-amber-950/95 via-amber-900/90 to-amber-950/95 border border-amber-500/70 rounded-[5px] flex flex-wrap items-center justify-between gap-2 shadow-[0_0_16px_rgba(245,158,11,0.22)] select-none shrink-0"
+        >
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-amber-400 text-[#070b13] font-mono text-[9.5px] font-black uppercase tracking-wider shrink-0">
+              <AlertOctagon size={11} className="shrink-0" />
+              {DEMO_BANNER_PRIMARY}
+            </span>
+            <span className="text-[10.5px] font-sans font-bold text-amber-100 tracking-wide">
+              {DEMO_BANNER_SECONDARY}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setIsHelpOpen(true)}
+            className="px-2.5 py-0.5 rounded bg-amber-400/20 hover:bg-amber-400/35 border border-amber-400/60 text-amber-200 hover:text-white font-mono text-[9.5px] font-black uppercase tracking-wider flex items-center gap-1 transition-all cursor-pointer shrink-0 active:scale-95"
+          >
+            <HelpCircle size={11} />
+            <span>Kontak Pengembang</span>
+          </button>
+        </div>
+      )}
+
       {/* Top Header */}
       <TopCompanyHeader
         companyLogo={companyLogo}
@@ -21724,7 +21900,7 @@ export default function App() {
         batchingPlantName={batchingPlantName}
         batchingPlantCode={batchingPlantCode}
         operationMode={operationMode}
-        onToggleOperationMode={() => {
+        onToggleOperationMode={IS_DEMO_MODE ? undefined : () => {
           const nextMode = operationModeRef.current === 'PRODUKSI' ? 'SIMULASI' : 'PRODUKSI';
           setOperationMode(nextMode);
           setRelayLogs(l => [{
@@ -21743,6 +21919,7 @@ export default function App() {
         localIp={localIpAddress}
         isLogoutLocked={isProductionActiveForLogoutLock}
         onLogoutClick={() => {
+          if (IS_DEMO_MODE) return;
           if (isProductionActiveForLogoutLock) {
             setCustomAlertMessage(
               "PENGAMAN PRODUKSI AKTIF: Operator tidak diperbolehkan logout saat proses produksi sedang berjalan atau dalam kondisi Pause. Selesaikan siklus produksi atau hentikan proses terlebih dahulu."
@@ -21764,7 +21941,7 @@ export default function App() {
           }
         }}
         isOperatorSettingsLocked={isProductionActiveForLogoutLock}
-        onOperatorSettingsClick={() => {
+        onOperatorSettingsClick={IS_DEMO_MODE ? undefined : () => {
           if (isProductionActiveForLogoutLock) {
             setCustomAlertMessage(
               "PENGAMAN PRODUKSI AKTIF: Menu Setting dikunci selama proses produksi berjalan atau dalam kondisi Pause. Selesaikan atau hentikan produksi terlebih dahulu."
@@ -21773,7 +21950,10 @@ export default function App() {
           }
           setIsOperatorSettingsOpen(true);
         }}
-        onAdminClick={() => setIsHmiAdminOpen(true)}
+        onAdminClick={() => {
+          if (IS_DEMO_MODE) return;
+          setIsHmiAdminOpen(true);
+        }}
       />
 
       {/* Main Workspace Frame with Theme Outer Line */}
@@ -23039,7 +23219,7 @@ export default function App() {
         })()}
 
         {/* HMI Admin Password Verification Modal */}
-        {isHmiAdminOpen && (
+        {!IS_DEMO_MODE && isHmiAdminOpen && (
           <div 
             className="fixed inset-0 z-[1100] flex items-center justify-center p-4 bg-slate-950/90 backdrop-blur-md select-none"
             onClick={() => {
@@ -24159,12 +24339,29 @@ export default function App() {
             {/* MECHANICAL SCADA CANVAS AREA (Elegant representation) */}
             <div className="flex-1 bg-[#05080c] border border-slate-800 rounded-[5px] relative overflow-hidden flex flex-col lg:flex-row items-stretch p-2 gap-3 shadow-inner">
               <div className="flex-1 min-w-0 h-full relative flex items-center justify-center">
+                {IS_DEMO_MODE && (
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none select-none absolute inset-0 z-[25] flex items-center justify-center overflow-hidden"
+                  >
+                    <div className="-rotate-12 text-center opacity-[0.09]">
+                      <div className="font-mono text-[34px] md:text-[46px] font-black tracking-[0.22em] text-amber-300 uppercase whitespace-nowrap">
+                        VERSI DEMO • SIMULASI
+                      </div>
+                      <div className="font-sans text-[12px] md:text-[14px] font-bold tracking-[0.18em] text-amber-200 uppercase mt-1">
+                        HANYA UNTUK SIMULASI — HUBUNGI PENGEMBANG APLIKASI
+                      </div>
+                    </div>
+                  </div>
+                )}
                 <ScadaDiagram 
                   isRunning={isRunning} 
                   currentStep={currentStep} 
                   isDone={isDone} 
                   truckImage={truckImage}
-                  onTruckClick={() => fileInputRef.current?.click()}
+                  onTruckClick={() => {
+                    if (!IS_DEMO_MODE) fileInputRef.current?.click();
+                  }}
                   scales={scales}
                   startBatch={() => setIsBatchConfigOpen(true)}
                   stopBatch={stopBatch}
@@ -24614,7 +24811,7 @@ export default function App() {
         </div>
       </div>
 
-      {isOperatorSettingsOpen && (
+      {!IS_DEMO_MODE && isOperatorSettingsOpen && (
         <AdminDashboard
           logs={transformedLogs}
           mixingSequence={mixingSequence}

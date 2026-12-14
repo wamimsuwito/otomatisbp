@@ -8,13 +8,16 @@
   "main": "electron.cjs",
   "scripts": {
     "dev": "vite --port=3000 --host=0.0.0.0",
+    "dev:demo": "node build-demo.js dev",
     "build": "node download-icons.js && vite build",
+    "build:demo": "node build-demo.js build",
     "preview": "vite preview",
     "clean": "rm -rf dist",
     "lint": "tsc --noEmit",
     "electron:start": "electron .",
     "electron:pack": "node download-icons.js && vite build && node prepare-electron.js x64 && electron-builder --win --x64 && node move-installer.js",
-    "electron:pack:x64": "node download-icons.js && vite build && node prepare-electron.js x64 && electron-builder --win --x64 && node move-installer.js"
+    "electron:pack:x64": "node download-icons.js && vite build && node prepare-electron.js x64 && electron-builder --win --x64 && node move-installer.js",
+    "electron:pack:demo": "node build-demo.js pack"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.1.14",

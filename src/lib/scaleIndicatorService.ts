@@ -1,4 +1,5 @@
 import { parseSgw3015sFrame, splitSgw3015sFrames } from './sgw3015sParser';
+import { IS_DEMO_MODE } from './demoMode';
 
 export type ScaleChannel = 'pasir' | 'batu' | 'semen' | 'air';
 export type ScaleConnectionStatus = 'DISCONNECTED' | 'CONNECTING' | 'CONNECTED' | 'ERROR';
@@ -62,6 +63,34 @@ const createInitialChannelState = (channel: ScaleChannel): ScaleChannelState => 
   lastUpdated: 0,
 });
 
+export const AGGREGATE_SCALE_STEP_KG = 5;
+
+/**
+ * Kelipatan 5 kg (0, 5, 10, 15, 20, ...) sesuai divisi indikator fisik timbangan aggregate (Pasir & Batu).
+ */
+export function snapAggregateWeightKg(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  return Math.max(0, Math.round(value / AGGREGATE_SCALE_STEP_KG) * AGGREGATE_SCALE_STEP_KG);
+}
+
+/**
+ * Kelipatan 5 kg ke atas (>= value) untuk batas akhir target simulasi agar kondisi tercapai tidak macet.
+ */
+export function ceilAggregateWeightKg(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  return Math.max(0, Math.ceil(value / AGGREGATE_SCALE_STEP_KG) * AGGREGATE_SCALE_STEP_KG);
+}
+
+/**
+ * Terapkan resolusi 5 kg khusus channel aggregate (Pasir & Batu); Semen & Air tetap normal.
+ */
+export function quantizeScaleWeight(channel: ScaleChannel, value: number): number {
+  if (channel === 'pasir' || channel === 'batu') {
+    return snapAggregateWeightKg(value);
+  }
+  return value;
+}
+
 export function normalizeScaleChannelKey(key: string): ScaleChannel | null {
   if (key === 'pasir') return 'pasir';
   if (key === 'batu') return 'batu';
@@ -88,7 +117,9 @@ class ScaleIndicatorManager {
   private hasTriggeredInitialAutoConnect = false;
 
   constructor() {
-    this.bindElectronListeners();
+    if (!IS_DEMO_MODE) {
+      this.bindElectronListeners();
+    }
   }
 
   private getElectronApi(): any {
@@ -114,10 +145,15 @@ class ScaleIndicatorManager {
       api.onScaleStatusUpdate((data: any) => {
         const ch = normalizeScaleChannelKey(data?.channel);
         if (!ch) return;
+        const nextWeight =
+          typeof data?.weight === 'number'
+            ? quantizeScaleWeight(ch, data.weight)
+            : this.states[ch].weight;
         this.states[ch] = {
           ...this.states[ch],
           ...data,
           channel: ch,
+          weight: nextWeight,
         };
         this.emitStatus();
       });
@@ -127,11 +163,12 @@ class ScaleIndicatorManager {
       api.onScaleTelemetryUpdate((data: any) => {
         const ch = normalizeScaleChannelKey(data?.channel);
         if (!ch || typeof data?.weight !== 'number') return;
+        const quantizedWeight = quantizeScaleWeight(ch, data.weight);
         this.states[ch] = {
           ...this.states[ch],
           channel: ch,
           status: 'CONNECTED',
-          weight: data.weight,
+          weight: quantizedWeight,
           rawWeightKg: typeof data.rawWeightKg === 'number' ? data.rawWeightKg : data.weight,
           stable: data.stable ?? null,
           overload: !!data.overload,
@@ -143,7 +180,7 @@ class ScaleIndicatorManager {
         this.emitStatus();
         this.emitTelemetry({
           channel: ch,
-          weight: data.weight,
+          weight: quantizedWeight,
           rawWeightKg: this.states[ch].rawWeightKg,
           stable: this.states[ch].stable,
           overload: this.states[ch].overload,
@@ -169,7 +206,11 @@ class ScaleIndicatorManager {
           if (!snap || typeof snap !== 'object') return;
           for (const ch of CHANNELS) {
             if (snap[ch]) {
-              this.states[ch] = { ...this.states[ch], ...snap[ch], channel: ch };
+              const snapWeight =
+                typeof snap[ch].weight === 'number'
+                  ? quantizeScaleWeight(ch, snap[ch].weight)
+                  : this.states[ch].weight;
+              this.states[ch] = { ...this.states[ch], ...snap[ch], channel: ch, weight: snapWeight };
             }
           }
           this.emitStatus();
@@ -179,6 +220,7 @@ class ScaleIndicatorManager {
   }
 
   public autoConnectFromSavedSettingsOnce() {
+    if (IS_DEMO_MODE) return;
     this.bindElectronListeners();
     if (this.hasTriggeredInitialAutoConnect) return;
     if (!this.isElectronNativeSupported()) return;
@@ -485,10 +527,11 @@ class ScaleIndicatorManager {
               }
 
               if (parsed.valid && parsed.weightKg !== null) {
+                const quantizedWeight = quantizeScaleWeight(ch, parsed.weightKg);
                 this.states[ch] = {
                   ...this.states[ch],
                   status: 'CONNECTED',
-                  weight: parsed.weightKg,
+                  weight: quantizedWeight,
                   rawWeightKg: parsed.rawWeightKg ?? parsed.weightKg,
                   stable: parsed.stable,
                   overload: false,
@@ -499,7 +542,7 @@ class ScaleIndicatorManager {
                 this.emitStatus();
                 this.emitTelemetry({
                   channel: ch,
-                  weight: parsed.weightKg,
+                  weight: quantizedWeight,
                   rawWeightKg: this.states[ch].rawWeightKg,
                   stable: parsed.stable,
                   overload: false,
@@ -509,8 +552,11 @@ class ScaleIndicatorManager {
                 });
                 if (now - entry.lastLogTime >= 3000) {
                   entry.lastLogTime = now;
+                  const formattedW = ch === 'pasir' || ch === 'batu'
+                    ? `${Math.round(quantizedWeight)} kg`
+                    : `${quantizedWeight.toFixed(1)} kg`;
                   this.emitLog(
-                    `[${new Date().toLocaleTimeString()}] [SGW-3015s ${ch.toUpperCase()}] RX ${portLabel}: ${parsed.weightKg.toFixed(1)} kg [${parsed.rawFrame}]`,
+                    `[${new Date().toLocaleTimeString()}] [SGW-3015s ${ch.toUpperCase()}] RX ${portLabel}: ${formattedW} [${parsed.rawFrame}]`,
                     'rx',
                     ch
                   );

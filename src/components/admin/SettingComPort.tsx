@@ -347,7 +347,11 @@ export const SettingComPort: React.FC = () => {
               ? `${item.port} (ON)`
               : "OFF"
             : active
-            ? `${item.port} (${item.st.weight.toFixed(1)} kg)`
+            ? `${item.port} (${
+                item.st?.channel === "pasir" || item.st?.channel === "batu"
+                  ? Math.round(item.st.weight)
+                  : item.st.weight.toFixed(1)
+              } kg)`
             : isErr
             ? `${item.port} (ERR)`
             : `${item.port} (OFF)`}
@@ -519,7 +523,11 @@ export const SettingComPort: React.FC = () => {
                           </span>
                           <div className="mt-1 flex items-center gap-1.5 font-mono text-[9px]">
                             <span className={`font-black ${isConnectedNow ? "text-emerald-400" : "text-slate-400"}`}>
-                              {isConnectedNow ? `${liveState.weight.toFixed(1)} kg` : "0.0 kg"}
+                              {row.scaleKey === "pasir" || row.scaleKey === "batu"
+                                ? `${isConnectedNow ? Math.round(liveState.weight) : 0} kg`
+                                : isConnectedNow
+                                ? `${liveState.weight.toFixed(1)} kg`
+                                : "0.0 kg"}
                             </span>
                             {isConnectedNow && liveState.stable !== null && (
                               <span

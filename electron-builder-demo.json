@@ -1,0 +1,58 @@
+{
+  "appId": "com.farika.batchingplant.demo",
+  "productName": "Lisa Batch Plant HMI (DEMO)",
+  "npmRebuild": false,
+  "buildDependenciesFromSource": false,
+  "electronDownload": {
+    "mirror": "https://cdn.npmmirror.com/binaries/electron/"
+  },
+  "asarUnpack": [
+    "node_modules/@serialport/bindings-cpp/prebuilds/**/*",
+    "**/*.node"
+  ],
+  "directories": {
+    "output": "dist-package"
+  },
+  "files": [
+    "dist/**/*",
+    "electron.cjs",
+    "preload.cjs",
+    "package.json",
+    "build/icon.png",
+    "build/icon.ico",
+    "!license-generator/**/*"
+  ],
+  "win": {
+    "target": [
+      {
+        "target": "nsis",
+        "arch": [
+          "x64"
+        ]
+      }
+    ],
+    "icon": "build/icon.ico",
+    "publisherName": "Wamin Suwito"
+  },
+  "nsis": {
+    "oneClick": false,
+    "allowToChangeInstallationDirectory": true,
+    "createDesktopShortcut": "always",
+    "createStartMenuShortcut": true,
+    "shortcutName": "Lisa Batch Plant HMI (DEMO)",
+    "artifactName": "Lisa BatchPlantHMI_DEMO_Setup_${arch}.exe",
+    "uninstallDisplayName": "Lisa Batch Plant HMI (DEMO)",
+    "installerIcon": "build/icon.ico",
+    "uninstallerIcon": "build/icon.ico",
+    "installerHeaderIcon": "build/icon.ico",
+    "runAfterFinish": true
+  },
+  "mac": {
+    "target": "dmg",
+    "icon": "build/icon.png"
+  },
+  "linux": {
+    "target": "AppImage",
+    "icon": "build/icon.png"
+  }
+}
