@@ -24,13 +24,24 @@ import {
   ArrowLeftRight,
   Send,
   FileSpreadsheet,
-  Monitor
+  Monitor,
+  ArrowLeft
 } from "lucide-react";
+
+const OPERATOR_HIDDEN_MENUS = new Set([
+  "Penamaan BP",
+  "Manajemen User",
+  "Pengaturan Perusahaan",
+  "Pengaturan Plant",
+  "Bot Telegram",
+  "Tanpa Operator"
+]);
 
 interface SidebarProps {
   activeMenu: string;
   setActiveMenu: (menu: string) => void;
   onLogout: () => void;
+  onBackToHmi?: () => void;
   userRole?: string;
 }
 
@@ -38,6 +49,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   activeMenu,
   setActiveMenu,
   onLogout,
+  onBackToHmi,
   userRole = "Operator"
 }) => {
   const currentRole = userRole.toUpperCase();
@@ -58,7 +70,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     }
 
     // Default admin sidebar items
-    return [
+    const allAdminItems = [
       { id: "Dashboard", label: "Dashboard", icon: LayoutDashboard },
       { id: "Penamaan BP", label: "Penamaan BP", icon: FileText },
       { id: "Job Mix Formula", label: "Job Mix Formula", icon: FlaskConical },
@@ -82,6 +94,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
       { id: "Bot Telegram", label: "Bot Telegram", icon: Send },
       { id: "Tanpa Operator", label: "Tanpa Operator", icon: UserX }
     ];
+
+    if (currentRole === "OPERATOR") {
+      return allAdminItems.filter((item) => !OPERATOR_HIDDEN_MENUS.has(item.id));
+    }
+
+    return allAdminItems;
   };
 
   const menuItems = getMenuItems();
@@ -93,7 +111,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <div className="flex items-center gap-2 px-3 pb-3 mb-2 border-b border-slate-800/80">
           <div className="w-2.5 h-2.5 rounded-full bg-cyan-400 shadow-[0_0_8px_#22d3ee] animate-pulse shrink-0" />
           <span className="text-[12px] font-sans font-black tracking-widest text-slate-200 uppercase">
-            {currentRole === "DIREKTUR" ? "Portal Komisaris" : "Menu Admin"}
+            {currentRole === "DIREKTUR"
+              ? "Portal Komisaris"
+              : currentRole === "OPERATOR"
+              ? "Setting Operator"
+              : "Menu Admin"}
           </span>
         </div>
 
@@ -120,15 +142,25 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
       </div>
 
-      {/* Logout button at bottom */}
+      {/* Back to HMI or Logout button at bottom */}
       <div className="px-3 pt-3 border-t border-slate-800/60 mt-4 shrink-0">
-        <button
-          onClick={onLogout}
-          className="w-full flex items-center gap-3 px-3 py-2 text-[11px] font-sans font-bold text-red-400 hover:bg-red-500/10 rounded-[4px] transition-all cursor-pointer"
-        >
-          <LogOut size={14} className="text-red-400" />
-          <span>Logout</span>
-        </button>
+        {onBackToHmi ? (
+          <button
+            onClick={onBackToHmi}
+            className="w-full flex items-center gap-3 px-3 py-2 text-[11px] font-sans font-bold text-[#00e5ff] bg-cyan-950/60 hover:bg-cyan-900/70 border border-cyan-500/30 rounded-[4px] transition-all cursor-pointer"
+          >
+            <ArrowLeft size={14} className="text-[#00e5ff]" />
+            <span>Kembali ke HMI</span>
+          </button>
+        ) : (
+          <button
+            onClick={onLogout}
+            className="w-full flex items-center gap-3 px-3 py-2 text-[11px] font-sans font-bold text-red-400 hover:bg-red-500/10 rounded-[4px] transition-all cursor-pointer"
+          >
+            <LogOut size={14} className="text-red-400" />
+            <span>Logout</span>
+          </button>
+        )}
       </div>
     </div>
   );

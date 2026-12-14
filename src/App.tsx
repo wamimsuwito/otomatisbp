@@ -5181,6 +5181,8 @@ interface TopCompanyHeaderProps {
   isLogoutLocked?: boolean;
   onFillSiloClick: () => void;
   onMimicClick: () => void;
+  onOperatorSettingsClick?: () => void;
+  isOperatorSettingsLocked?: boolean;
   onAdminClick: () => void;
 }
 
@@ -5200,6 +5202,8 @@ const TopCompanyHeader = ({
   isLogoutLocked = false,
   onFillSiloClick,
   onMimicClick,
+  onOperatorSettingsClick,
+  isOperatorSettingsLocked = false,
   onAdminClick,
 }: TopCompanyHeaderProps) => {
   return (
@@ -5328,6 +5332,33 @@ const TopCompanyHeader = ({
 
         {/* Pilih Tema Tampilan HMI (1 klik langsung ganti, tanpa perlu login Admin) */}
         <ThemeSwitcherButton />
+
+        {/* Ikon kecil Setting Operator (akses terbatas ke Menu Admin) */}
+        {onOperatorSettingsClick && (
+          <button
+            type="button"
+            onClick={onOperatorSettingsClick}
+            aria-disabled={isOperatorSettingsLocked}
+            className={`relative h-7 w-7 rounded-full flex items-center justify-center border transition-all cursor-pointer shrink-0 active:scale-95 ${
+              isOperatorSettingsLocked
+                ? "bg-amber-950/60 border-amber-500/40 text-amber-300/80 hover:bg-amber-950/80"
+                : "bg-slate-800/85 hover:bg-cyan-950 border-slate-700/80 hover:border-cyan-500/50 text-slate-200 hover:text-[#00e5ff]"
+            }`}
+            title={
+              isOperatorSettingsLocked
+                ? "Setting dikunci selama produksi berjalan / pause. Selesaikan atau hentikan produksi terlebih dahulu."
+                : "Setting Operator (Menu Admin Akses Terbatas)"
+            }
+          >
+            <Settings size={13} />
+            {isOperatorSettingsLocked && (
+              <Lock
+                size={8}
+                className="absolute -bottom-0.5 -right-0.5 text-amber-400 bg-[#0c1220] rounded-full p-[0.5px]"
+              />
+            )}
+          </button>
+        )}
 
         {/* Notification Badge */}
         <div className="relative p-1 bg-slate-800/80 hover:bg-slate-700 rounded-full cursor-pointer text-slate-300 shrink-0">
@@ -8322,6 +8353,7 @@ export default function App() {
     quarryBatu2Ref.current = quarryBatu2;
   }, [quarryPasir1, quarryPasir2, quarryBatu1, quarryBatu2]);
   const [isHmiAdminOpen, setIsHmiAdminOpen] = useState(false);
+  const [isOperatorSettingsOpen, setIsOperatorSettingsOpen] = useState(false);
   const [isHmiAdminMenuOpen, setIsHmiAdminMenuOpen] = useState(false);
   const [hmiAdminPassword, setHmiAdminPassword] = useState("");
   const [hmiAdminError, setHmiAdminError] = useState("");
@@ -8417,7 +8449,10 @@ export default function App() {
     if (isProductionActiveForLogoutLock && showLogoutConfirm) {
       setShowLogoutConfirm(false);
     }
-  }, [isProductionActiveForLogoutLock, showLogoutConfirm]);
+    if (isProductionActiveForLogoutLock && isOperatorSettingsOpen) {
+      setIsOperatorSettingsOpen(false);
+    }
+  }, [isProductionActiveForLogoutLock, showLogoutConfirm, isOperatorSettingsOpen]);
 
   // Sinkronisasi lampu LED indikator Pause di Arduino Mega (Pin A7):
   // Kondisi normal = Nyala Terus (SOLID), Selama Pause = Berkedip-kedip (BLINK)
@@ -21728,6 +21763,16 @@ export default function App() {
             setIsMimicOverlayOpen(true);
           }
         }}
+        isOperatorSettingsLocked={isProductionActiveForLogoutLock}
+        onOperatorSettingsClick={() => {
+          if (isProductionActiveForLogoutLock) {
+            setCustomAlertMessage(
+              "PENGAMAN PRODUKSI AKTIF: Menu Setting dikunci selama proses produksi berjalan atau dalam kondisi Pause. Selesaikan atau hentikan produksi terlebih dahulu."
+            );
+            return;
+          }
+          setIsOperatorSettingsOpen(true);
+        }}
         onAdminClick={() => setIsHmiAdminOpen(true)}
       />
 
@@ -24568,6 +24613,67 @@ export default function App() {
           </div>
         </div>
       </div>
+
+      {isOperatorSettingsOpen && (
+        <AdminDashboard
+          logs={transformedLogs}
+          mixingSequence={mixingSequence}
+          setMixingSequence={setMixingSequence}
+          activePins={activePins}
+          batchingPlantMode={batchingPlantMode}
+          setBatchingPlantMode={setBatchingPlantMode}
+          system2WeighingMethod={system2WeighingMethod}
+          setSystem2WeighingMethod={setSystem2WeighingMethod}
+          flowControlGates={flowControlGates}
+          setFlowControlGates={setFlowControlGates}
+          waitingHopperEnabled={waitingHopperEnabled}
+          setWaitingHopperEnabled={setWaitingHopperEnabled}
+          waitingHopperPulseOn={waitingHopperPulseOn}
+          setWaitingHopperPulseOn={setWaitingHopperPulseOn}
+          waitingHopperPulseOff={waitingHopperPulseOff}
+          setWaitingHopperPulseOff={setWaitingHopperPulseOff}
+          waitingHopperWaterDelay={waitingHopperWaterDelay}
+          setWaitingHopperWaterDelay={setWaitingHopperWaterDelay}
+          waitingHopperWaterPrecharge={waitingHopperWaterPrecharge}
+          setWaitingHopperWaterPrecharge={setWaitingHopperWaterPrecharge}
+          operationMode={operationMode}
+          setOperationMode={setOperationMode}
+          scaleCapacities={scaleCapacities}
+          setScaleCapacities={setScaleCapacities}
+          setActivePrintLog={setActivePrintLog}
+          companyName={companyName}
+          setCompanyName={setCompanyName}
+          companyTagline={companyTagline}
+          setCompanyTagline={setCompanyTagline}
+          companyLogo={companyLogo}
+          setCompanyLogo={setCompanyLogo}
+          batchingPlantName={batchingPlantName}
+          setBatchingPlantName={setBatchingPlantName}
+          batchingPlantCode={batchingPlantCode}
+          setBatchingPlantCode={setBatchingPlantCode}
+          jumlahSilo={jumlahSilo}
+          setJumlahSilo={setJumlahSilo}
+          siloWeights={siloWeights}
+          tanpaOperator={tanpaOperator}
+          setTanpaOperator={updateTanpaOperator}
+          truckPresenceRequired={truckPresenceRequired}
+          setTruckPresenceRequired={updateTruckPresenceRequired}
+          driverDischargeRequired={driverDischargeRequired}
+          setDriverDischargeRequired={updateDriverDischargeRequired}
+          minAirPressure={minAirPressure}
+          setMinAirPressure={updateMinAirPressure}
+          pressureLimitEnabled={pressureLimitEnabled}
+          setPressureLimitEnabled={updatePressureLimitEnabled}
+          isTruckPresent={isTruckPresent}
+          setIsTruckPresent={setIsTruckPresent}
+          driverBtnPressed={driverBtnPressed}
+          setDriverBtnPressed={setDriverBtnPressed}
+          airPressure={airPressure}
+          localLiveMirrorPayload={buildCurrentLiveMirrorPayload()}
+          onBackToHmi={() => setIsOperatorSettingsOpen(false)}
+          onLogout={() => setIsOperatorSettingsOpen(false)}
+        />
+      )}
 
       {activePrintLog && (
         <PrintTicketModal

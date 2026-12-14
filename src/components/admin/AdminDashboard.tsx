@@ -34,7 +34,8 @@ import {
   Save,
   CheckCircle2,
   Scale,
-  KeyRound
+  KeyRound,
+  ArrowLeft
 } from "lucide-react";
 
 interface BatchLog {
@@ -137,10 +138,12 @@ interface AdminDashboardProps {
   system2WeighingMethod?: 'kumulatif' | 'independen';
   setSystem2WeighingMethod?: React.Dispatch<React.SetStateAction<'kumulatif' | 'independen'>>;
   localLiveMirrorPayload?: LiveMirrorPayload | null;
+  onBackToHmi?: () => void;
 }
 
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onLogout,
+  onBackToHmi,
   logs,
   mixingSequence,
   setMixingSequence,
@@ -415,13 +418,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   }, []);
 
   const RESTRICTED_ADMIN_MENUS = [
-    "Manajemen User",
-    "Setting Com dan Port",
-    "Pengaturan Relay & Pintu Mixer",
-    "Urutan Mixing",
     "Penamaan BP",
+    "Manajemen User",
     "Pengaturan Perusahaan",
-    "Kalibrasi Slump",
     "Pengaturan Plant",
     "Bot Telegram",
     "Tanpa Operator"
@@ -1955,23 +1954,37 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             {uRole === "DIREKTUR" ? `${batchingPlantName} - EXECUTIVE DASHBOARD` :
              uRole === "SUPERVISOR" ? `${batchingPlantName} - SUPERVISOR DASHBOARD` :
              uRole === "LOGISTIK" ? `${batchingPlantName} - LOGISTICS DASHBOARD` :
+             uRole === "OPERATOR" ? `${batchingPlantName} - SETTING OPERATOR` :
              `${batchingPlantName} - ADMINISTRATION DASHBOARD`}
             <span className="text-[7.5px] font-mono font-bold text-cyan-400 bg-cyan-900/45 border border-cyan-800/50 px-1.5 py-0.5 rounded-[3.5px] uppercase select-none tracking-normal">
-              {uRole} MODE
+              {uRole === "OPERATOR" ? "AKSES TERBATAS" : `${uRole} MODE`}
             </span>
           </span>
         </div>
 
         <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => window.dispatchEvent(new Event("open_license_manager"))}
-            className="px-2.5 py-1 rounded-[4px] bg-emerald-950/70 hover:bg-emerald-900/80 border border-emerald-500/40 text-emerald-200 font-sans font-bold text-[10px] uppercase flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0"
-            title="Lihat Machine ID, Masa Aktif, atau Perpanjang Lisensi Aplikasi"
-          >
-            <KeyRound size={12} className="text-[#00ffd0]" />
-            <span>Lisensi HMI</span>
-          </button>
+          {onBackToHmi && (
+            <button
+              type="button"
+              onClick={onBackToHmi}
+              className="px-2.5 py-1 rounded-[4px] bg-cyan-950/80 hover:bg-cyan-900/90 border border-cyan-500/40 text-[#00e5ff] font-sans font-bold text-[10px] uppercase flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0"
+              title="Kembali ke Halaman Utama Produksi HMI"
+            >
+              <ArrowLeft size={12} className="text-[#00e5ff]" />
+              <span>Kembali ke HMI</span>
+            </button>
+          )}
+          {uRole !== "OPERATOR" && (
+            <button
+              type="button"
+              onClick={() => window.dispatchEvent(new Event("open_license_manager"))}
+              className="px-2.5 py-1 rounded-[4px] bg-emerald-950/70 hover:bg-emerald-900/80 border border-emerald-500/40 text-emerald-200 font-sans font-bold text-[10px] uppercase flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0"
+              title="Lihat Machine ID, Masa Aktif, atau Perpanjang Lisensi Aplikasi"
+            >
+              <KeyRound size={12} className="text-[#00ffd0]" />
+              <span>Lisensi HMI</span>
+            </button>
+          )}
           {/* Current visual active menu breadcrumb */}
           <div className="flex items-center gap-1.5 font-mono text-[9px] text-slate-400 uppercase font-black bg-slate-900/60 px-2 py-1 rounded-[4px] border border-slate-850">
             <Compass size={10} className="text-cyan-400" />
@@ -1989,6 +2002,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           activeMenu={activeMenu}
           setActiveMenu={setActiveMenu}
           onLogout={onLogout}
+          onBackToHmi={onBackToHmi}
           userRole={currentUser?.jabatan}
         />
 
