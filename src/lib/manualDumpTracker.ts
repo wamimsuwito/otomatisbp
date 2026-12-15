@@ -1,10 +1,52 @@
 // Smart Scale-Delta (Loss-in-Weight / Dumping-Only) Accumulator untuk Mode MANUAL
 // Menghitung hanya material yang benar-benar ter-dumping (turun dari puncak timbangan)
 // antara tombol START sampai SELESAI, tahan getaran loadcell (hysteresis),
-// dan mendukung penimbangan berkali-kali untuk material yang sama.
+// mendukung penimbangan berkali-kali untuk material yang sama,
+// dan mendukung atribusi 4-sinyal (Pasir 1, Pasir 2, Batu 1, Batu 2) khusus SYSTEM 2 (1 hopper aggregate).
 
 export type ManualScaleKey = "pasir" | "batu" | "semen" | "air";
 export type ManualScalePhase = "STANDBY" | "FILLING" | "DUMPING";
+export type ManualAggSignalKey = "pasir1" | "pasir2" | "batu1" | "batu2";
+
+export interface ManualAggSignals {
+  pasir1: boolean;
+  pasir2: boolean;
+  batu1: boolean;
+  batu2: boolean;
+}
+
+export interface ManualAgg4Targets {
+  pasir1: number;
+  pasir2: number;
+  batu1: number;
+  batu2: number;
+}
+
+export interface ManualAgg4Buckets {
+  pasir1: number;
+  pasir2: number;
+  batu1: number;
+  batu2: number;
+  unattributed: number;
+}
+
+export interface ManualAgg4TrackerState {
+  enabled: boolean;
+  used: boolean;
+  phase: ManualScalePhase;
+  peak: number;
+  trough: number;
+  dumpCycles: number;
+  lastWeight: number;
+  highWaterWeight: number;
+  inHopper: ManualAgg4Buckets;
+  dumpStartInHopper: ManualAgg4Buckets;
+  dumpStartPeak: number;
+  committed: ManualAgg4Buckets;
+  activeSignals: ManualAggSignals;
+  lastSignalKey: ManualAggSignalKey | null;
+  lastSignalOffAt: number | null;
+}
 
 export interface ManualScaleChannelState {
   phase: ManualScalePhase;
@@ -19,6 +61,7 @@ export interface ManualDumpTrackerState {
   active: boolean;
   startedAt: number | null;
   channels: Record<ManualScaleKey, ManualScaleChannelState>;
+  agg4: ManualAgg4TrackerState;
 }
 
 export interface ManualDumpChannelLive {
@@ -29,11 +72,35 @@ export interface ManualDumpChannelLive {
   peakWeight: number;
 }
 
+export interface ManualAgg4Summary {
+  enabled: boolean;
+  used: boolean;
+  pasir1: number;
+  pasir2: number;
+  batu1: number;
+  batu2: number;
+  unattributed: number;
+  inHopperPasir1: number;
+  inHopperPasir2: number;
+  inHopperBatu1: number;
+  inHopperBatu2: number;
+  activeSignals: ManualAggSignals;
+  lastSignalKey: ManualAggSignalKey | null;
+}
+
 export interface ManualDumpSummary {
   pasir: ManualDumpChannelLive;
   batu: ManualDumpChannelLive;
   semen: ManualDumpChannelLive;
   air: ManualDumpChannelLive;
+  agg4: ManualAgg4Summary;
+}
+
+export interface ManualDumpTrackerOptions {
+  isSystem2?: boolean;
+  signals?: ManualAggSignals;
+  jmfTargets?: ManualAgg4Targets;
+  nowMs?: number;
 }
 
 // Ambang hysteresis anti-getaran loadcell/vibrator:
@@ -45,7 +112,52 @@ export const MANUAL_DUMP_HYSTERESIS_KG: Record<ManualScaleKey, number> = {
   air: 5,
 };
 
+// Jendela settle (ms) setelah tombol fisik dilepas agar material yang masih jatuh di udara
+// (free-fall + waktu tutup silinder pneumatik + filter loadcell) tetap terhitung ke material yang baru dilepas.
+export const MANUAL_AGG4_SETTLE_WINDOW_MS = 1800;
+export const MANUAL_AGG4_DRIP_SETTLE_MS = 3500;
+export const MANUAL_AGG4_DRIP_MAX_DELTA_KG = 25;
+
 const SCALE_KEYS: ManualScaleKey[] = ["pasir", "batu", "semen", "air"];
+const AGG4_KEYS: ManualAggSignalKey[] = ["pasir1", "pasir2", "batu1", "batu2"];
+
+function emptyBuckets(): ManualAgg4Buckets {
+  return { pasir1: 0, pasir2: 0, batu1: 0, batu2: 0, unattributed: 0 };
+}
+
+function cloneBuckets(b: ManualAgg4Buckets): ManualAgg4Buckets {
+  return {
+    pasir1: b.pasir1,
+    pasir2: b.pasir2,
+    batu1: b.batu1,
+    batu2: b.batu2,
+    unattributed: b.unattributed,
+  };
+}
+
+function emptySignals(): ManualAggSignals {
+  return { pasir1: false, pasir2: false, batu1: false, batu2: false };
+}
+
+function createIdleAgg4State(enabled = false): ManualAgg4TrackerState {
+  return {
+    enabled,
+    used: false,
+    phase: "STANDBY",
+    peak: 0,
+    trough: 0,
+    dumpCycles: 0,
+    lastWeight: 0,
+    highWaterWeight: 0,
+    inHopper: emptyBuckets(),
+    dumpStartInHopper: emptyBuckets(),
+    dumpStartPeak: 0,
+    committed: emptyBuckets(),
+    activeSignals: emptySignals(),
+    lastSignalKey: null,
+    lastSignalOffAt: null,
+  };
+}
 
 export function createIdleManualDumpTracker(): ManualDumpTrackerState {
   const zero = (): ManualScaleChannelState => ({
@@ -65,11 +177,13 @@ export function createIdleManualDumpTracker(): ManualDumpTrackerState {
       semen: zero(),
       air: zero(),
     },
+    agg4: createIdleAgg4State(false),
   };
 }
 
 export function createManualDumpTracker(
-  initialWeights: Record<ManualScaleKey, number>
+  initialWeights: Record<ManualScaleKey, number>,
+  options?: ManualDumpTrackerOptions
 ): ManualDumpTrackerState {
   const initChannel = (k: ManualScaleKey): ManualScaleChannelState => {
     const w = Math.max(0, Number(initialWeights[k]) || 0);
@@ -82,25 +196,248 @@ export function createManualDumpTracker(
       lastWeight: w,
     };
   };
+
+  const isSystem2 = !!options?.isSystem2;
+  const initAggW = Math.max(
+    0,
+    (Number(initialWeights.pasir) || 0) + (Number(initialWeights.batu) || 0)
+  );
+  const agg4 = createIdleAgg4State(isSystem2);
+  agg4.peak = initAggW;
+  agg4.trough = initAggW;
+  agg4.lastWeight = initAggW;
+  agg4.highWaterWeight = initAggW;
+  if (initAggW > 0) {
+    agg4.inHopper.unattributed = initAggW;
+  }
+
+  if (isSystem2 && options?.signals) {
+    const sig = options.signals;
+    agg4.activeSignals = {
+      pasir1: !!sig.pasir1,
+      pasir2: !!sig.pasir2,
+      batu1: !!sig.batu1,
+      batu2: !!sig.batu2,
+    };
+    const activeKeys = AGG4_KEYS.filter((k) => agg4.activeSignals[k]);
+    if (activeKeys.length > 0) {
+      agg4.used = true;
+      agg4.lastSignalKey = activeKeys[activeKeys.length - 1];
+      agg4.lastSignalOffAt = null;
+    }
+  }
+
   return {
     active: true,
-    startedAt: Date.now(),
+    startedAt: options?.nowMs ?? Date.now(),
     channels: {
       pasir: initChannel("pasir"),
       batu: initChannel("batu"),
       semen: initChannel("semen"),
       air: initChannel("air"),
     },
+    agg4,
   };
 }
 
+function attributePositiveAggDelta(
+  agg4: ManualAgg4TrackerState,
+  delta: number,
+  nowMs: number,
+  jmfTargets?: ManualAgg4Targets
+): void {
+  if (delta <= 0) return;
+
+  const activeKeys = AGG4_KEYS.filter((k) => agg4.activeSignals[k]);
+  if (activeKeys.length === 1) {
+    agg4.inHopper[activeKeys[0]] += delta;
+    agg4.used = true;
+    return;
+  }
+
+  if (activeKeys.length > 1) {
+    // Lebih dari 1 tombol ditekan bersamaan -> bagi proporsional sesuai target JMF (atau rata jika target 0)
+    const targetSum = activeKeys.reduce(
+      (sum, k) => sum + Math.max(0, Number(jmfTargets?.[k]) || 0),
+      0
+    );
+    for (const k of activeKeys) {
+      const share =
+        targetSum > 0
+          ? Math.max(0, Number(jmfTargets?.[k]) || 0) / targetSum
+          : 1 / activeKeys.length;
+      agg4.inHopper[k] += delta * share;
+    }
+    agg4.used = true;
+    return;
+  }
+
+  // Tidak ada tombol yang sedang ditekan sekarang -> cek jendela settle setelah tombol dilepas
+  if (agg4.lastSignalKey && agg4.lastSignalOffAt !== null) {
+    const elapsed = nowMs - agg4.lastSignalOffAt;
+    if (
+      elapsed >= 0 &&
+      (elapsed <= MANUAL_AGG4_SETTLE_WINDOW_MS ||
+        (elapsed <= MANUAL_AGG4_DRIP_SETTLE_MS && delta <= MANUAL_AGG4_DRIP_MAX_DELTA_KG))
+    ) {
+      agg4.inHopper[agg4.lastSignalKey] += delta;
+      agg4.used = true;
+      return;
+    }
+  }
+
+  agg4.inHopper.unattributed += delta;
+}
+
+function updateAgg4SignalsState(
+  agg4: ManualAgg4TrackerState,
+  signals: ManualAggSignals | undefined,
+  nowMs: number
+): void {
+  if (!signals) return;
+
+  const prev = agg4.activeSignals;
+  const next: ManualAggSignals = {
+    pasir1: !!signals.pasir1,
+    pasir2: !!signals.pasir2,
+    batu1: !!signals.batu1,
+    batu2: !!signals.batu2,
+  };
+
+  let newlyPressed: ManualAggSignalKey | null = null;
+  let newlyReleased: ManualAggSignalKey | null = null;
+  for (const k of AGG4_KEYS) {
+    if (next[k] && !prev[k]) newlyPressed = k;
+    if (!next[k] && prev[k]) newlyReleased = k;
+  }
+
+  agg4.activeSignals = next;
+
+  const activeKeys = AGG4_KEYS.filter((k) => next[k]);
+  if (activeKeys.length > 0) {
+    agg4.used = true;
+    agg4.lastSignalKey = newlyPressed ?? activeKeys[activeKeys.length - 1];
+    agg4.lastSignalOffAt = null;
+  } else if (newlyReleased !== null) {
+    agg4.lastSignalKey = newlyReleased;
+    agg4.lastSignalOffAt = nowMs;
+  }
+}
+
+function updateAgg4SharedHopper(
+  agg4: ManualAgg4TrackerState,
+  totalAggWeight: number,
+  options?: ManualDumpTrackerOptions
+): void {
+  if (!agg4.enabled) return;
+
+  const nowMs = options?.nowMs ?? Date.now();
+  updateAgg4SignalsState(agg4, options?.signals, nowMs);
+
+  const th = MANUAL_DUMP_HYSTERESIS_KG.pasir;
+  const w = Math.max(0, Number(totalAggWeight) || 0);
+
+  if (agg4.phase === "STANDBY") {
+    if (w > agg4.highWaterWeight) {
+      const delta = w - agg4.highWaterWeight;
+      attributePositiveAggDelta(agg4, delta, nowMs, options?.jmfTargets);
+      agg4.highWaterWeight = w;
+    }
+    if (w > agg4.peak) {
+      agg4.peak = w;
+    }
+
+    if (w - agg4.trough >= th) {
+      agg4.phase = "FILLING";
+    } else if (agg4.peak - w >= th) {
+      agg4.phase = "DUMPING";
+      agg4.dumpStartInHopper = cloneBuckets(agg4.inHopper);
+      agg4.dumpStartPeak = agg4.peak;
+      agg4.trough = w;
+    }
+  } else if (agg4.phase === "FILLING") {
+    if (w > agg4.highWaterWeight) {
+      const delta = w - agg4.highWaterWeight;
+      attributePositiveAggDelta(agg4, delta, nowMs, options?.jmfTargets);
+      agg4.highWaterWeight = w;
+    }
+    if (w > agg4.peak) {
+      agg4.peak = w;
+    } else if (agg4.peak - w >= th) {
+      agg4.phase = "DUMPING";
+      agg4.dumpStartInHopper = cloneBuckets(agg4.inHopper);
+      agg4.dumpStartPeak = agg4.peak;
+      agg4.trough = w;
+    }
+  } else if (agg4.phase === "DUMPING") {
+    if (w < agg4.trough) {
+      agg4.trough = w;
+    } else if (w - agg4.trough >= th) {
+      // Selesai buang (atau buang sebagian) dan mulai menimbang siklus berikutnya
+      const cycleDrop = Math.max(0, agg4.dumpStartPeak - agg4.trough);
+      const ratio =
+        agg4.dumpStartPeak > 0 ? Math.min(1, cycleDrop / agg4.dumpStartPeak) : 0;
+
+      if (cycleDrop > 0 && ratio > 0) {
+        const startSum =
+          agg4.dumpStartInHopper.pasir1 +
+          agg4.dumpStartInHopper.pasir2 +
+          agg4.dumpStartInHopper.batu1 +
+          agg4.dumpStartInHopper.batu2 +
+          agg4.dumpStartInHopper.unattributed;
+
+        const scaleFactor =
+          startSum > 0 ? (agg4.dumpStartPeak / startSum) * ratio : 0;
+
+        if (startSum > 0) {
+          agg4.committed.pasir1 += agg4.dumpStartInHopper.pasir1 * scaleFactor;
+          agg4.committed.pasir2 += agg4.dumpStartInHopper.pasir2 * scaleFactor;
+          agg4.committed.batu1 += agg4.dumpStartInHopper.batu1 * scaleFactor;
+          agg4.committed.batu2 += agg4.dumpStartInHopper.batu2 * scaleFactor;
+          agg4.committed.unattributed += agg4.dumpStartInHopper.unattributed * scaleFactor;
+
+          const remScale = (agg4.dumpStartPeak / startSum) * (1 - ratio);
+          agg4.inHopper = {
+            pasir1: agg4.dumpStartInHopper.pasir1 * remScale,
+            pasir2: agg4.dumpStartInHopper.pasir2 * remScale,
+            batu1: agg4.dumpStartInHopper.batu1 * remScale,
+            batu2: agg4.dumpStartInHopper.batu2 * remScale,
+            unattributed: agg4.dumpStartInHopper.unattributed * remScale,
+          };
+        } else {
+          agg4.committed.unattributed += cycleDrop;
+          agg4.inHopper = emptyBuckets();
+          if (agg4.trough > 0) {
+            agg4.inHopper.unattributed = agg4.trough;
+          }
+        }
+        agg4.dumpCycles += 1;
+      }
+
+      // Mulai fase FILLING baru dari titik trough dan langsung atributkan kenaikan pertama (w - trough)
+      agg4.phase = "FILLING";
+      agg4.highWaterWeight = agg4.trough;
+      const refillDelta = Math.max(0, w - agg4.highWaterWeight);
+      if (refillDelta > 0) {
+        attributePositiveAggDelta(agg4, refillDelta, nowMs, options?.jmfTargets);
+        agg4.highWaterWeight = w;
+      }
+      agg4.peak = w;
+      agg4.trough = w;
+    }
+  }
+
+  agg4.lastWeight = w;
+}
+
 /**
- * Perbarui state tracker setiap kali angka 4 timbangan berubah.
- * Mutates `state.channels` in-place agar 0 alokasi GC pada frekuensi pembacaan loadcell tinggi (10-20 Hz).
+ * Perbarui state tracker setiap kali angka 4 timbangan (atau sinyal 4 tombol) berubah.
+ * Mutates `state` in-place agar minim alokasi GC pada frekuensi pembacaan loadcell tinggi (10-20 Hz).
  */
 export function updateManualDumpTracker(
   state: ManualDumpTrackerState,
-  weights: Record<ManualScaleKey, number>
+  weights: Record<ManualScaleKey, number>,
+  options?: ManualDumpTrackerOptions
 ): void {
   if (!state.active) return;
 
@@ -147,6 +484,13 @@ export function updateManualDumpTracker(
 
     ch.lastWeight = w;
   }
+
+  // Khusus SYSTEM 2 (1 hopper timbangan aggregate bersama): jalankan pelacakan atribusi 4-sinyal
+  if (state.agg4.enabled) {
+    const totalAggWeight =
+      Math.max(0, Number(weights.pasir) || 0) + Math.max(0, Number(weights.batu) || 0);
+    updateAgg4SharedHopper(state.agg4, totalAggWeight, options);
+  }
 }
 
 export function getManualDumpSummary(state: ManualDumpTrackerState): ManualDumpSummary {
@@ -164,11 +508,85 @@ export function getManualDumpSummary(state: ManualDumpTrackerState): ManualDumpS
     };
   };
 
+  const agg4 = state.agg4;
+  let liveP1 = agg4.committed.pasir1;
+  let liveP2 = agg4.committed.pasir2;
+  let liveB1 = agg4.committed.batu1;
+  let liveB2 = agg4.committed.batu2;
+  let liveUnattr = agg4.committed.unattributed;
+  let aggActiveDrop = 0;
+
+  if (agg4.enabled && agg4.phase === "DUMPING") {
+    aggActiveDrop = Math.max(0, agg4.dumpStartPeak - agg4.trough);
+    if (aggActiveDrop > 0 && agg4.dumpStartPeak > 0) {
+      const ratio = Math.min(1, aggActiveDrop / agg4.dumpStartPeak);
+      const startSum =
+        agg4.dumpStartInHopper.pasir1 +
+        agg4.dumpStartInHopper.pasir2 +
+        agg4.dumpStartInHopper.batu1 +
+        agg4.dumpStartInHopper.batu2 +
+        agg4.dumpStartInHopper.unattributed;
+
+      if (startSum > 0) {
+        const scaleFactor = (agg4.dumpStartPeak / startSum) * ratio;
+        liveP1 += agg4.dumpStartInHopper.pasir1 * scaleFactor;
+        liveP2 += agg4.dumpStartInHopper.pasir2 * scaleFactor;
+        liveB1 += agg4.dumpStartInHopper.batu1 * scaleFactor;
+        liveB2 += agg4.dumpStartInHopper.batu2 * scaleFactor;
+        liveUnattr += agg4.dumpStartInHopper.unattributed * scaleFactor;
+      } else {
+        liveUnattr += aggActiveDrop;
+      }
+    }
+  }
+
+  const r1 = (v: number) => Math.round(Math.max(0, v) * 10) / 10;
+  const agg4Summary: ManualAgg4Summary = {
+    enabled: agg4.enabled,
+    used: agg4.used,
+    pasir1: r1(liveP1),
+    pasir2: r1(liveP2),
+    batu1: r1(liveB1),
+    batu2: r1(liveB2),
+    unattributed: r1(liveUnattr),
+    inHopperPasir1: r1(agg4.inHopper.pasir1),
+    inHopperPasir2: r1(agg4.inHopper.pasir2),
+    inHopperBatu1: r1(agg4.inHopper.batu1),
+    inHopperBatu2: r1(agg4.inHopper.batu2),
+    activeSignals: { ...agg4.activeSignals },
+    lastSignalKey: agg4.lastSignalKey,
+  };
+
+  let pasirLive = build("pasir");
+  let batuLive = build("batu");
+
+  // Pada SYSTEM 2 saat 4-sinyal aktif dipakai, tampilkan total Pasir (P1+P2) dan Batu (B1+B2)
+  // yang sesungguhnya sudah ter-dumping agar kartu ringkasan live langsung akurat.
+  if (agg4.enabled && agg4.used) {
+    const aggCycles =
+      agg4.dumpCycles + (agg4.phase === "DUMPING" && aggActiveDrop > 0 ? 1 : 0);
+    pasirLive = {
+      dumpedKg: r1(agg4Summary.pasir1 + agg4Summary.pasir2),
+      cycles: aggCycles,
+      phase: agg4.phase,
+      currentWeight: r1(agg4Summary.inHopperPasir1 + agg4Summary.inHopperPasir2),
+      peakWeight: r1(agg4.peak),
+    };
+    batuLive = {
+      dumpedKg: r1(agg4Summary.batu1 + agg4Summary.batu2),
+      cycles: aggCycles,
+      phase: agg4.phase,
+      currentWeight: r1(agg4Summary.inHopperBatu1 + agg4Summary.inHopperBatu2),
+      peakWeight: r1(agg4.peak),
+    };
+  }
+
   return {
-    pasir: build("pasir"),
-    batu: build("batu"),
+    pasir: pasirLive,
+    batu: batuLive,
     semen: build("semen"),
     air: build("air"),
+    agg4: agg4Summary,
   };
 }
 
@@ -182,7 +600,69 @@ export function isManualDumpSummaryEqual(a: ManualDumpSummary, b: ManualDumpSumm
       return false;
     }
   }
+  const x = a.agg4;
+  const y = b.agg4;
+  if (
+    x.enabled !== y.enabled ||
+    x.used !== y.used ||
+    x.pasir1 !== y.pasir1 ||
+    x.pasir2 !== y.pasir2 ||
+    x.batu1 !== y.batu1 ||
+    x.batu2 !== y.batu2 ||
+    x.unattributed !== y.unattributed ||
+    x.inHopperPasir1 !== y.inHopperPasir1 ||
+    x.inHopperPasir2 !== y.inHopperPasir2 ||
+    x.inHopperBatu1 !== y.inHopperBatu1 ||
+    x.inHopperBatu2 !== y.inHopperBatu2 ||
+    x.lastSignalKey !== y.lastSignalKey ||
+    x.activeSignals.pasir1 !== y.activeSignals.pasir1 ||
+    x.activeSignals.pasir2 !== y.activeSignals.pasir2 ||
+    x.activeSignals.batu1 !== y.activeSignals.batu1 ||
+    x.activeSignals.batu2 !== y.activeSignals.batu2
+  ) {
+    return false;
+  }
   return true;
+}
+
+/**
+ * Menggabungkan hasil atribusi 4-sinyal dengan sisa unattributed (misal sisa material yang sudah
+ * ada di hopper sebelum tombol START ditekan lalu langsung dibuang) secara proporsional JMF.
+ */
+export function resolveAgg4FinalActuals(
+  agg4: ManualAgg4Summary,
+  jmfTargets: ManualAgg4Targets
+): ManualAgg4Targets {
+  let p1 = Math.max(0, agg4.pasir1);
+  let p2 = Math.max(0, agg4.pasir2);
+  let b1 = Math.max(0, agg4.batu1);
+  let b2 = Math.max(0, agg4.batu2);
+  const unattr = Math.max(0, agg4.unattributed);
+
+  if (unattr > 0) {
+    const tP1 = Math.max(0, Number(jmfTargets.pasir1) || 0);
+    const tP2 = Math.max(0, Number(jmfTargets.pasir2) || 0);
+    const tB1 = Math.max(0, Number(jmfTargets.batu1) || 0);
+    const tB2 = Math.max(0, Number(jmfTargets.batu2) || 0);
+    const tSum = tP1 + tP2 + tB1 + tB2;
+
+    if (tSum > 0) {
+      p1 += unattr * (tP1 / tSum);
+      p2 += unattr * (tP2 / tSum);
+      b1 += unattr * (tB1 / tSum);
+      b2 += unattr * (tB2 / tSum);
+    } else {
+      p1 += unattr;
+    }
+  }
+
+  const r1 = (v: number) => Math.round(v * 10) / 10;
+  return {
+    pasir1: r1(p1),
+    pasir2: r1(p2),
+    batu1: r1(b1),
+    batu2: r1(b2),
+  };
 }
 
 /**

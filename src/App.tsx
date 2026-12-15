@@ -75,6 +75,8 @@ import {
 } from "./lib/cloudMonitoring";
 import { buildLocalPlantDailyReport, buildTelegramProductionSummaryReply, formatIndonesianDateUpper, recalculatePlantSectionTotals, PlantDailyReportSection, DailyGradeSummary, DailySiloStockEntry } from "./lib/dailyProductionReport";
 import {
+  ManualAgg4Targets,
+  ManualAggSignals,
   ManualDumpSummary,
   ManualDumpTrackerState,
   allocateManualAggregateSplit,
@@ -82,6 +84,7 @@ import {
   createManualDumpTracker,
   getManualDumpSummary,
   isManualDumpSummaryEqual,
+  resolveAgg4FinalActuals,
   updateManualDumpTracker
 } from "./lib/manualDumpTracker";
 import {
@@ -5600,13 +5603,77 @@ export default function App() {
   const scalesRef = useRef(scales);
   scalesRef.current = scales;
 
-  // Smart Scale-Delta Dumping-Only Tracker untuk Mode MANUAL (tanpa tombol fisik ke Arduino)
+  // Smart Scale-Delta Dumping-Only Tracker untuk Mode MANUAL
+  // Pada SYSTEM 2 (1 hopper aggregate bersama), mendukung atribusi 4 sinyal (Pin 3, 4, 5, 6 Arduino: pasir1, pasir2, batu1, batu2)
   const manualDumpTrackerRef = useRef<ManualDumpTrackerState>(createIdleManualDumpTracker());
   const [manualDumpSummary, setManualDumpSummary] = useState<ManualDumpSummary>(() =>
     getManualDumpSummary(createIdleManualDumpTracker())
   );
   const manualDumpSummaryRef = useRef<ManualDumpSummary>(manualDumpSummary);
   manualDumpSummaryRef.current = manualDumpSummary;
+
+  // Status live 4 sinyal fisik aggregate dari Arduino (dibaca independen dari Power On / relay)
+  const hwManualAggSignalsRef = useRef<ManualAggSignals>({
+    pasir1: false,
+    pasir2: false,
+    batu1: false,
+    batu2: false,
+  });
+  const [hwManualAggSignals, setHwManualAggSignals] = useState<ManualAggSignals>({
+    pasir1: false,
+    pasir2: false,
+    batu1: false,
+    batu2: false,
+  });
+  const manualAgg4JmfTargetsRef = useRef<ManualAgg4Targets>({
+    pasir1: 0,
+    pasir2: 0,
+    batu1: 0,
+    batu2: 0,
+  });
+
+  const getActiveManualAggSignals = (): ManualAggSignals => {
+    const hw = hwManualAggSignalsRef.current;
+    const snap = relayActuatorSnapshotRef.current;
+    return {
+      pasir1: !!(hw.pasir1 || snap.gatePasir1SiloOpen),
+      pasir2: !!(hw.pasir2 || snap.gatePasir2SiloOpen),
+      batu1: !!(hw.batu1 || snap.gateBatu1SiloOpen),
+      batu2: !!(hw.batu2 || snap.gateBatu2SiloOpen),
+    };
+  };
+
+  const syncManualDumpTrackerNow = (
+    overrideWeights?: { pasir: number; batu: number; semen: number; air: number }
+  ) => {
+    if (
+      !isRunningRef.current ||
+      batchingModeRef.current !== 'MANUAL' ||
+      !manualDumpTrackerRef.current.active
+    ) {
+      return;
+    }
+    const cur = scalesRef.current;
+    updateManualDumpTracker(
+      manualDumpTrackerRef.current,
+      overrideWeights ?? {
+        pasir: cur.pasir.actual,
+        batu: cur.batu.actual,
+        semen: cur.semen.actual,
+        air: cur.air.actual,
+      },
+      {
+        isSystem2: batchingPlantModeRef.current === 'SYSTEM_2',
+        signals: getActiveManualAggSignals(),
+        jmfTargets: manualAgg4JmfTargetsRef.current,
+      }
+    );
+    const nextSummary = getManualDumpSummary(manualDumpTrackerRef.current);
+    if (!isManualDumpSummaryEqual(manualDumpSummaryRef.current, nextSummary)) {
+      manualDumpSummaryRef.current = nextSummary;
+      setManualDumpSummary(nextSummary);
+    }
+  };
 
   // Akumulator internal kontinu khusus simulasi timbangan Aggregate (Pasir & Batu)
   // agar pembacaan naik/turun mulus per kelipatan 5 kg (0, 5, 10, 15, 20...) tanpa macet pada pulsa jogging kecil.
@@ -5676,17 +5743,12 @@ export default function App() {
 
       // Mode MANUAL (Scale-Delta): rekam hanya material yang benar-benar ter-dumping (multi-timbang & anti-getaran)
       if (batchingModeRef.current === 'MANUAL' && manualDumpTrackerRef.current.active) {
-        updateManualDumpTracker(manualDumpTrackerRef.current, {
+        syncManualDumpTrackerNow({
           pasir: next.pasir.actual,
           batu: next.batu.actual,
           semen: next.semen.actual,
           air: next.air.actual,
         });
-        const nextSummary = getManualDumpSummary(manualDumpTrackerRef.current);
-        if (!isManualDumpSummaryEqual(manualDumpSummaryRef.current, nextSummary)) {
-          manualDumpSummaryRef.current = nextSummary;
-          setManualDumpSummary(nextSummary);
-        }
       }
     }
 
@@ -5954,6 +6016,18 @@ export default function App() {
   const [gateBatuSiloOpen, setGateBatuSiloOpen] = useState(false);
   const [gateBatu1SiloOpen, setGateBatu1SiloOpen] = useState(false);
   const [gateBatu2SiloOpen, setGateBatu2SiloOpen] = useState(false);
+
+  // Sinkronkan perubahan gate layar/mimic ke 4-sinyal Mode MANUAL SYSTEM 2 (berguna juga saat uji di Mode SIMULASI)
+  useEffect(() => {
+    if (
+      isRunningRef.current &&
+      batchingModeRef.current === 'MANUAL' &&
+      batchingPlantModeRef.current === 'SYSTEM_2' &&
+      manualDumpTrackerRef.current.active
+    ) {
+      syncManualDumpTrackerNow();
+    }
+  }, [gatePasir1SiloOpen, gatePasir2SiloOpen, gateBatu1SiloOpen, gateBatu2SiloOpen]);
 
   const [mixerDoor1OpenActive, setMixerDoor1OpenActive] = useState(false);
   const [mixerDoor2OpenActive, setMixerDoor2OpenActive] = useState(false);
@@ -7100,20 +7174,7 @@ export default function App() {
   );
 
   const operationModeRef = useRef<'SIMULASI' | 'PRODUKSI'>(operationMode);
-
-  useEffect(() => {
-    if (IS_DEMO_MODE) {
-      if (operationMode !== 'SIMULASI') {
-        setOperationMode('SIMULASI');
-        return;
-      }
-      operationModeRef.current = 'SIMULASI';
-      document.title = 'VERSI DEMO - Lisa Batch Plant HMI (Hanya Untuk Simulasi)';
-      return;
-    }
-    operationModeRef.current = operationMode;
-    localStorage.setItem('operation_mode', operationMode);
-  }, [operationMode]);
+  const prevOperationModeRef = useRef<'SIMULASI' | 'PRODUKSI'>(operationMode);
 
   // ----------------------------------------------------
   // REAL LOADCELL TELEMETRY & ARDUINO MEGA 2560 USB BINDING
@@ -7128,11 +7189,23 @@ export default function App() {
     batu2: null,
   });
   const [serialStatus, setSerialStatus] = useState<SerialStatus>(() => webSerialService.getStatus());
+
+  // Bersihkan sinyal tombol fisik 4-aggregate jika koneksi USB Arduino terputus agar tidak pernah macet ON
+  useEffect(() => {
+    if (!serialStatus.connected) {
+      const cur = hwManualAggSignalsRef.current;
+      if (cur.pasir1 || cur.pasir2 || cur.batu1 || cur.batu2) {
+        const cleared: ManualAggSignals = { pasir1: false, pasir2: false, batu1: false, batu2: false };
+        hwManualAggSignalsRef.current = cleared;
+        setHwManualAggSignals(cleared);
+        syncManualDumpTrackerNow();
+      }
+    }
+  }, [serialStatus.connected]);
   const [electronSerialPorts, setElectronSerialPorts] = useState<any[] | null>(null);
-  const [scaleIndicatorStates, setScaleIndicatorStates] = useState<Record<ScaleChannel, ScaleChannelState>>(() =>
+  const scaleIndicatorStatesRef = useRef<Record<ScaleChannel, ScaleChannelState>>(
     scaleIndicatorService.getSnapshot()
   );
-  const scaleIndicatorStatesRef = useRef<Record<ScaleChannel, ScaleChannelState>>(scaleIndicatorStates);
   const lastScaleChannelTsRef = useRef<Record<ScaleChannel, number>>({
     pasir: 0,
     batu: 0,
@@ -7140,13 +7213,136 @@ export default function App() {
     air: 0,
   });
 
+  // Terapkan snapshot fisik real-time dari indikator COM langsung ke state scales (bersih dari sisa simulasi)
+  const applyLivePhysicalScaleSnapshot = (
+    snap: Record<ScaleChannel, ScaleChannelState>,
+    resetIdleTargets: boolean
+  ) => {
+    const isSys2 = batchingPlantModeRef.current === 'SYSTEM_2';
+    const isIdle = !isRunningRef.current;
+
+    const readPhysical = (ch: ScaleChannel): number => {
+      const st = snap?.[ch];
+      if (!st || st.status !== 'CONNECTED') return 0;
+      return quantizeScaleWeight(ch, Number(st.weight) || 0);
+    };
+
+    const aggPhysical = readPhysical('pasir');
+    const batuPhysical = isSys2 ? 0 : readPhysical('batu');
+    const semenPhysical = readPhysical('semen');
+    const airPhysical = readPhysical('air');
+
+    simRawAggRef.current = { pasir: 0, batu: 0 };
+
+    setScalesSync(prev => {
+      const clearFlags = resetIdleTargets && isIdle;
+      const nextPasirTarget = clearFlags ? 0 : prev.pasir.target;
+      const nextBatuTarget = clearFlags ? 0 : prev.batu.target;
+      const nextSemenTarget = clearFlags ? 0 : prev.semen.target;
+      const nextAirTarget = clearFlags ? 0 : prev.air.target;
+
+      // Pada SYSTEM_2, satu timbangan fisik Aggregate tidak boleh menyisakan angka ganda di pasangan pasir/batu
+      const sys2StoneActive =
+        isSys2 &&
+        !isIdle &&
+        (relayActuatorSnapshotRef.current.gateBatu1SiloOpen ||
+          relayActuatorSnapshotRef.current.gateBatu2SiloOpen ||
+          gateBatuHopperOpenRef.current ||
+          gateBatu2HopperOpenRef.current ||
+          joggingBatu1Ref.current ||
+          joggingBatu2Ref.current ||
+          semiAutoDosingRef.current.batu1 ||
+          semiAutoDosingRef.current.batu2 ||
+          (nextBatuTarget > 0 && nextPasirTarget <= 0));
+
+      return {
+        pasir: {
+          ...prev.pasir,
+          actual: isSys2 ? (sys2StoneActive ? 0 : aggPhysical) : aggPhysical,
+          target: nextPasirTarget,
+          isActive: clearFlags ? false : prev.pasir.isActive,
+          isComplete: clearFlags ? false : prev.pasir.isComplete,
+        },
+        batu: {
+          ...prev.batu,
+          actual: isSys2 ? (sys2StoneActive ? aggPhysical : 0) : batuPhysical,
+          target: nextBatuTarget,
+          isActive: clearFlags ? false : prev.batu.isActive,
+          isComplete: clearFlags ? false : prev.batu.isComplete,
+        },
+        semen: {
+          ...prev.semen,
+          actual: semenPhysical,
+          target: nextSemenTarget,
+          isActive: clearFlags ? false : prev.semen.isActive,
+          isComplete: clearFlags ? false : prev.semen.isComplete,
+        },
+        air: {
+          ...prev.air,
+          actual: airPhysical,
+          target: nextAirTarget,
+          isActive: clearFlags ? false : prev.air.isActive,
+          isComplete: clearFlags ? false : prev.air.isComplete,
+        },
+      };
+    });
+  };
+
+  useEffect(() => {
+    if (IS_DEMO_MODE) {
+      if (operationMode !== 'SIMULASI') {
+        setOperationMode('SIMULASI');
+        return;
+      }
+      operationModeRef.current = 'SIMULASI';
+      prevOperationModeRef.current = 'SIMULASI';
+      document.title = 'VERSI DEMO - Lisa Batch Plant HMI (Hanya Untuk Simulasi)';
+      return;
+    }
+
+    const prevMode = prevOperationModeRef.current;
+    operationModeRef.current = operationMode;
+    prevOperationModeRef.current = operationMode;
+    localStorage.setItem('operation_mode', operationMode);
+
+    if (prevMode === operationMode) return;
+
+    if (operationMode === 'PRODUKSI') {
+      // Kembali dari SIMULASI -> REAL (R): bersihkan seluruh sisa simulasi & langsung sinkronkan angka indikator fisik
+      const localSnap = scaleIndicatorService.getSnapshot();
+      scaleIndicatorStatesRef.current = localSnap;
+      applyLivePhysicalScaleSnapshot(localSnap, true);
+      setTimeout(() => sendRealtimeStateSyncRef.current(), 0);
+
+      void scaleIndicatorService.refreshSnapshotsFromMain().then((freshSnap) => {
+        scaleIndicatorStatesRef.current = freshSnap;
+        if (operationModeRef.current === 'PRODUKSI') {
+          applyLivePhysicalScaleSnapshot(freshSnap, true);
+          setTimeout(() => sendRealtimeStateSyncRef.current(), 0);
+        }
+      });
+    } else {
+      // Masuk ke SIMULASI (S): pisahkan angka simulasi dari sisa berat riil agar bersih
+      simRawAggRef.current = { pasir: 0, batu: 0 };
+      if (!isRunningRef.current) {
+        setScalesSync(prev => ({
+          pasir: { ...prev.pasir, actual: 0, isActive: false, isComplete: false },
+          batu: { ...prev.batu, actual: 0, isActive: false, isComplete: false },
+          semen: { ...prev.semen, actual: 0, isActive: false, isComplete: false },
+          air: { ...prev.air, actual: 0, isActive: false, isComplete: false },
+        }));
+      }
+      setTimeout(() => sendRealtimeStateSyncRef.current(), 0);
+    }
+  }, [operationMode]);
+
   useEffect(() => {
     const onSerialStatus = (st: SerialStatus) => setSerialStatus(st);
     webSerialService.registerStatusCallback(onSerialStatus);
 
+    // Update ref secara sinkron tanpa memicu full re-render App pada tiap tick frame serial
     const unsubScaleStatus = scaleIndicatorService.subscribeStatus((snap) => {
       scaleIndicatorStatesRef.current = snap;
-      setScaleIndicatorStates(snap);
     });
 
     const api = (window as any).electronAPI;
@@ -7183,7 +7379,12 @@ export default function App() {
 
     const unsubScaleTelemetry = scaleIndicatorService.subscribeTelemetry((evt) => {
       let targetCh: ScaleChannel = evt.channel;
-      if (operationModeRef.current === 'PRODUKSI' && batchingPlantModeRef.current === 'SYSTEM_2' && evt.channel === 'pasir') {
+      const isSys2AggEvent =
+        operationModeRef.current === 'PRODUKSI' &&
+        batchingPlantModeRef.current === 'SYSTEM_2' &&
+        evt.channel === 'pasir';
+
+      if (isSys2AggEvent) {
         const snap = relayActuatorSnapshotRef.current;
         const curScales = scalesRef.current;
         const stoneActiveNow =
@@ -7195,7 +7396,13 @@ export default function App() {
           joggingBatu2Ref.current ||
           semiAutoDosingRef.current.batu1 ||
           semiAutoDosingRef.current.batu2 ||
-          (curScales.batu.target > 0 && curScales.pasir.target <= 0 && !snap.gatePasir1SiloOpen && !snap.gatePasir2SiloOpen && !gatePasirHopperOpenRef.current && !gatePasir2HopperOpenRef.current);
+          (isRunningRef.current &&
+            curScales.batu.target > 0 &&
+            curScales.pasir.target <= 0 &&
+            !snap.gatePasir1SiloOpen &&
+            !snap.gatePasir2SiloOpen &&
+            !gatePasirHopperOpenRef.current &&
+            !gatePasir2HopperOpenRef.current);
         if (stoneActiveNow) {
           targetCh = 'batu';
         }
@@ -7206,6 +7413,23 @@ export default function App() {
       if (operationModeRef.current === 'PRODUKSI') {
         const quantizedWeight = quantizeScaleWeight(targetCh, evt.weight);
         setScalesSync(prev => {
+          if (isSys2AggEvent) {
+            const partnerCh: ScaleChannel = targetCh === 'pasir' ? 'batu' : 'pasir';
+            if (prev[targetCh].actual === quantizedWeight && prev[partnerCh].actual === 0) {
+              return prev;
+            }
+            return {
+              ...prev,
+              [targetCh]: {
+                ...prev[targetCh],
+                actual: quantizedWeight,
+              },
+              [partnerCh]: {
+                ...prev[partnerCh],
+                actual: 0,
+              },
+            };
+          }
           if (!prev[targetCh] || prev[targetCh].actual === quantizedWeight) return prev;
           return {
             ...prev,
@@ -11130,12 +11354,25 @@ export default function App() {
       prevScalesRef.current = initialScales;
 
       // Inisialisasi Smart Scale-Delta Dumping-Only Tracker dari posisi berat awal saat tombol START ditekan
-      const nextTracker = createManualDumpTracker({
-        pasir: initialScales.pasir.actual,
-        batu: initialScales.batu.actual,
-        semen: initialScales.semen.actual,
-        air: initialScales.air.actual,
-      });
+      manualAgg4JmfTargetsRef.current = {
+        pasir1: Math.round(manualFullTargets.pasir1),
+        pasir2: Math.round(manualFullTargets.pasir2),
+        batu1: Math.round(manualFullTargets.batu1),
+        batu2: Math.round(manualFullTargets.batu2),
+      };
+      const nextTracker = createManualDumpTracker(
+        {
+          pasir: initialScales.pasir.actual,
+          batu: initialScales.batu.actual,
+          semen: initialScales.semen.actual,
+          air: initialScales.air.actual,
+        },
+        {
+          isSystem2: batchingPlantModeRef.current === 'SYSTEM_2',
+          signals: getActiveManualAggSignals(),
+          jmfTargets: manualAgg4JmfTargetsRef.current,
+        }
+      );
       manualDumpTrackerRef.current = nextTracker;
       const initSummary = getManualDumpSummary(nextTracker);
       manualDumpSummaryRef.current = initSummary;
@@ -20113,18 +20350,46 @@ export default function App() {
           batu2: Math.round(recB2 * physicalManualVol * 10) / 10,
         };
 
-    // Aturan khusus Mode Manual pada porsi mixing nyata (physicalManualVol):
-    // Pasir 2 & Batu 2 otomatis terisi sesuai spek (±20 kg), sisanya masuk semua ke Pasir 1 & Batu 1.
-    const pasirSplit = allocateManualAggregateSplit(
-      totalDumpedPasir,
-      manualOrderTargets.pasir1,
-      manualOrderTargets.pasir2
-    );
-    const batuSplit = allocateManualAggregateSplit(
-      totalDumpedBatu,
-      manualOrderTargets.batu1,
-      manualOrderTargets.batu2
-    );
+    // Pada SYSTEM 2 (1 hopper aggregate bersama): jika 4 sinyal Arduino (P1/P2/B1/B2) terdeteksi aktif selama produksi,
+    // gunakan angka penimbangan NYATA per material dari tracker 4-sinyal. Jika tidak ada sinyal / SYSTEM 1 & 3,
+    // gunakan aturan pembagian otomatis eksisting (backward-compatible 100%).
+    const useAgg4Real =
+      batchingPlantModeRef.current === 'SYSTEM_2' && dumpSummary.agg4.used;
+
+    let baseActP1: number;
+    let baseActP2: number;
+    let baseActB1: number;
+    let baseActB2: number;
+
+    if (useAgg4Real) {
+      const resolvedAgg4 = resolveAgg4FinalActuals(dumpSummary.agg4, {
+        pasir1: manualOrderTargets.pasir1,
+        pasir2: manualOrderTargets.pasir2,
+        batu1: manualOrderTargets.batu1,
+        batu2: manualOrderTargets.batu2,
+      });
+      baseActP1 = resolvedAgg4.pasir1;
+      baseActP2 = resolvedAgg4.pasir2;
+      baseActB1 = resolvedAgg4.batu1;
+      baseActB2 = resolvedAgg4.batu2;
+    } else {
+      // Aturan khusus Mode Manual pada porsi mixing nyata (physicalManualVol):
+      // Pasir 2 & Batu 2 otomatis terisi sesuai spek (±20 kg), sisanya masuk semua ke Pasir 1 & Batu 1.
+      const pasirSplit = allocateManualAggregateSplit(
+        totalDumpedPasir,
+        manualOrderTargets.pasir1,
+        manualOrderTargets.pasir2
+      );
+      const batuSplit = allocateManualAggregateSplit(
+        totalDumpedBatu,
+        manualOrderTargets.batu1,
+        manualOrderTargets.batu2
+      );
+      baseActP1 = pasirSplit.actual1;
+      baseActP2 = pasirSplit.actual2;
+      baseActB1 = batuSplit.actual1;
+      baseActB2 = batuSplit.actual2;
+    }
 
     const targetPasir = Math.round((manualOrderTargets.pasir + manualTopupJmf.pasir) * 10) / 10;
     const targetBatu = Math.round((manualOrderTargets.batu + manualTopupJmf.batu) * 10) / 10;
@@ -20135,10 +20400,10 @@ export default function App() {
     const targetBatu1 = Math.round((manualOrderTargets.batu1 + manualTopupJmf.batu1) * 10) / 10;
     const targetBatu2 = Math.round((manualOrderTargets.batu2 + manualTopupJmf.batu2) * 10) / 10;
 
-    const actP1 = Math.round((pasirSplit.actual1 + manualTopupJmf.pasir1) * 10) / 10;
-    const actP2 = Math.round((pasirSplit.actual2 + manualTopupJmf.pasir2) * 10) / 10;
-    const actB1 = Math.round((batuSplit.actual1 + manualTopupJmf.batu1) * 10) / 10;
-    const actB2 = Math.round((batuSplit.actual2 + manualTopupJmf.batu2) * 10) / 10;
+    const actP1 = Math.round((baseActP1 + manualTopupJmf.pasir1) * 10) / 10;
+    const actP2 = Math.round((baseActP2 + manualTopupJmf.pasir2) * 10) / 10;
+    const actB1 = Math.round((baseActB1 + manualTopupJmf.batu1) * 10) / 10;
+    const actB2 = Math.round((baseActB2 + manualTopupJmf.batu2) * 10) / 10;
     const actSemen = Math.round((totalDumpedSemen + manualTopupJmf.semen) * 10) / 10;
     const actAir = Math.round((totalDumpedAir + manualTopupJmf.air) * 10) / 10;
 
@@ -20209,7 +20474,7 @@ export default function App() {
       {
         id: 'STOP-MANUAL-REC-' + Math.random().toString(36).substring(7).toUpperCase(),
         timestamp: new Date(),
-        message: `[REKAM MANUAL SELESAI] ${totalVolumeProduksi} m³${manualTopupVol > 0 ? ` (${physicalManualVol} m³ real + ${manualTopupVol} m³ JMF)` : ''} (${detectedCycles}x timbang) • PS1: ${actP1} kg, PS2: ${actP2} kg | BT1: ${actB1} kg, BT2: ${actB2} kg | SM: ${actSemen} kg | AIR: ${actAir} L`,
+        message: `[REKAM MANUAL SELESAI${useAgg4Real ? ' • 4-SINYAL' : ''}] ${totalVolumeProduksi} m³${manualTopupVol > 0 ? ` (${physicalManualVol} m³ real + ${manualTopupVol} m³ JMF)` : ''} (${detectedCycles}x timbang) • PS1: ${actP1} kg, PS2: ${actP2} kg | BT1: ${actB1} kg, BT2: ${actB2} kg | SM: ${actSemen} kg | AIR: ${actAir} L`,
         type: 'done'
       },
       ...prev
@@ -21709,20 +21974,29 @@ export default function App() {
       const valWaiting = getTelemetryValue(data, ['waiting', 'waiting_hopper', 'w_waiting', 'weight_waiting', 'wh']);
 
       // Perform a clean, atomic scale update matching telemetry weights
+      // Jangan menimpa channel yang sudah terhubung langsung ke indikator fisik SGW-3015s (COM RS-232)
       if (valPasir !== null || valBatu !== null || valSemen !== null || valAir !== null) {
-        setScalesSync(prev => {
-          const next = {
-            pasir: { ...prev.pasir },
-            batu: { ...prev.batu },
-            semen: { ...prev.semen },
-            air: { ...prev.air }
-          };
-          if (valPasir !== null) next.pasir.actual = snapAggregateWeightKg(valPasir);
-          if (valBatu !== null) next.batu.actual = snapAggregateWeightKg(valBatu);
-          if (valSemen !== null) next.semen.actual = parseFloat(valSemen.toFixed(1));
-          if (valAir !== null) next.air.actual = parseFloat(valAir.toFixed(1));
-          return next;
-        });
+        const dedicated = scaleIndicatorStatesRef.current;
+        const isSys2 = batchingPlantModeRef.current === 'SYSTEM_2';
+        const allowPasir = valPasir !== null && dedicated?.pasir?.status !== 'CONNECTED';
+        const allowBatu = valBatu !== null && (isSys2 ? dedicated?.pasir?.status !== 'CONNECTED' : dedicated?.batu?.status !== 'CONNECTED');
+        const allowSemen = valSemen !== null && dedicated?.semen?.status !== 'CONNECTED';
+        const allowAir = valAir !== null && dedicated?.air?.status !== 'CONNECTED';
+        if (allowPasir || allowBatu || allowSemen || allowAir) {
+          setScalesSync(prev => {
+            const next = {
+              pasir: { ...prev.pasir },
+              batu: { ...prev.batu },
+              semen: { ...prev.semen },
+              air: { ...prev.air }
+            };
+            if (allowPasir && valPasir !== null) next.pasir.actual = snapAggregateWeightKg(valPasir);
+            if (allowBatu && valBatu !== null) next.batu.actual = snapAggregateWeightKg(valBatu);
+            if (allowSemen && valSemen !== null) next.semen.actual = parseFloat(valSemen.toFixed(1));
+            if (allowAir && valAir !== null) next.air.actual = parseFloat(valAir.toFixed(1));
+            return next;
+          });
+        }
       }
 
       if (valWaiting !== null) {
@@ -21737,19 +22011,51 @@ export default function App() {
       const prevBtn = prevHwButtonsRef.current;
       const hasEdge = (key: string) => btn[key] !== undefined && !!btn[key] !== !!prevBtn[key];
 
+      // Selalu tangkap 4 sinyal tombol fisik Aggregate (Pin 3, 4, 5, 6) untuk Mode MANUAL SYSTEM 2,
+      // independen dari Power On agar tetap merekam walau operator menjalankan panel fisik langsung.
+      const prevHwAgg = hwManualAggSignalsRef.current;
+      const nextHwAgg: ManualAggSignals = {
+        pasir1: btn.pasir1 !== undefined ? !!btn.pasir1 : prevHwAgg.pasir1,
+        pasir2: btn.pasir2 !== undefined ? !!btn.pasir2 : prevHwAgg.pasir2,
+        batu1: btn.batu1 !== undefined ? !!btn.batu1 : prevHwAgg.batu1,
+        batu2: btn.batu2 !== undefined ? !!btn.batu2 : prevHwAgg.batu2,
+      };
+      if (
+        nextHwAgg.pasir1 !== prevHwAgg.pasir1 ||
+        nextHwAgg.pasir2 !== prevHwAgg.pasir2 ||
+        nextHwAgg.batu1 !== prevHwAgg.batu1 ||
+        nextHwAgg.batu2 !== prevHwAgg.batu2
+      ) {
+        hwManualAggSignalsRef.current = nextHwAgg;
+        setHwManualAggSignals(nextHwAgg);
+        if (
+          isRunningRef.current &&
+          batchingModeRef.current === 'MANUAL' &&
+          batchingPlantModeRef.current === 'SYSTEM_2' &&
+          manualDumpTrackerRef.current.active
+        ) {
+          syncManualDumpTrackerNow();
+        }
+      }
+
       // Tombol fisik POWER ON bersifat independen (tidak memicu start/stop maupun relay aktuator)
       if (hasEdge('power')) {
         handleManualDeviceToggle('powerToggle', !!btn.power);
       }
 
       const canManualPanelControl = isPowerOnRef.current && (!isAutoRef.current || (isAutoRef.current && isRunningRef.current && isPausedRef.current));
+      // Pengaman anti-latching: di Mode MANUAL (rekam murni), 4 input sinyal aggregate (Pin 3-6)
+      // tidak boleh menggemakan balik output Relay 5-8 agar tidak mengunci solenoid panel fisik.
+      const isPureManualRecording = batchingModeRef.current === 'MANUAL';
 
       if (canManualPanelControl) {
 
-        if (hasEdge('pasir1')) setGatePasir1SiloOpen(!!btn.pasir1);
-        if (hasEdge('pasir2')) setGatePasir2SiloOpen(!!btn.pasir2);
-        if (hasEdge('batu1')) setGateBatu1SiloOpen(!!btn.batu1);
-        if (hasEdge('batu2')) setGateBatu2SiloOpen(!!btn.batu2);
+        if (!isPureManualRecording) {
+          if (hasEdge('pasir1')) setGatePasir1SiloOpen(!!btn.pasir1);
+          if (hasEdge('pasir2')) setGatePasir2SiloOpen(!!btn.pasir2);
+          if (hasEdge('batu1')) setGateBatu1SiloOpen(!!btn.batu1);
+          if (hasEdge('batu2')) setGateBatu2SiloOpen(!!btn.batu2);
+        }
 
         if (hasEdge('dump_semen')) {
           const hwDump1 = !!btn.dump_semen;
@@ -24608,8 +24914,106 @@ export default function App() {
                   })}
                 </div>
 
+                {batchingPlantMode === 'SYSTEM_2' && (
+                  <div className="bg-[#050914] border border-cyan-500/30 rounded p-1.5 flex flex-col gap-1 font-mono">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[6.8px] font-black tracking-wider text-cyan-300 uppercase">
+                        4-SINYAL AGGREGATE (PIN 3–6)
+                      </span>
+                      <span
+                        className={`text-[6.2px] font-black px-1 py-0.2 rounded border uppercase ${
+                          manualDumpSummary.agg4.used
+                            ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/40'
+                            : 'bg-slate-900 text-slate-400 border-slate-700'
+                        }`}
+                      >
+                        {manualDumpSummary.agg4.used ? '4-SINYAL AKTIF' : 'SIAGA SINYAL'}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-4 gap-1">
+                      {(
+                        [
+                          {
+                            key: 'pasir1',
+                            label: 'P1',
+                            pin: 'D3',
+                            active: hwManualAggSignals.pasir1 || gatePasir1SiloOpen,
+                            dumped: manualDumpSummary.agg4.pasir1,
+                            inHop: manualDumpSummary.agg4.inHopperPasir1,
+                            activeCls: 'bg-amber-500/25 border-amber-400 text-amber-200',
+                            dotCls: 'bg-amber-400 shadow-[0_0_6px_#fbbf24]',
+                          },
+                          {
+                            key: 'pasir2',
+                            label: 'P2',
+                            pin: 'D4',
+                            active: hwManualAggSignals.pasir2 || gatePasir2SiloOpen,
+                            dumped: manualDumpSummary.agg4.pasir2,
+                            inHop: manualDumpSummary.agg4.inHopperPasir2,
+                            activeCls: 'bg-amber-500/25 border-amber-400 text-amber-200',
+                            dotCls: 'bg-amber-400 shadow-[0_0_6px_#fbbf24]',
+                          },
+                          {
+                            key: 'batu1',
+                            label: 'B1',
+                            pin: 'D5',
+                            active: hwManualAggSignals.batu1 || gateBatu1SiloOpen,
+                            dumped: manualDumpSummary.agg4.batu1,
+                            inHop: manualDumpSummary.agg4.inHopperBatu1,
+                            activeCls: 'bg-sky-500/25 border-sky-400 text-sky-200',
+                            dotCls: 'bg-sky-400 shadow-[0_0_6px_#38bdf8]',
+                          },
+                          {
+                            key: 'batu2',
+                            label: 'B2',
+                            pin: 'D6',
+                            active: hwManualAggSignals.batu2 || gateBatu2SiloOpen,
+                            dumped: manualDumpSummary.agg4.batu2,
+                            inHop: manualDumpSummary.agg4.inHopperBatu2,
+                            activeCls: 'bg-sky-500/25 border-sky-400 text-sky-200',
+                            dotCls: 'bg-sky-400 shadow-[0_0_6px_#38bdf8]',
+                          },
+                        ] as const
+                      ).map((sig) => (
+                        <div
+                          key={sig.key}
+                          className={`rounded border px-1 py-0.5 flex flex-col items-center leading-tight transition-colors ${
+                            sig.active
+                              ? sig.activeCls
+                              : 'bg-slate-950/90 border-slate-800 text-slate-400'
+                          }`}
+                        >
+                          <div className="flex items-center gap-1">
+                            <span
+                              className={`w-1.5 h-1.5 rounded-full ${
+                                sig.active ? sig.dotCls : 'bg-slate-700'
+                              }`}
+                            />
+                            <span className="text-[7px] font-black">{sig.label}</span>
+                            <span className="text-[5.8px] opacity-70">{sig.pin}</span>
+                          </div>
+                          <span className="text-[8px] font-black text-white">
+                            {Math.round(sig.dumped)}
+                          </span>
+                          <span className="text-[5.8px] text-slate-400">
+                            isi:{Math.round(sig.inHop)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 <p className="text-[7px] text-slate-400 font-mono leading-snug pt-0.5">
-                  Hitung otomatis material ter-dumping (multi-timbang). Pasir 2 &amp; Batu 2 ikut spek (±20 kg), sisa masuk Pasir 1 &amp; Batu 1 saat tekan <strong className="text-[#00ffd0]">SELESAI</strong>.
+                  {batchingPlantMode === 'SYSTEM_2' ? (
+                    <>
+                      Sistem 2 mendukung <strong className="text-cyan-300">4 sinyal tombol/solenoid (Pin 3–6)</strong> untuk pisah real Pasir 1/2 &amp; Batu 1/2 dalam 1 timbangan saat tekan <strong className="text-[#00ffd0]">SELESAI</strong>.
+                    </>
+                  ) : (
+                    <>
+                      Hitung otomatis material ter-dumping (multi-timbang). Pasir 2 &amp; Batu 2 ikut spek (±20 kg), sisa masuk Pasir 1 &amp; Batu 1 saat tekan <strong className="text-[#00ffd0]">SELESAI</strong>.
+                    </>
+                  )}
                 </p>
               </div>
             ) : (

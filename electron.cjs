@@ -940,6 +940,9 @@ for (const ch of SCALE_CHANNELS) {
     error: null,
     lastUpdated: 0,
     lastLogTime: 0,
+    lastBroadcastWeight: null,
+    lastTelemetryBroadcastAt: 0,
+    lastStatusBroadcastAt: 0,
     manualDisconnect: true,
     reconnectTimer: null
   };
@@ -1059,6 +1062,9 @@ function closeScalePortOnly(entry) {
     const portObj = entry.portInstance;
     entry.portInstance = null;
     entry.buffer = '';
+    entry.lastBroadcastWeight = null;
+    entry.lastTelemetryBroadcastAt = 0;
+    entry.lastStatusBroadcastAt = 0;
     if (!portObj) {
       resolve();
       return;
@@ -1194,48 +1200,76 @@ async function connectScaleChannel(rawChannel, config) {
           const { frames, remainder } = splitSgw3015sFramesMain(entry.buffer);
           entry.buffer = remainder;
 
+          let latestValid = null;
+          let latestOverload = null;
+          const now = Date.now();
+
           for (const frame of frames) {
             const parsed = parseSgw3015sFrameMain(frame);
-            const now = Date.now();
-            entry.rawFrame = parsed.rawFrame;
-            entry.overload = parsed.overload;
-            entry.stable = parsed.stable;
-            entry.lastUpdated = now;
-
             if (parsed.overload) {
-              entry.error = `OVERLOAD/ERROR (${parsed.rawFrame})`;
-              broadcastScaleStatus(ch);
-              if (now - entry.lastLogTime >= 2000) {
-                entry.lastLogTime = now;
-                broadcastScaleLog(ch, `Peringatan indikator ${targetPort}: ${parsed.rawFrame}`, 'warning');
-              }
-              continue;
+              latestOverload = parsed;
+            } else if (parsed.valid && parsed.weightKg !== null) {
+              latestValid = parsed;
             }
+          }
 
-            if (parsed.valid && parsed.weightKg !== null) {
-              entry.weight = parsed.weightKg;
-              entry.rawWeightKg = parsed.rawWeightKg;
-              entry.error = null;
+          if (latestOverload && !latestValid) {
+            const hadOverload = entry.overload;
+            entry.rawFrame = latestOverload.rawFrame;
+            entry.overload = true;
+            entry.stable = latestOverload.stable;
+            entry.lastUpdated = now;
+            entry.error = `OVERLOAD/ERROR (${latestOverload.rawFrame})`;
+            if (!hadOverload || now - entry.lastStatusBroadcastAt >= 500) {
+              entry.lastStatusBroadcastAt = now;
               broadcastScaleStatus(ch);
+            }
+            if (now - entry.lastLogTime >= 2000) {
+              entry.lastLogTime = now;
+              broadcastScaleLog(ch, `Peringatan indikator ${targetPort}: ${latestOverload.rawFrame}`, 'warning');
+            }
+          } else if (latestValid) {
+            const prevWeight = entry.lastBroadcastWeight;
+            const hadErrorOrOverload = Boolean(entry.overload || entry.error);
+            const weightChanged = prevWeight === null || prevWeight !== latestValid.weightKg;
+
+            entry.rawFrame = latestValid.rawFrame;
+            entry.overload = false;
+            entry.stable = latestValid.stable;
+            entry.lastUpdated = now;
+            entry.weight = latestValid.weightKg;
+            entry.rawWeightKg = latestValid.rawWeightKg;
+            entry.error = null;
+
+            // Kirim instan saat berat berubah; saat berat diam, kirim heartbeat tiap 200ms agar IPC tidak menumpuk
+            if (weightChanged || hadErrorOrOverload || now - entry.lastTelemetryBroadcastAt >= 200) {
+              entry.lastBroadcastWeight = latestValid.weightKg;
+              entry.lastTelemetryBroadcastAt = now;
               broadcastToAllWindows('scale:telemetry-update', {
                 channel: ch,
-                [ch]: parsed.weightKg,
-                weight: parsed.weightKg,
-                rawWeightKg: parsed.rawWeightKg,
-                stable: parsed.stable,
+                [ch]: latestValid.weightKg,
+                weight: latestValid.weightKg,
+                rawWeightKg: latestValid.rawWeightKg,
+                stable: latestValid.stable,
                 overload: false,
-                rawFrame: parsed.rawFrame,
+                rawFrame: latestValid.rawFrame,
                 port: targetPort,
                 timestamp: now
               });
-              if (now - entry.lastLogTime >= 3000) {
-                entry.lastLogTime = now;
-                broadcastScaleLog(
-                  ch,
-                  `RX ${targetPort}: ${parsed.weightKg.toFixed(1)} kg (${parsed.stable === true ? 'ST' : parsed.stable === false ? 'US' : 'RAW'}) [${parsed.rawFrame}]`,
-                  'rx'
-                );
-              }
+            }
+
+            if (weightChanged || hadErrorOrOverload || now - entry.lastStatusBroadcastAt >= 500) {
+              entry.lastStatusBroadcastAt = now;
+              broadcastScaleStatus(ch);
+            }
+
+            if (now - entry.lastLogTime >= 3000) {
+              entry.lastLogTime = now;
+              broadcastScaleLog(
+                ch,
+                `RX ${targetPort}: ${latestValid.weightKg.toFixed(1)} kg (${latestValid.stable === true ? 'ST' : latestValid.stable === false ? 'US' : 'RAW'}) [${latestValid.rawFrame}]`,
+                'rx'
+              );
             }
           }
         } catch (parseErr) {

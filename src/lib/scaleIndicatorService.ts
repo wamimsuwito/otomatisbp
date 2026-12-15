@@ -113,6 +113,7 @@ class ScaleIndicatorManager {
 
   // Browser Web Serial fallback handles (ketika tidak berjalan di Electron)
   private webPorts = new Map<ScaleChannel, { port: any; reader: any; reading: boolean; lastLogTime: number }>();
+  private lastStatusEmitByChannel: Record<ScaleChannel, number> = { pasir: 0, batu: 0, semen: 0, air: 0 };
   private electronListenersBound = false;
   private hasTriggeredInitialAutoConnect = false;
 
@@ -163,9 +164,16 @@ class ScaleIndicatorManager {
       api.onScaleTelemetryUpdate((data: any) => {
         const ch = normalizeScaleChannelKey(data?.channel);
         if (!ch || typeof data?.weight !== 'number') return;
+        const prev = this.states[ch];
         const quantizedWeight = quantizeScaleWeight(ch, data.weight);
+        const nowTs = data.timestamp || Date.now();
+        const statusOrWeightChanged =
+          prev.status !== 'CONNECTED' ||
+          prev.weight !== quantizedWeight ||
+          prev.overload !== !!data.overload ||
+          prev.error !== null;
         this.states[ch] = {
-          ...this.states[ch],
+          ...prev,
           channel: ch,
           status: 'CONNECTED',
           weight: quantizedWeight,
@@ -173,11 +181,14 @@ class ScaleIndicatorManager {
           stable: data.stable ?? null,
           overload: !!data.overload,
           rawFrame: data.rawFrame || '',
-          port: data.port || this.states[ch].port,
+          port: data.port || prev.port,
           error: null,
-          lastUpdated: data.timestamp || Date.now(),
+          lastUpdated: nowTs,
         };
-        this.emitStatus();
+        if (statusOrWeightChanged || nowTs - this.lastStatusEmitByChannel[ch] >= 350) {
+          this.lastStatusEmitByChannel[ch] = nowTs;
+          this.emitStatus();
+        }
         this.emitTelemetry({
           channel: ch,
           weight: quantizedWeight,
@@ -261,6 +272,36 @@ class ScaleIndicatorManager {
       semen: { ...this.states.semen },
       air: { ...this.states.air },
     };
+  }
+
+  public async refreshSnapshotsFromMain(): Promise<Record<ScaleChannel, ScaleChannelState>> {
+    this.bindElectronListeners();
+    const api = this.getElectronApi();
+    if (api?.getScaleStatuses) {
+      try {
+        const snap = await api.getScaleStatuses();
+        if (snap && typeof snap === 'object') {
+          for (const ch of CHANNELS) {
+            if (snap[ch]) {
+              const snapWeight =
+                typeof snap[ch].weight === 'number'
+                  ? quantizeScaleWeight(ch, snap[ch].weight)
+                  : this.states[ch].weight;
+              this.states[ch] = {
+                ...this.states[ch],
+                ...snap[ch],
+                channel: ch,
+                weight: snapWeight,
+              };
+            }
+          }
+          this.emitStatus();
+        }
+      } catch {
+        // fallback ke snapshot lokal terakhir
+      }
+    }
+    return this.getSnapshot();
   }
 
   public subscribeStatus(cb: StatusListener): () => void {
