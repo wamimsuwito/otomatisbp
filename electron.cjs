@@ -2346,6 +2346,7 @@ async function pushPlantSnapshotToFirestore(snapshot) {
   const todayVolumeM3 = Math.max(0, Math.round((Number(snapshot?.todayVolumeM3) || 0) * 100) / 100);
   const todayBatchCount = Math.max(0, Math.floor(Number(snapshot?.todayBatchCount) || 0));
   const currentConcreteGrade = String(snapshot?.currentConcreteGrade || '').trim().slice(0, 60);
+  const activeOperatorName = String(snapshot?.activeOperatorName || snapshot?.operatorName || '').trim().slice(0, 60);
   const statusStr = snapshot?.status === 'ACTIVE' ? 'ACTIVE' : 'IDLE';
   const rawMixingVol = Number(snapshot?.currentMixingVolumeM3);
   const currentMixingVolumeM3 =
@@ -2383,6 +2384,8 @@ async function pushPlantSnapshotToFirestore(snapshot) {
       currentMixingVolumeM3: { doubleValue: currentMixingVolumeM3 },
       todayBatchCount: { integerValue: String(todayBatchCount) },
       currentConcreteGrade: { stringValue: currentConcreteGrade },
+      activeOperatorName: { stringValue: activeOperatorName },
+      operatorName: { stringValue: activeOperatorName },
       status: { stringValue: statusStr },
       lastUpdatedMillis: { integerValue: String(lastUpdatedMillis) },
       ...(dailyReportJsonStr ? { dailyReportJson: { stringValue: dailyReportJsonStr } } : {}),
@@ -2416,6 +2419,7 @@ async function pushPlantSnapshotToFirestore(snapshot) {
       todayVolumeM3,
       currentMixingVolumeM3,
       todayBatchCount,
+      activeOperatorName,
       status: statusStr
     };
 
@@ -2622,6 +2626,8 @@ function setupCloudSyncIpcHandlers() {
           currentMixingVolumeM3: Number(f.currentMixingVolumeM3?.doubleValue ?? f.currentMixingVolumeM3?.integerValue ?? 0) || 0,
           todayBatchCount: Number(f.todayBatchCount?.integerValue ?? f.todayBatchCount?.doubleValue ?? 0) || 0,
           currentConcreteGrade: String(f.currentConcreteGrade?.stringValue || '').trim(),
+          activeOperatorName: String(f.activeOperatorName?.stringValue || f.operatorName?.stringValue || '').trim(),
+          operatorName: String(f.operatorName?.stringValue || f.activeOperatorName?.stringValue || '').trim(),
           status: String(f.status?.stringValue || 'IDLE').toUpperCase() === 'ACTIVE' ? 'ACTIVE' : 'IDLE',
           lastUpdatedMillis: Number(f.lastUpdatedMillis?.integerValue ?? 0) || 0,
           dailyReportJson: f.dailyReportJson?.stringValue || undefined,

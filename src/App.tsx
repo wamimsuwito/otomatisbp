@@ -1524,15 +1524,14 @@ const ScadaDiagram = ({
         height: Math.round(176 * scale),
       });
       // Bottom-left 2-column slot below aggregate conveyor (y=430) & inclined roller (y=458.5), left of mixer truck (x=661.5)
-      const bottomTopPx = Math.round((466 - (-30)) * scale);
-      const baseBottomH = Math.round(142 * scale);
-      const availBottomH = Math.max(baseBottomH, h - bottomTopPx - 6);
+      const bottomTopPx = Math.round((464 - (-30)) * scale);
+      const availBottomH = Math.max(130, h - bottomTopPx - 8);
       setBottomJmfBox({
         left: leftPx,
         top: bottomTopPx,
         width: Math.round(566 * scale),
-        height: Math.min(Math.round(178 * scale), availBottomH),
-        auxTop: Math.round((433 - (-30)) * scale),
+        height: availBottomH,
+        auxTop: Math.round((431 - (-30)) * scale),
       });
     };
     updateBox();
@@ -4360,6 +4359,13 @@ const ScadaDiagram = ({
           { key: 'ad', label: 'Additive', val: `${fmtDec(mixAdditive)} L`, zero: mixAdditive <= 0 },
         ];
 
+        const isTightHeight = bottomJmfBox ? bottomJmfBox.height < 184 : false;
+        const headerPadClass = isTightHeight ? 'px-2 py-[2px]' : 'px-2.5 py-[3px]';
+        const rowClass = isTightHeight
+          ? 'py-[1px] flex items-center justify-between gap-1.5 text-[9.5px] font-mono leading-[1.15]'
+          : 'py-[2px] flex items-center justify-between gap-1.5 text-[10px] xl:text-[10.5px] font-mono leading-[1.2]';
+        const footerPadClass = isTightHeight ? 'px-2 py-[2px] text-[9px]' : 'px-2.5 py-[3px] text-[9.5px]';
+
         return (
           <div
             style={
@@ -4368,37 +4374,37 @@ const ScadaDiagram = ({
                     left: `${bottomJmfBox.left}px`,
                     top: `${bottomJmfBox.top}px`,
                     width: `${bottomJmfBox.width}px`,
-                    height: `${bottomJmfBox.height}px`,
+                    maxHeight: `${bottomJmfBox.height}px`,
                   }
                 : {
                     left: '2.1%',
                     bottom: '1.2%',
                     width: '52%',
-                    height: '24%',
+                    maxHeight: '32%',
                   }
             }
-            className="absolute z-10 pointer-events-auto grid grid-cols-2 gap-2 select-none antialiased"
+            className="absolute z-10 pointer-events-auto grid grid-cols-2 gap-2 items-stretch select-none antialiased"
           >
             {/* KOLOM 1: JMF PROSES SEDANG BERJALAN (PER 1 M³) */}
             <div className="bg-[#070d1a] border border-cyan-400/50 rounded-[8px] shadow-[0_8px_24px_rgba(0,0,0,0.75)] flex flex-col overflow-hidden text-white">
-              <div className="bg-[#0d1730] border-b border-cyan-500/30 px-2.5 py-1 flex items-center justify-between gap-1.5 shrink-0">
+              <div className={`bg-[#0d1730] border-b border-cyan-500/30 ${headerPadClass} flex items-center justify-between gap-1 shrink-0`}>
                 <div className="flex items-center gap-1.5 min-w-0">
                   <span className="w-1.5 h-1.5 rounded-full bg-[#00ffd0] shrink-0" />
-                  <span className="text-[10px] xl:text-[11px] font-sans font-black tracking-wider text-[#00ffd0] uppercase truncate">
+                  <span className="text-[10px] xl:text-[10.5px] font-sans font-black tracking-wider text-[#00ffd0] uppercase whitespace-nowrap">
                     JMF AKTIF
                   </span>
                 </div>
-                <span className="px-1.5 py-0.5 rounded bg-cyan-950/90 border border-cyan-400/50 text-[9.5px] font-mono font-extrabold text-cyan-200 whitespace-nowrap shrink-0">
+                <span className="px-1.5 py-[1px] rounded bg-cyan-950/90 border border-cyan-400/50 text-[9px] font-mono font-extrabold text-cyan-200 whitespace-nowrap shrink-0">
                   {mutuLabel} • 1 M³
                 </span>
               </div>
 
-              <div className="flex-1 overflow-y-auto px-2.5 py-0.5 bg-[#060b16] divide-y divide-slate-800/60 scrollbar-thin">
+              <div className="flex-1 overflow-y-auto px-2.5 py-[1px] bg-[#060b16] divide-y divide-slate-800/60 scrollbar-thin">
                 {jmfRows.map((row) => (
                   <div
                     key={row.key}
                     title={row.sub ? `${row.label} (${row.sub})` : row.label}
-                    className="py-[1.5px] flex items-center justify-between gap-1.5 text-[10px] xl:text-[10.5px] font-mono leading-tight"
+                    className={rowClass}
                   >
                     <span className={`truncate ${row.zero ? 'text-slate-500 font-medium' : 'text-slate-200 font-bold'}`}>
                       {row.label}
@@ -4410,7 +4416,7 @@ const ScadaDiagram = ({
                 ))}
               </div>
 
-              <div className="bg-[#0b1327] border-t border-cyan-500/25 px-2.5 py-1 flex items-center justify-between gap-1 text-[9.5px] font-mono shrink-0">
+              <div className={`bg-[#0b1327] border-t border-cyan-500/25 ${footerPadClass} flex items-center justify-between gap-1 font-mono shrink-0`}>
                 <span className="text-slate-400 font-bold truncate">
                   AGG: <strong className="text-slate-200">{fmtKg(jmfAggTotal)}</strong> kg
                 </span>
@@ -4422,11 +4428,11 @@ const ScadaDiagram = ({
 
             {/* KOLOM 2: TARGET TIMBANGAN PER MIXING (VOLUME ÷ JUMLAH MIXING) */}
             <div className="bg-[#070d1a] border border-amber-400/50 rounded-[8px] shadow-[0_8px_24px_rgba(0,0,0,0.75)] flex flex-col overflow-hidden text-white">
-              <div className="bg-[#18130a] border-b border-amber-500/35 px-2.5 py-1 flex items-center justify-between gap-1 shrink-0">
-                <div className="flex items-center gap-1.5 min-w-0">
+              <div className={`bg-[#18130a] border-b border-amber-500/35 ${headerPadClass} flex items-center justify-between gap-1 shrink-0`}>
+                <div className="flex items-center gap-1 min-w-0">
                   <span className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0" />
-                  <span className="text-[10px] xl:text-[11px] font-sans font-black tracking-wider text-amber-300 uppercase truncate">
-                    TARGET / MIX
+                  <span className="text-[10px] xl:text-[10.5px] font-sans font-black tracking-wider text-amber-300 uppercase whitespace-nowrap">
+                    TARGET MIX
                   </span>
                   {moistureControl && (
                     <span
@@ -4443,18 +4449,18 @@ const ScadaDiagram = ({
                       ? `Mixing nyata ${formatProdVol(safePhysicalVol)} m³ ÷ ${safeCycles} mix (+Topup ${formatProdVol(activeTopupVolume)} m³ JMF)`
                       : `Target ${formatProdVol(safePhysicalVol)} m³ ÷ ${safeCycles} mixing = ${formatProdVol(perMixVol)} m³/mix`
                   }
-                  className="px-1.5 py-0.5 rounded bg-amber-950/90 border border-amber-400/50 text-[9.5px] font-mono font-extrabold text-amber-200 whitespace-nowrap shrink-0"
+                  className="px-1.5 py-[1px] rounded bg-amber-950/90 border border-amber-400/50 text-[9px] font-mono font-extrabold text-amber-200 whitespace-nowrap shrink-0"
                 >
                   {formatProdVol(perMixVol)} M³ ({formatProdVol(safePhysicalVol)}÷{safeCycles}
                   {hasTopup ? ` +${formatProdVol(activeTopupVolume)}TP` : ''})
                 </span>
               </div>
 
-              <div className="flex-1 overflow-y-auto px-2.5 py-0.5 bg-[#060b16] divide-y divide-slate-800/60 scrollbar-thin">
+              <div className="flex-1 overflow-y-auto px-2.5 py-[1px] bg-[#060b16] divide-y divide-slate-800/60 scrollbar-thin">
                 {mixRows.map((row) => (
                   <div
                     key={row.key}
-                    className="py-[1.5px] flex items-center justify-between gap-1.5 text-[10px] xl:text-[10.5px] font-mono leading-tight"
+                    className={rowClass}
                   >
                     <span className={`truncate ${row.zero ? 'text-slate-500 font-medium' : 'text-slate-200 font-bold'}`}>
                       {row.label}
@@ -4466,7 +4472,7 @@ const ScadaDiagram = ({
                 ))}
               </div>
 
-              <div className="bg-[#141008] border-t border-amber-500/25 px-2.5 py-1 flex items-center justify-between gap-1 text-[9.5px] font-mono shrink-0">
+              <div className={`bg-[#141008] border-t border-amber-500/25 ${footerPadClass} flex items-center justify-between gap-1 font-mono shrink-0`}>
                 <span className="text-slate-400 font-bold truncate">
                   PS:<strong className="text-slate-200">{fmtKg(mixPasirTot)}</strong> BT:<strong className="text-slate-200">{fmtKg(mixBatuTot)}</strong>
                 </span>
@@ -8603,6 +8609,7 @@ export default function App() {
     isRunning,
     isPaused,
     recipeName: selectedRecipe?.name || '',
+    activeOperatorName: activeOperator?.nama ? String(activeOperator.nama).trim() : (isRunning ? getLoggedInOperatorName() : ''),
     siloWeights,
     jumlahSilo,
     liveMirrorEnabled: liveMirrorConfig.enabled,
@@ -8654,6 +8661,7 @@ export default function App() {
     isRunning,
     isPaused,
     recipeName: selectedRecipe?.name || '',
+    activeOperatorName: activeOperator?.nama ? String(activeOperator.nama).trim() : (isRunning ? getLoggedInOperatorName() : ''),
     siloWeights,
     jumlahSilo,
     liveMirrorEnabled: liveMirrorConfig.enabled,
@@ -8718,6 +8726,7 @@ export default function App() {
       lokasi: String(cur.activeLokasi || '').slice(0, 80),
       noKendaraan: String(cur.activeNoKendaraan || '').slice(0, 40),
       sopir: String(cur.activeSopir || '').slice(0, 60),
+      operatorName: String(cur.activeOperatorName || '').slice(0, 60),
       activeSiloSemen: String(cur.activeSiloSemen || '').slice(0, 60),
       jumlahSilo: Number(cur.jumlahSilo) || 4,
       siloWeights: Array.isArray(cur.siloWeights)
@@ -8783,6 +8792,7 @@ export default function App() {
         isPaused: cur.isPaused,
         currentConcreteGrade: cur.recipeName,
         currentMixingVolumeM3: cur.activeVolume,
+        activeOperatorName: cur.activeOperatorName,
         siloWeights: cur.siloWeights,
         jumlahSilo: cur.jumlahSilo,
         // Hanya sertakan liveMirrorPayload jika saklar ON (jika OFF, 0 byte ekstra)
@@ -8828,7 +8838,7 @@ export default function App() {
       triggerCloudMonitoringPush.current();
     }, 1500);
     return () => clearTimeout(timer);
-  }, [logs, isRunning, isPaused, activeVolume, plantName, batchingPlantCode, batchingPlantName, selectedRecipe?.name, siloWeights, jumlahSilo]);
+  }, [logs, isRunning, isPaused, activeVolume, activeOperator?.nama, plantName, batchingPlantCode, batchingPlantName, selectedRecipe?.name, siloWeights, jumlahSilo]);
 
   // Heartbeat berkala tiap 45 detik agar status ACTIVE/IDLE selalu segar di Android & otomatis reset jam 00:00 WIB
   useEffect(() => {

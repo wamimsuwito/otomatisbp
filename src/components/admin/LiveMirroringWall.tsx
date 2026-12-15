@@ -19,7 +19,8 @@ import {
   PauseCircle,
   Clock,
   SlidersHorizontal,
-  Info
+  Info,
+  User
 } from "lucide-react";
 import {
   CloudLivePlantDoc,
@@ -52,8 +53,10 @@ interface UnifiedPlantCardData {
   bpLabel: string;
   bpFullName: string;
   todayVolumeM3: number;
+  currentMixingVolumeM3: number;
   todayBatchCount: number;
   currentConcreteGrade: string;
+  activeOperatorName: string;
   status: "ACTIVE" | "IDLE";
   lastUpdatedMillis: number;
   live: LiveMirrorPayload | null;
@@ -259,8 +262,10 @@ export const LiveMirroringWall: React.FC<LiveMirroringWallProps> = ({
       bpLabel: formatShortBpLabel(rawBpCode),
       bpFullName: rawBpName,
       todayVolumeM3: todayLocal.todayVolumeM3,
+      currentMixingVolumeM3: localLivePayload?.isRunning && !localLivePayload?.isPaused ? (Number(localLivePayload.volume) || 0) : 0,
       todayBatchCount: todayLocal.todayBatchCount,
       currentConcreteGrade: localLivePayload?.isRunning ? localLivePayload.recipeName : "",
+      activeOperatorName: String(localLivePayload?.operatorName || "").trim(),
       status: localLivePayload?.isRunning && !localLivePayload?.isPaused ? "ACTIVE" : "IDLE",
       lastUpdatedMillis: Date.now(),
       live: localLivePayload || null,
@@ -297,8 +302,10 @@ export const LiveMirroringWall: React.FC<LiveMirroringWallProps> = ({
         bpLabel: doc.bpLabel || formatShortBpLabel(doc.bpCodeFull),
         bpFullName: doc.bpFullName || doc.bpCodeFull,
         todayVolumeM3: doc.todayVolumeM3 || 0,
+        currentMixingVolumeM3: doc.currentMixingVolumeM3 || (doc.status === "ACTIVE" ? (parsedLive?.volume || 0) : 0),
         todayBatchCount: doc.todayBatchCount || 0,
         currentConcreteGrade: doc.currentConcreteGrade || parsedLive?.recipeName || "",
+        activeOperatorName: String(doc.activeOperatorName || doc.operatorName || parsedLive?.operatorName || "").trim(),
         status: doc.status === "ACTIVE" ? "ACTIVE" : "IDLE",
         lastUpdatedMillis: doc.lastUpdatedMillis || 0,
         live: parsedLive,
@@ -761,6 +768,12 @@ export const LiveMirroringWall: React.FC<LiveMirroringWallProps> = ({
                       <div className="text-[9px] font-mono text-slate-400 truncate mt-0.5">
                         {plant.bpFullName}
                       </div>
+                      {plant.activeOperatorName && (
+                        <div className="mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-sky-950/80 border border-sky-500/40 text-sky-200 text-[8.5px] font-mono font-bold uppercase max-w-full">
+                          <User size={9} className="text-sky-400 shrink-0" />
+                          <span className="truncate">OP: {plant.activeOperatorName}</span>
+                        </div>
+                      )}
                     </div>
 
                     <div className="flex flex-col items-end gap-1 shrink-0">
@@ -778,11 +791,15 @@ export const LiveMirroringWall: React.FC<LiveMirroringWallProps> = ({
                       <span className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-amber-300 font-black uppercase shrink-0">
                         {live?.recipeName || plant.currentConcreteGrade || "—"}
                       </span>
-                      {live && (
+                      {live ? (
                         <span className="text-slate-200 font-bold shrink-0">
                           {live.volume.toFixed(1)} m³
                         </span>
-                      )}
+                      ) : plant.status === "ACTIVE" && plant.currentMixingVolumeM3 > 0 ? (
+                        <span className="text-emerald-300 font-bold shrink-0">
+                          {plant.currentMixingVolumeM3.toFixed(1)} m³
+                        </span>
+                      ) : null}
                       {live && live.totalCycles > 0 && (
                         <span className="text-cyan-300 shrink-0">
                           Skl {live.currentCycle}/{live.totalCycles}
@@ -1012,6 +1029,12 @@ const ReadOnlyPlantZoomModal: React.FC<ReadOnlyPlantZoomModalProps> = ({ plant, 
             </div>
             <div className="text-[10px] font-mono text-slate-400 mt-1 flex items-center gap-3 flex-wrap">
               <span>Hari Ini: <strong className="text-[#00ffd0]">{plant.todayVolumeM3.toLocaleString("id-ID", { maximumFractionDigits: 2 })} m³</strong> ({plant.todayBatchCount} Batch)</span>
+              <span className="inline-flex items-center gap-1">
+                • <User size={11} className="text-sky-400" /> Operator:{" "}
+                <strong className="text-sky-300 uppercase">
+                  {plant.activeOperatorName || "Belum Login"}
+                </strong>
+              </span>
               {live && (
                 <>
                   <span>• Mode: <strong className="text-slate-200">{live.batchingMode}</strong></span>
@@ -1046,7 +1069,19 @@ const ReadOnlyPlantZoomModal: React.FC<ReadOnlyPlantZoomModalProps> = ({ plant, 
           ) : (
             <>
               {/* Active Order Strip */}
-              <div className="grid grid-cols-2 md:grid-cols-5 gap-2.5">
+              <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-2.5">
+                <div className="bg-[#0b1326] border border-sky-500/35 rounded p-3">
+                  <div className="text-[9px] font-mono text-sky-400 uppercase flex items-center gap-1">
+                    <User size={10} />
+                    Operator Aktif
+                  </div>
+                  <div className="text-xs font-mono font-black text-sky-200 uppercase mt-1 truncate">
+                    {plant.activeOperatorName || "Belum Login"}
+                  </div>
+                  <div className="text-[9px] font-mono text-slate-400 truncate">
+                    Sesi Produksi
+                  </div>
+                </div>
                 <div className="bg-[#0b1326] border border-slate-800 rounded p-3">
                   <div className="text-[9px] font-mono text-slate-400 uppercase">Mutu Beton &amp; Slump</div>
                   <div className="text-base font-mono font-black text-amber-300 mt-0.5">

@@ -68,6 +68,7 @@ export interface LiveMirrorPayload {
   lokasi: string;
   noKendaraan: string;
   sopir: string;
+  operatorName?: string;
   activeSiloSemen: string;
   jumlahSilo: number;
   siloWeights: number[];
@@ -109,6 +110,7 @@ export interface PlantCloudSnapshot {
   currentMixingVolumeM3: number;
   todayBatchCount: number;
   currentConcreteGrade: string;
+  activeOperatorName: string;
   status: "ACTIVE" | "IDLE";
   lastUpdatedMillis: number;
   docId: string;
@@ -136,6 +138,7 @@ export interface CloudSyncStatus {
     todayVolumeM3?: number;
     currentMixingVolumeM3?: number;
     todayBatchCount?: number;
+    activeOperatorName?: string;
     status?: string;
   } | null;
 }
@@ -276,6 +279,7 @@ export function buildPlantCloudSnapshot(params: {
   isPaused?: boolean;
   currentConcreteGrade?: string;
   currentMixingVolumeM3?: number;
+  activeOperatorName?: string;
   siloWeights?: number[];
   jumlahSilo?: number;
   liveMirrorPayload?: LiveMirrorPayload;
@@ -283,6 +287,24 @@ export function buildPlantCloudSnapshot(params: {
   const rawBranch = (params.branchName ?? localStorage.getItem("plant_name") ?? "PEKANBARU").trim().toUpperCase() || "PEKANBARU";
   const rawBpCode = (params.bpCodeFull ?? localStorage.getItem("batching_plant_code") ?? "PKU-BP#1").trim().toUpperCase() || "PKU-BP#1";
   const rawBpFullName = (params.bpFullName ?? localStorage.getItem("batching_plant_name") ?? "BATCHING PLANT BP-01 PKU").trim().toUpperCase() || "BATCHING PLANT BP-01 PKU";
+
+  let resolvedOperatorName = typeof params.activeOperatorName === "string" ? params.activeOperatorName.trim() : "";
+  if (!resolvedOperatorName && params.activeOperatorName === undefined) {
+    try {
+      const savedUser = localStorage.getItem("batching_plant_active_user");
+      if (savedUser) {
+        const parsed = JSON.parse(savedUser);
+        if (parsed?.nama && String(parsed?.jabatan || "").toUpperCase() === "OPERATOR") {
+          resolvedOperatorName = String(parsed.nama).trim();
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+  if (!resolvedOperatorName && params.liveMirrorPayload?.operatorName) {
+    resolvedOperatorName = String(params.liveMirrorPayload.operatorName).trim();
+  }
 
   const bpLabel = formatShortBpLabel(rawBpCode);
   const { productionDate, todayVolumeM3, todayBatchCount } = computeTodayProductionSummary(params.logs);
@@ -386,6 +408,7 @@ export function buildPlantCloudSnapshot(params: {
     currentMixingVolumeM3,
     todayBatchCount,
     currentConcreteGrade: isActive ? String(params.currentConcreteGrade || "").trim() : "",
+    activeOperatorName: resolvedOperatorName.slice(0, 60),
     status: isActive ? "ACTIVE" : "IDLE",
     lastUpdatedMillis: Date.now(),
     docId,
@@ -490,6 +513,8 @@ export interface CloudLivePlantDoc {
   currentMixingVolumeM3?: number;
   todayBatchCount: number;
   currentConcreteGrade: string;
+  activeOperatorName?: string;
+  operatorName?: string;
   status: "ACTIVE" | "IDLE";
   lastUpdatedMillis: number;
   dailyReportJson?: string;
