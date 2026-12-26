@@ -16,8 +16,16 @@ app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
 
 let powerSaveBlockerId = null;
 
+// Deteksi otomatis apakah paket Electron yang dijalankan adalah aplikasi khusus Admin Ticketing
+const isTicketingElectronApp =
+  process.env.VITE_APP_MODE === 'ticketing' || /ticketing/i.test(app.getName());
+
 if (process.platform === 'win32' && typeof app.setAppUserModelId === 'function') {
-  app.setAppUserModelId('com.farikariauperkasa.lisabatchingplant');
+  app.setAppUserModelId(
+    isTicketingElectronApp
+      ? 'com.farikariauperkasa.lisaadminticketing'
+      : 'com.farikariauperkasa.lisabatchingplant'
+  );
 }
 
 // ============================================================================
@@ -448,6 +456,1162 @@ localApp.post('/api/admin-note/customer', (req, res) => {
   });
 });
 
+// ============================================================================
+// ENDPOINT INTEGRASI LAN: LISA ADMIN TICKETING <-> HMI PRODUKSI
+// Additive & read-only terhadap arsip produksi — tidak mengganggu mesin mixing / Arduino
+// ============================================================================
+const ticketingLanState = {
+  integrationMode: 'TIKETING', // 'TIKETING' | 'NON_TIKETING'
+  openedJalurById: new Map(),
+  recentDispatches: [],
+  liveCompletedLoads: [],
+  liveCompletedLoadIds: new Set(),
+  nextLiveLoadSeq: 0,
+  dispatchStatusById: new Map(),
+  activeRunningBatch: null
+};
+
+function setTicketingIntegrationMode(mode) {
+  const normalized = String(mode || '').toUpperCase() === 'NON_TIKETING' ? 'NON_TIKETING' : 'TIKETING';
+  const prev = ticketingLanState.integrationMode;
+  ticketingLanState.integrationMode = normalized;
+  if (normalized === 'NON_TIKETING') {
+    // Saat HMI masuk mode Mandiri, batalkan dispatch PENDING_HMI yang belum diproses agar Ticketing tidak menggantung
+    for (const [dId, st] of ticketingLanState.dispatchStatusById.entries()) {
+      if (st && st.status === 'PENDING_HMI') {
+        ticketingLanState.dispatchStatusById.set(dId, {
+          ...st,
+          status: 'REJECTED',
+          reason: 'HMI beralih ke mode Non-Tiketing (Mandiri)',
+          updatedAt: new Date().toISOString()
+        });
+      }
+    }
+    ticketingLanState.activeRunningBatch = null;
+  }
+  if (prev !== normalized) {
+    console.log(`[TicketingBridge] Mode integrasi HMI diubah: ${prev} -> ${normalized}`);
+  }
+  return normalized;
+}
+
+function setTicketingActiveRunningBatch(payload) {
+  try {
+    if (!payload || typeof payload !== 'object' || payload.isRunning === false) {
+      const hadActive = Boolean(ticketingLanState.activeRunningBatch);
+      ticketingLanState.activeRunningBatch = null;
+      // Jika HMI resmi kembali STANDBY tanpa proses berjalan, pastikan tidak ada dispatch ACCEPTED yang menggantung
+      let clearedStaleAccepted = false;
+      for (const [dId, st] of ticketingLanState.dispatchStatusById.entries()) {
+        if (st && st.status === 'ACCEPTED') {
+          ticketingLanState.dispatchStatusById.set(dId, {
+            ...st,
+            status: 'REJECTED',
+            reason: 'Proses di HMI telah berhenti (Standby tanpa data produksi)',
+            updatedAt: new Date().toISOString()
+          });
+          clearedStaleAccepted = true;
+        }
+      }
+      if (hadActive || clearedStaleAccepted) {
+        broadcastActiveJalurListToHmi();
+      }
+      return null;
+    }
+    const vol = Number(payload.volume);
+    const topup = Number(payload.topupVolume);
+    const dispatchId = typeof payload.dispatchId === 'string' ? payload.dispatchId.trim() : '';
+    const jalurId = typeof payload.jalurId === 'string' ? payload.jalurId.trim() : '';
+    const pelanggan = typeof payload.pelanggan === 'string' ? payload.pelanggan.trim() : '';
+    const lokasi = typeof payload.lokasi === 'string' ? payload.lokasi.trim() : '';
+    const nowIso = new Date().toISOString();
+
+    ticketingLanState.activeRunningBatch = {
+      batchId: typeof payload.batchId === 'string' ? payload.batchId.trim() : '',
+      dispatchId,
+      jalurId,
+      namaJalur: typeof payload.namaJalur === 'string' ? payload.namaJalur.trim() : '',
+      pelanggan,
+      lokasi,
+      mutuBeton: normalizeTicketingMutu(payload.mutuBeton || ''),
+      volume: Number.isFinite(vol) && vol > 0 ? Math.round(vol * 100) / 100 : 0,
+      topupVolume: Number.isFinite(topup) && topup > 0 ? Math.round(topup * 100) / 100 : 0,
+      isIndependent: Boolean(payload.isIndependent !== undefined ? payload.isIndependent : !dispatchId),
+      plantCode: latestPlantState.batchingPlantCode || 'PKU-BP#1',
+      startedAt: typeof payload.startedAt === 'string' && payload.startedAt.trim() ? payload.startedAt.trim() : nowIso,
+      updatedAt: nowIso
+    };
+    broadcastActiveJalurListToHmi();
+    return ticketingLanState.activeRunningBatch;
+  } catch (err) {
+    console.warn('[TicketingBridge] Gagal memperbarui activeRunningBatch:', err?.message || err);
+    return null;
+  }
+}
+
+function upsertTicketingDispatchStatus(payload) {
+  try {
+    if (!payload || typeof payload !== 'object') return null;
+    const dispatchId = typeof payload.dispatchId === 'string' ? payload.dispatchId.trim() : '';
+    if (!dispatchId) return null;
+    const prev = ticketingLanState.dispatchStatusById.get(dispatchId) || {};
+    const nextStatus = String(payload.status || prev.status || 'PENDING_HMI').trim().toUpperCase();
+    const record = {
+      dispatchId,
+      jalurId: typeof payload.jalurId === 'string' && payload.jalurId.trim()
+        ? payload.jalurId.trim()
+        : (prev.jalurId || ''),
+      status: nextStatus,
+      volume: Number.isFinite(Number(payload.volume)) && Number(payload.volume) > 0
+        ? Number(payload.volume)
+        : (Number(prev.volume) || 0),
+      reason: typeof payload.reason === 'string' ? payload.reason.trim() : (prev.reason || ''),
+      updatedAt: new Date().toISOString()
+    };
+    ticketingLanState.dispatchStatusById.set(dispatchId, record);
+    if (ticketingLanState.dispatchStatusById.size > 400) {
+      const oldestKey = ticketingLanState.dispatchStatusById.keys().next().value;
+      if (oldestKey) ticketingLanState.dispatchStatusById.delete(oldestKey);
+    }
+    return record;
+  } catch (err) {
+    console.warn('[TicketingBridge] Gagal memperbarui status dispatch:', err?.message || err);
+    return null;
+  }
+}
+
+function recordCompletedLoadsForTicketing(batches) {
+  try {
+    if (!Array.isArray(batches) || batches.length === 0) return;
+    const nowMs = Date.now();
+    const maxAgeMs = 6 * 60 * 60 * 1000; // Abaikan backfill arsip lama (> 6 jam) agar tidak memicu popup palsu saat startup
+    const plantCode = latestPlantState.batchingPlantCode || 'PKU-BP#1';
+    for (const rec of batches) {
+      if (!rec || typeof rec !== 'object' || !rec.id) continue;
+      if (String(rec.status || 'sukses').toLowerCase() === 'gagal') continue;
+      const id = String(rec.id).trim();
+      if (!id || ticketingLanState.liveCompletedLoadIds.has(id)) continue;
+      const parsedDt = extractLocalIsoDateFromRecord(rec.timestamp) || extractLocalIsoDateFromRecord(nowMs);
+      const recordTsMs = parsedDt ? parsedDt.dateObj.getTime() : nowMs;
+      if (nowMs - recordTsMs > maxAgeMs) continue;
+
+      const ticketingDispatchId = typeof rec.ticketingDispatchId === 'string' ? rec.ticketingDispatchId.trim() : '';
+      const ticketingJalurId = typeof rec.ticketingJalurId === 'string' ? rec.ticketingJalurId.trim() : '';
+      const ticketingNamaJalur = typeof rec.ticketingNamaJalur === 'string' ? rec.ticketingNamaJalur.trim() : '';
+
+      if (ticketingDispatchId) {
+        upsertTicketingDispatchStatus({
+          dispatchId: ticketingDispatchId,
+          jalurId: ticketingJalurId,
+          status: 'COMPLETED',
+          volume: Number(rec.volume) || 0
+        });
+      }
+
+      ticketingLanState.nextLiveLoadSeq += 1;
+      const item = {
+        seq: ticketingLanState.nextLiveLoadSeq,
+        id,
+        completedAtMs: nowMs,
+        timestamp: parsedDt ? parsedDt.dateObj.toISOString() : new Date(nowMs).toISOString(),
+        operationalDate: parsedDt ? parsedDt.isoDate : new Date(nowMs).toISOString().slice(0, 10),
+        mutuBeton: normalizeTicketingMutu(rec.recipeName || ''),
+        volume: Math.round((Number(rec.volume) || 0) * 100) / 100,
+        slump: String(rec.slump || '').trim(),
+        pelanggan: String(rec.pelanggan || '').trim(),
+        lokasi: String(rec.lokasi || '').trim(),
+        noKendaraan: String(rec.noKendaraan || '').trim(),
+        sopir: String(rec.sopir || '').trim(),
+        operatorName: String(rec.operatorName || '').trim() || 'Operator',
+        plantCode,
+        productionMode: String(rec.productionMode || 'AUTO').trim(),
+        ticketingDispatchId,
+        ticketingJalurId,
+        ticketingNamaJalur
+      };
+      ticketingLanState.liveCompletedLoadIds.add(id);
+      ticketingLanState.liveCompletedLoads.unshift(item);
+
+      // Jika batch yang baru selesai adalah batch yang sedang berjalan di HMI, segera bersihkan activeRunningBatch
+      if (ticketingLanState.activeRunningBatch) {
+        const curAct = ticketingLanState.activeRunningBatch;
+        const sameBatchId = curAct.batchId && curAct.batchId === id;
+        const sameDispatchId = curAct.dispatchId && ticketingDispatchId && curAct.dispatchId === ticketingDispatchId;
+        const sameJalurId = curAct.jalurId && ticketingJalurId && curAct.jalurId === ticketingJalurId;
+        const sameLoc =
+          curAct.pelanggan &&
+          curAct.lokasi &&
+          curAct.pelanggan.toLowerCase() === item.pelanggan.toLowerCase() &&
+          curAct.lokasi.toLowerCase() === item.lokasi.toLowerCase();
+        if (sameBatchId || sameDispatchId || sameJalurId || sameLoc) {
+          ticketingLanState.activeRunningBatch = null;
+        }
+      }
+    }
+    if (ticketingLanState.liveCompletedLoads.length > 120) {
+      const removed = ticketingLanState.liveCompletedLoads.splice(120);
+      for (const r of removed) {
+        ticketingLanState.liveCompletedLoadIds.delete(r.id);
+      }
+    }
+    // Langsung perbarui daftar Sisa Request Buka Jalur di layar HMI (untuk produksi independent berturut-turut)
+    broadcastActiveJalurListToHmi();
+  } catch (err) {
+    console.warn('[TicketingBridge] Gagal mencatat completed load:', err?.message || err);
+  }
+}
+
+function normalizeTicketingMutu(raw) {
+  const cleaned = String(raw || '')
+    .replace(/^\s*beton\s+/i, '')
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, ' ');
+  if (!cleaned) return '';
+  const m = cleaned.match(/^(K|FC|FS|B)\s*-?\s*(\d+(?:\.\d+)?)(.*)$/);
+  if (m) {
+    const suffix = (m[3] || '').trim();
+    return suffix ? `${m[1]}${m[2]} ${suffix}` : `${m[1]}${m[2]}`;
+  }
+  return cleaned.replace(/-/g, '');
+}
+
+function extractLocalIsoDateFromRecord(tsInput) {
+  let d = null;
+  if (tsInput instanceof Date && !Number.isNaN(tsInput.getTime())) {
+    d = tsInput;
+  } else if (typeof tsInput === 'number' && Number.isFinite(tsInput)) {
+    d = new Date(tsInput);
+  } else if (typeof tsInput === 'string' && tsInput.trim()) {
+    const parsed = new Date(tsInput.trim());
+    if (!Number.isNaN(parsed.getTime())) {
+      d = parsed;
+    } else {
+      const m = tsInput.trim().match(/^(\d{1,2})[\/-](\d{1,2})[\/-](\d{4})/);
+      if (m) {
+        const candidate = new Date(Number(m[3]), Number(m[2]) - 1, Number(m[1]));
+        if (!Number.isNaN(candidate.getTime())) d = candidate;
+      }
+    }
+  }
+  if (!d || Number.isNaN(d.getTime())) return null;
+  const yyyy = String(d.getFullYear());
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  return { isoDate: `${yyyy}-${mm}-${dd}`, dateObj: d };
+}
+
+function calcDevPctSafe(jobMixKg, actualKg) {
+  if (!(jobMixKg > 0)) return null;
+  return Math.round(((actualKg - jobMixKg) / jobMixKg) * 1000) / 10;
+}
+
+function buildTicketingDailySummary(requestedDate) {
+  const now = new Date();
+  const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  const targetDate = /^\d{4}-\d{2}-\d{2}$/.test(String(requestedDate || ''))
+    ? String(requestedDate)
+    : todayIso;
+  const yearMonth = targetDate.slice(0, 7);
+
+  const resolved = resolveActiveArchiveRoot();
+  const diskMonthRecords = readArchiveMonthRecords(resolved.rootDir, yearMonth) || [];
+  // Gabungkan catatan disk dengan liveCompletedLoads di memori (antisipasi jeda tulis disk / sesi berjalan)
+  const seenMonthIds = new Set();
+  const monthRecords = [];
+  for (const rec of diskMonthRecords) {
+    if (!rec || typeof rec !== 'object' || !rec.id) continue;
+    const idStr = String(rec.id).trim();
+    if (!idStr || seenMonthIds.has(idStr)) continue;
+    seenMonthIds.add(idStr);
+    monthRecords.push(rec);
+  }
+  for (const live of ticketingLanState.liveCompletedLoads) {
+    if (!live || !live.id) continue;
+    const idStr = String(live.id).trim();
+    if (!idStr || seenMonthIds.has(idStr)) continue;
+    seenMonthIds.add(idStr);
+    monthRecords.push({
+      id: idStr,
+      timestamp: live.timestamp,
+      recipeName: live.mutuBeton,
+      volume: live.volume,
+      slump: live.slump,
+      pelanggan: live.pelanggan,
+      lokasi: live.lokasi,
+      noKendaraan: live.noKendaraan,
+      sopir: live.sopir,
+      operatorName: live.operatorName,
+      productionMode: live.productionMode,
+      status: 'sukses',
+      ticketingDispatchId: live.ticketingDispatchId || '',
+      ticketingJalurId: live.ticketingJalurId || '',
+      ticketingNamaJalur: live.ticketingNamaJalur || ''
+    });
+  }
+
+  const mutuMap = new Map();
+  const operatorMap = new Map();
+  const customerMap = new Map();
+  const matchedBatches = [];
+
+  let totalVolume = 0;
+  let minTs = null;
+  let maxTs = null;
+
+  for (const rec of monthRecords) {
+    if (!rec || typeof rec !== 'object') continue;
+    if (String(rec.status || 'sukses').toLowerCase() === 'gagal') continue;
+    const parsedDt = extractLocalIsoDateFromRecord(rec.timestamp);
+    if (!parsedDt || parsedDt.isoDate !== targetDate) continue;
+
+    const tsMs = parsedDt.dateObj.getTime();
+    if (minTs === null || tsMs < minTs) minTs = tsMs;
+    if (maxTs === null || tsMs > maxTs) maxTs = tsMs;
+
+    const vol = Number(rec.volume) || 0;
+    const mutu = normalizeTicketingMutu(rec.recipeName || '');
+    const opName = String(rec.operatorName || '').trim() || 'Operator';
+    const pelanggan = String(rec.pelanggan || '').trim();
+    const lokasi = String(rec.lokasi || '').trim();
+
+    const t = rec.targets && typeof rec.targets === 'object' ? rec.targets : {};
+    const a = rec.actuals && typeof rec.actuals === 'object' ? rec.actuals : {};
+    const fallbackData = rec.data && typeof rec.data === 'object' ? rec.data : {};
+
+    const jmPasir = (Number(t.pasir1) || 0) + (Number(t.pasir2) || 0);
+    const jmBatu = (Number(t.batu1) || 0) + (Number(t.batu2) || 0);
+    const jmSemen = Number(t.semen) || 0;
+    const jmAir = Number(t.air) || 0;
+
+    const rawAkPasir = (Number(a.pasir1) || 0) + (Number(a.pasir2) || 0);
+    const rawAkBatu = (Number(a.batu1) || 0) + (Number(a.batu2) || 0);
+    const rawAkSemen = Number(a.semen) || 0;
+    const rawAkAir = Number(a.air) || 0;
+
+    const akPasir = rawAkPasir > 0 ? rawAkPasir : (Number(fallbackData.pasir) || 0);
+    const akBatu = rawAkBatu > 0 ? rawAkBatu : (Number(fallbackData.batu) || 0);
+    const akSemen = rawAkSemen > 0 ? rawAkSemen : (Number(fallbackData.semen) || 0);
+    const akAir = rawAkAir > 0 ? rawAkAir : (Number(fallbackData.air) || 0);
+
+    totalVolume += vol;
+
+    // 1. Agregasi per Mutu Beton
+    const mutuKey = mutu || 'LAINNYA';
+    if (!mutuMap.has(mutuKey)) {
+      mutuMap.set(mutuKey, {
+        mutuBeton: mutuKey,
+        volume: 0,
+        batchCount: 0,
+        jobMix: { pasir: 0, batu: 0, semen: 0, air: 0 },
+        actual: { pasir: 0, batu: 0, semen: 0, air: 0 }
+      });
+    }
+    const mAgg = mutuMap.get(mutuKey);
+    mAgg.volume += vol;
+    mAgg.batchCount += 1;
+    mAgg.jobMix.pasir += jmPasir;
+    mAgg.jobMix.batu += jmBatu;
+    mAgg.jobMix.semen += jmSemen;
+    mAgg.jobMix.air += jmAir;
+    mAgg.actual.pasir += akPasir;
+    mAgg.actual.batu += akBatu;
+    mAgg.actual.semen += akSemen;
+    mAgg.actual.air += akAir;
+
+    // 2. Agregasi per Operator yang login & bertugas saat mixing selesai
+    const opKey = opName.toUpperCase();
+    if (!operatorMap.has(opKey)) {
+      operatorMap.set(opKey, {
+        operatorName: opName,
+        batchCount: 0,
+        totalVolume: 0,
+        jobMix: { pasir: 0, batu: 0, semen: 0, air: 0 },
+        actual: { pasir: 0, batu: 0, semen: 0, air: 0 }
+      });
+    }
+    const opAgg = operatorMap.get(opKey);
+    opAgg.batchCount += 1;
+    opAgg.totalVolume += vol;
+    opAgg.jobMix.pasir += jmPasir;
+    opAgg.jobMix.batu += jmBatu;
+    opAgg.jobMix.semen += jmSemen;
+    opAgg.jobMix.air += jmAir;
+    opAgg.actual.pasir += akPasir;
+    opAgg.actual.batu += akBatu;
+    opAgg.actual.semen += akSemen;
+    opAgg.actual.air += akAir;
+
+    // 3. Agregasi per Pelanggan + Lokasi + Mutu untuk sinkron Volume Realisasi / Terkirim
+    if (pelanggan || lokasi) {
+      const custKey = `${pelanggan.toLowerCase()}||${lokasi.toLowerCase()}||${mutuKey}`;
+      if (!customerMap.has(custKey)) {
+        customerMap.set(custKey, {
+          pelanggan,
+          lokasi,
+          mutuBeton: mutuKey,
+          volume: 0,
+          batchCount: 0
+        });
+      }
+      const cAgg = customerMap.get(custKey);
+      cAgg.volume += vol;
+      cAgg.batchCount += 1;
+    }
+
+    const ticketingDispatchId = typeof rec.ticketingDispatchId === 'string' ? rec.ticketingDispatchId.trim() : '';
+    const ticketingJalurId = typeof rec.ticketingJalurId === 'string' ? rec.ticketingJalurId.trim() : '';
+    const ticketingNamaJalur = typeof rec.ticketingNamaJalur === 'string' ? rec.ticketingNamaJalur.trim() : '';
+
+    matchedBatches.push({
+      id: String(rec.id || ''),
+      timestamp: parsedDt.dateObj.toISOString(),
+      operationalDate: parsedDt.isoDate,
+      mutuBeton: mutuKey,
+      volume: Math.round(vol * 100) / 100,
+      slump: String(rec.slump || '').trim(),
+      pelanggan,
+      lokasi,
+      noKendaraan: String(rec.noKendaraan || '').trim(),
+      sopir: String(rec.sopir || '').trim(),
+      operatorName: opName,
+      plantCode: latestPlantState.batchingPlantCode || 'PKU-BP#1',
+      productionMode: String(rec.productionMode || 'AUTO').trim(),
+      ticketingDispatchId,
+      ticketingJalurId,
+      ticketingNamaJalur
+    });
+  }
+
+  const r1 = (n) => Math.round(n * 10) / 10;
+  const r2 = (n) => Math.round(n * 100) / 100;
+
+  const byMutu = Array.from(mutuMap.values()).map((m) => ({
+    mutuBeton: m.mutuBeton,
+    volume: r2(m.volume),
+    batchCount: m.batchCount,
+    jobMix: {
+      pasir: r1(m.jobMix.pasir),
+      batu: r1(m.jobMix.batu),
+      semen: r1(m.jobMix.semen),
+      air: r1(m.jobMix.air)
+    },
+    actual: {
+      pasir: r1(m.actual.pasir),
+      batu: r1(m.actual.batu),
+      semen: r1(m.actual.semen),
+      air: r1(m.actual.air)
+    }
+  }));
+
+  const byOperator = Array.from(operatorMap.values()).map((op) => {
+    const devPasirPct = calcDevPctSafe(op.jobMix.pasir, op.actual.pasir);
+    const devBatuPct = calcDevPctSafe(op.jobMix.batu, op.actual.batu);
+    const devSemenPct = calcDevPctSafe(op.jobMix.semen, op.actual.semen);
+    const validNonAir = [devPasirPct, devBatuPct, devSemenPct].filter((v) => v !== null);
+    const deviasiNonAirPct =
+      validNonAir.length > 0
+        ? Math.round((validNonAir.reduce((s, v) => s + v, 0) / validNonAir.length) * 10) / 10
+        : null;
+    return {
+      operatorName: op.operatorName,
+      batchCount: op.batchCount,
+      totalVolume: r2(op.totalVolume),
+      jobMix: {
+        pasir: r1(op.jobMix.pasir),
+        batu: r1(op.jobMix.batu),
+        semen: r1(op.jobMix.semen),
+        air: r1(op.jobMix.air)
+      },
+      actual: {
+        pasir: r1(op.actual.pasir),
+        batu: r1(op.actual.batu),
+        semen: r1(op.actual.semen),
+        air: r1(op.actual.air)
+      },
+      deviasiPasirPct: devPasirPct,
+      deviasiBatuPct: devBatuPct,
+      deviasiSemenPct: devSemenPct,
+      deviasiNonAirPct
+    };
+  });
+
+  const byCustomerLocation = Array.from(customerMap.values()).map((c) => ({
+    ...c,
+    volume: r2(c.volume)
+  }));
+
+  const byJalurId = {};
+  const countedBatchIdsByJalur = new Map();
+  const addJalurBatchVol = (jalurId, batchId, vol) => {
+    const cleanJalurId = String(jalurId || '').trim();
+    const cleanBatchId = String(batchId || '').trim();
+    const v = Number(vol) || 0;
+    if (!cleanJalurId || !(v > 0)) return;
+    if (!countedBatchIdsByJalur.has(cleanJalurId)) {
+      countedBatchIdsByJalur.set(cleanJalurId, new Set());
+    }
+    const idSet = countedBatchIdsByJalur.get(cleanJalurId);
+    if (cleanBatchId && idSet.has(cleanBatchId)) return;
+    if (cleanBatchId) idSet.add(cleanBatchId);
+    byJalurId[cleanJalurId] = r2((byJalurId[cleanJalurId] || 0) + v);
+  };
+
+  // 1) Semua batch pada tanggal terpilih yang punya ticketingJalurId (baik dari perintah Ticketing maupun loading mandiri HMI)
+  for (const b of matchedBatches) {
+    if (b.ticketingJalurId) {
+      addJalurBatchVol(b.ticketingJalurId, b.id, b.volume);
+    }
+  }
+
+  // 2) Antisipasi lintas tengah malam / beda tanggal PC vs Laptop untuk Buka Jalur yang masih OPEN
+  for (const rec of monthRecords) {
+    if (!rec || typeof rec !== 'object') continue;
+    if (String(rec.status || 'sukses').toLowerCase() === 'gagal') continue;
+    const jId = typeof rec.ticketingJalurId === 'string' ? rec.ticketingJalurId.trim() : '';
+    if (!jId) continue;
+    if (ticketingLanState.openedJalurById.has(jId)) {
+      addJalurBatchVol(jId, rec.id, rec.volume);
+    }
+  }
+
+  // 3) Batch tanggal terpilih tanpa ticketingJalurId yang pelanggan+lokasi(+mutu) cocok dengan Buka Jalur OPEN
+  const openJalursList = Array.from(ticketingLanState.openedJalurById.values()).filter(
+    (j) => j && j.id && String(j.status || 'OPEN').toUpperCase() !== 'CLOSED'
+  );
+  if (openJalursList.length > 0) {
+    const normTxt = (s) => String(s || '').trim().toLowerCase().replace(/\s+/g, ' ');
+    for (const b of matchedBatches) {
+      if (b.ticketingJalurId) continue;
+      const bPel = normTxt(b.pelanggan);
+      const bLok = normTxt(b.lokasi);
+      if (!bPel || !bLok) continue;
+      const bMutu = normalizeTicketingMutu(b.mutuBeton);
+      const exactOpen = openJalursList.find(
+        (j) =>
+          normTxt(j.namaKontraktor) === bPel &&
+          normTxt(j.lokasiProyek) === bLok &&
+          normalizeTicketingMutu(j.mutuBeton) === bMutu
+      );
+      if (exactOpen) {
+        addJalurBatchVol(exactOpen.id, b.id, b.volume);
+      } else {
+        const sameLocOpen = openJalursList.filter(
+          (j) => normTxt(j.namaKontraktor) === bPel && normTxt(j.lokasiProyek) === bLok
+        );
+        if (sameLocOpen.length === 1) {
+          addJalurBatchVol(sameLocOpen[0].id, b.id, b.volume);
+        }
+      }
+    }
+  }
+
+  return {
+    ok: true,
+    date: targetDate,
+    plantCode: latestPlantState.batchingPlantCode || 'PKU-BP#1',
+    plantName: latestPlantState.batchingPlantName || 'BATCHING PLANT',
+    plantSlot: resolvePlantSlot(latestPlantState.batchingPlantCode),
+    activeOperator: String(latestPlantState.operatorName || latestPlantState.activeOperatorName || '').trim(),
+    isRunning: Boolean(latestPlantState.isRunning),
+    startLoading: minTs !== null ? new Date(minTs).toISOString() : null,
+    finishLoading: maxTs !== null ? new Date(maxTs).toISOString() : null,
+    totalBatches: matchedBatches.length,
+    totalVolume: r2(totalVolume),
+    byMutu,
+    byOperator,
+    byCustomerLocation,
+    byJalurId,
+    dispatchStatuses: Array.from(ticketingLanState.dispatchStatusById.values()),
+    activeRunningBatch: ticketingLanState.activeRunningBatch,
+    batches: matchedBatches.slice(0, 200)
+  };
+}
+
+localApp.get('/api/ticketing/daily-summary', (req, res) => {
+  try {
+    const requestedDate = typeof req.query?.date === 'string' ? req.query.date : '';
+    res.json(buildTicketingDailySummary(requestedDate));
+  } catch (err) {
+    console.warn('[TicketingBridge] Gagal membaca daily-summary:', err?.message || err);
+    res.status(500).json({ ok: false, error: 'Gagal membaca rekap produksi HMI.' });
+  }
+});
+
+// Feed real-time hasil mixing selesai (1 siklus/truk) + status perintah (ACCEPTED/REJECTED/COMPLETED)
+// Menggunakan nomor urut monotonik (seq) dari HMI agar 100% kebal perbedaan jam antara PC Ticketing & Laptop HMI
+localApp.get('/api/ticketing/completed-loads', (req, res) => {
+  try {
+    const hasSinceSeq = req.query?.sinceSeq !== undefined && req.query?.sinceSeq !== '';
+    const sinceSeq = hasSinceSeq ? Number(req.query.sinceSeq) || 0 : -1;
+    const requestedDate = typeof req.query?.date === 'string' ? req.query.date : '';
+
+    // Jika client mengirim sinceSeq, kembalikan hanya yang seq > sinceSeq;
+    // jika tidak, kembalikan semua liveCompletedLoads sesi ini (deduplikasi ditangani aman oleh client berdasarkan id)
+    const liveLoads = hasSinceSeq
+      ? ticketingLanState.liveCompletedLoads.filter((item) => Number(item.seq || 0) > sinceSeq)
+      : ticketingLanState.liveCompletedLoads.slice(0, 50);
+
+    let todayLoads = [];
+    if (requestedDate) {
+      const summary = buildTicketingDailySummary(requestedDate);
+      const baseBatches = Array.isArray(summary.batches) ? summary.batches : [];
+      const seenTodayIds = new Set(baseBatches.map((b) => String(b.id || '').trim()).filter(Boolean));
+      todayLoads = [...baseBatches];
+      // Sertakan pula liveCompletedLoads dari Buka Jalur OPEN (antisipasi lintas tanggal/beda jam PC)
+      for (const live of ticketingLanState.liveCompletedLoads) {
+        const lid = String(live?.id || '').trim();
+        if (!lid || seenTodayIds.has(lid)) continue;
+        if (
+          live.operationalDate === requestedDate ||
+          (live.ticketingJalurId && ticketingLanState.openedJalurById.has(String(live.ticketingJalurId)))
+        ) {
+          seenTodayIds.add(lid);
+          todayLoads.push(live);
+        }
+      }
+    }
+    res.json({
+      ok: true,
+      plantCode: latestPlantState.batchingPlantCode || 'PKU-BP#1',
+      serverTimeMs: Date.now(),
+      isRunning: Boolean(latestPlantState.isRunning || ticketingLanState.activeRunningBatch),
+      latestSeq: ticketingLanState.nextLiveLoadSeq,
+      liveLoads,
+      todayLoads,
+      dispatchStatuses: Array.from(ticketingLanState.dispatchStatusById.values()),
+      activeRunningBatch: ticketingLanState.activeRunningBatch
+    });
+  } catch (err) {
+    console.warn('[TicketingBridge] Gagal membaca completed-loads:', err?.message || err);
+    res.status(500).json({ ok: false, error: 'Gagal membaca daftar mixing selesai.' });
+  }
+});
+
+const MAX_TICKETING_DISPATCH_VOLUME = 7;
+
+function buildActiveJalurListForHmi() {
+  const list = [];
+  const norm = (v) => String(v || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  for (const raw of ticketingLanState.openedJalurById.values()) {
+    if (!raw || !raw.id) continue;
+    if (String(raw.status || 'OPEN').toUpperCase() === 'CLOSED') continue;
+    const syncedAtMs = Number(raw.syncedAtMs) || 0;
+    const volReq = Number(raw.volumeRequest ?? raw.estimasiVolume) || 0;
+    const baseTerkirim = Number(raw.terkirimVolume) || 0;
+    const basePending = Number(raw.pendingAtHmiVolume) || 0;
+
+    // Hitung tambahan batch yang baru saja selesai di HMI ini sesudah sinkron terakhir dari Ticketing
+    // agar Sisa Request langsung berkurang real-time saat operator produksi berturut-turut
+    let extraLocalCompleted = 0;
+    const jId = String(raw.id);
+    const jPel = norm(raw.namaKontraktor);
+    const jLok = norm(raw.lokasiProyek);
+    for (const load of ticketingLanState.liveCompletedLoads) {
+      const loadMs = Number(load.completedAtMs) || 0;
+      if (syncedAtMs > 0 && loadMs <= syncedAtMs) continue;
+      const matchedById = load.ticketingJalurId && String(load.ticketingJalurId) === jId;
+      const matchedByLoc =
+        !load.ticketingJalurId &&
+        jPel &&
+        jLok &&
+        norm(load.pelanggan) === jPel &&
+        norm(load.lokasi) === jLok;
+      if (matchedById || matchedByLoc) {
+        extraLocalCompleted += Number(load.volume) || 0;
+      }
+    }
+
+    // Jika HMI sedang memproses loading mandiri untuk jalur ini, kurangkan juga dari sisaBisaDikirim
+    let activeIndependentVol = 0;
+    const curRun = ticketingLanState.activeRunningBatch;
+    if (curRun && curRun.volume > 0) {
+      const trackedDispatch =
+        curRun.dispatchId && ticketingLanState.dispatchStatusById.get(curRun.dispatchId);
+      const isTrackedActiveDispatch =
+        trackedDispatch &&
+        (trackedDispatch.status === 'ACCEPTED' || trackedDispatch.status === 'PENDING_HMI');
+      if (!isTrackedActiveDispatch) {
+        const matchRunId = curRun.jalurId && String(curRun.jalurId) === jId;
+        const matchRunLoc =
+          !curRun.jalurId &&
+          jPel &&
+          jLok &&
+          norm(curRun.pelanggan) === jPel &&
+          norm(curRun.lokasi) === jLok;
+        if (matchRunId || matchRunLoc) {
+          activeIndependentVol = Number(curRun.volume) || 0;
+        }
+      }
+    }
+
+    const terkirimVolume = Math.round((baseTerkirim + extraLocalCompleted) * 100) / 100;
+    const pendingAtHmiVolume = Math.round(
+      (Math.max(0, basePending - extraLocalCompleted) + activeIndependentVol) * 100
+    ) / 100;
+    const committed = Math.round((terkirimVolume + pendingAtHmiVolume) * 100) / 100;
+    const sisaRequest = Math.round(Math.max(0, volReq - terkirimVolume) * 100) / 100;
+    const sisaBisaDikirim = Math.round(Math.max(0, volReq - committed) * 100) / 100;
+
+    list.push({
+      id: jId,
+      noUrut: Number(raw.noUrut) || 0,
+      namaJalur: String(raw.namaJalur || '').trim(),
+      mutuBeton: normalizeTicketingMutu(raw.mutuBeton),
+      slump: String(raw.slump || '').trim(),
+      estimasiVolume: volReq,
+      volumeRequest: volReq,
+      terkirimVolume,
+      pendingAtHmiVolume,
+      sisaRequest,
+      sisaBisaDikirim,
+      namaKontraktor: String(raw.namaKontraktor || '').trim(),
+      lokasiProyek: String(raw.lokasiProyek || '').trim(),
+      operationalDate: String(raw.operationalDate || '').trim(),
+      status: 'OPEN',
+      syncedAt: raw.syncedAt || raw.receivedAt || new Date().toISOString()
+    });
+  }
+  list.sort((a, b) => (a.noUrut || 999) - (b.noUrut || 999));
+  return list;
+}
+
+function broadcastActiveJalurListToHmi() {
+  const payload = {
+    type: 'TICKETING_ACTIVE_JALUR_SYNC',
+    jalurs: buildActiveJalurListForHmi()
+  };
+  sendToWindow(mainWindow, 'hmi:remote-action', payload);
+  const wsMsg = JSON.stringify(payload);
+  localClients.forEach((c) => {
+    if (c.readyState === WebSocket.OPEN) {
+      c.send(wsMsg);
+    }
+  });
+}
+
+localApp.get('/api/ticketing/active-jalur', (req, res) => {
+  try {
+    const isStandalone = ticketingLanState.integrationMode === 'NON_TIKETING';
+    res.json({
+      ok: true,
+      integrationMode: ticketingLanState.integrationMode,
+      plantCode: latestPlantState.batchingPlantCode || 'PKU-BP#1',
+      serverTimeMs: Date.now(),
+      jalurs: isStandalone ? [] : buildActiveJalurListForHmi()
+    });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err?.message || 'Gagal membaca daftar Buka Jalur aktif.' });
+  }
+});
+
+localApp.post('/api/ticketing/jalur/sync', (req, res) => {
+  try {
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const incoming = Array.isArray(body.jalurs) ? body.jalurs : [];
+    const nowIso = new Date().toISOString();
+    const nowMs = Date.now();
+    ticketingLanState.openedJalurById.clear();
+    for (const item of incoming) {
+      if (!item || !item.id) continue;
+      if (String(item.status || 'OPEN').toUpperCase() === 'CLOSED') continue;
+      const volReq = Number(item.volumeRequest ?? item.estimasiVolume) || 0;
+      const terkirimVol = Number(item.terkirimVolume) || 0;
+      const pendingVol = Number(item.pendingAtHmiVolume) || 0;
+      ticketingLanState.openedJalurById.set(String(item.id), {
+        ...item,
+        id: String(item.id),
+        status: 'OPEN',
+        estimasiVolume: volReq,
+        volumeRequest: volReq,
+        terkirimVolume: terkirimVol,
+        pendingAtHmiVolume: pendingVol,
+        sisaRequest:
+          item.sisaRequest !== undefined
+            ? Number(item.sisaRequest) || 0
+            : Math.max(0, Math.round((volReq - terkirimVol) * 100) / 100),
+        sisaBisaDikirim:
+          item.sisaBisaDikirim !== undefined
+            ? Number(item.sisaBisaDikirim) || 0
+            : Math.max(0, Math.round((volReq - (terkirimVol + pendingVol)) * 100) / 100),
+        syncedAt: body.syncedAt || nowIso,
+        syncedAtMs: nowMs,
+        receivedAt: nowIso
+      });
+    }
+    broadcastActiveJalurListToHmi();
+    res.json({
+      ok: true,
+      plantCode: latestPlantState.batchingPlantCode || 'PKU-BP#1',
+      openCount: ticketingLanState.openedJalurById.size
+    });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err?.message || 'Gagal menyinkronkan Buka Jalur.' });
+  }
+});
+
+localApp.post('/api/ticketing/jalur/open', (req, res) => {
+  try {
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const jalur = body.jalur && typeof body.jalur === 'object' ? body.jalur : null;
+    if (jalur && jalur.id) {
+      const volReq = Number(jalur.volumeRequest ?? jalur.estimasiVolume) || 0;
+      const terkirimVol = Number(jalur.terkirimVolume) || 0;
+      ticketingLanState.openedJalurById.set(String(jalur.id), {
+        ...jalur,
+        status: 'OPEN',
+        estimasiVolume: volReq,
+        volumeRequest: volReq,
+        terkirimVolume: terkirimVol,
+        pendingAtHmiVolume: Number(jalur.pendingAtHmiVolume) || 0,
+        sisaRequest: Math.max(0, Math.round((volReq - terkirimVol) * 100) / 100),
+        sisaBisaDikirim: Math.max(0, Math.round((volReq - terkirimVol) * 100) / 100),
+        syncedAt: new Date().toISOString(),
+        syncedAtMs: Date.now(),
+        receivedAt: new Date().toISOString()
+      });
+      broadcastActiveJalurListToHmi();
+    }
+    res.json({
+      ok: true,
+      plantCode: latestPlantState.batchingPlantCode || 'PKU-BP#1',
+      openCount: ticketingLanState.openedJalurById.size
+    });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err?.message || 'Error' });
+  }
+});
+
+localApp.post('/api/ticketing/dispatch', (req, res) => {
+  try {
+    if (ticketingLanState.integrationMode === 'NON_TIKETING') {
+      return res.status(409).json({
+        ok: false,
+        code: 'HMI_NON_TIKETING_MODE',
+        error: 'HMI sedang berjalan dalam mode NON-TIKETING (Mandiri). Aktifkan mode TIKETING di halaman Admin HMI terlebih dahulu untuk mengirim perintah.'
+      });
+    }
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const dispatchId =
+      typeof body.dispatchId === 'string' && body.dispatchId.trim()
+        ? body.dispatchId.trim()
+        : `DSP-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+    const parsedVol = Number(body.volume);
+    const parsedTopup = body.topupVolume === undefined || body.topupVolume === null || body.topupVolume === '' ? 0 : Number(body.topupVolume);
+    const parsedEstVol = Number(body.estimasiVolume);
+    const parsedNoUrut = Number(body.noUrut);
+    const nowIso = new Date().toISOString();
+
+    const order = {
+      dispatchId,
+      jalurId: typeof body.jalurId === 'string' ? body.jalurId.trim() : '',
+      noUrut: Number.isFinite(parsedNoUrut) ? parsedNoUrut : 0,
+      namaJalur: typeof body.namaJalur === 'string' ? body.namaJalur.trim() : '',
+      operationalDate: typeof body.operationalDate === 'string' ? body.operationalDate.trim() : '',
+      mutuBeton: normalizeTicketingMutu(body.mutuBeton),
+      slump: typeof body.slump === 'string' ? body.slump.trim() : '',
+      estimasiVolume: Number.isFinite(parsedEstVol) && parsedEstVol > 0 ? parsedEstVol : 0,
+      namaKontraktor: typeof body.namaKontraktor === 'string' ? body.namaKontraktor.trim() : '',
+      lokasiProyek: typeof body.lokasiProyek === 'string' ? body.lokasiProyek.trim() : '',
+      batchTujuan: typeof body.batchTujuan === 'string' ? body.batchTujuan.trim() : '',
+      volume: Number.isFinite(parsedVol) && parsedVol > 0 ? parsedVol : 0,
+      topupVolume: Number.isFinite(parsedTopup) && parsedTopup > 0 ? Math.round(parsedTopup * 100) / 100 : 0,
+      sentAt: typeof body.sentAt === 'string' && body.sentAt.trim() ? body.sentAt.trim() : nowIso,
+      receivedAt: nowIso,
+      sentBy: typeof body.sentBy === 'string' && body.sentBy.trim() ? body.sentBy.trim() : 'Admin Ticketing'
+    };
+
+    if (order.volume <= 0) {
+      return res.status(400).json({
+        ok: false,
+        error: 'Volume perintah loading harus lebih besar dari 0 m³.'
+      });
+    }
+
+    if (!Number.isFinite(parsedTopup) || parsedTopup < 0 || order.topupVolume >= order.volume) {
+      return res.status(400).json({
+        ok: false,
+        error: `Nilai Topup (${Number.isFinite(parsedTopup) ? parsedTopup : body.topupVolume} m³) harus >= 0 dan lebih kecil dari Volume perintah (${order.volume} m³).`
+      });
+    }
+
+    if (order.volume > MAX_TICKETING_DISPATCH_VOLUME + 1e-6) {
+      return res.status(400).json({
+        ok: false,
+        error: `Volume perintah (${order.volume} m³) melebihi batas maksimal ${MAX_TICKETING_DISPATCH_VOLUME} m³ per kirim (sesuai kapasitas Twin Shaft Mixer).`
+      });
+    }
+
+    if (order.estimasiVolume > 0 && order.volume > order.estimasiVolume + 1e-6) {
+      return res.status(400).json({
+        ok: false,
+        error: `Volume perintah (${order.volume} m³) tidak boleh melebihi Volume Request (${order.estimasiVolume} m³).`
+      });
+    }
+
+    // Batasi maksimal 2 perintah aktif secara bersamaan di HMI (1 sedang PROSES + 1 ANTRIAN)
+    // Termasuk jika HMI sedang menjalankan loading mandiri (tanpa perintah Ticketing)
+    let activeOrderCountOnHmi = 0;
+    let activeProsesCountOnHmi = 0;
+    let activePendingCountOnHmi = 0;
+    for (const st of ticketingLanState.dispatchStatusById.values()) {
+      if (st.status === 'ACCEPTED') {
+        activeOrderCountOnHmi += 1;
+        activeProsesCountOnHmi += 1;
+      } else if (st.status === 'PENDING_HMI') {
+        activeOrderCountOnHmi += 1;
+        activePendingCountOnHmi += 1;
+      }
+    }
+    const curRunOnHmi = ticketingLanState.activeRunningBatch;
+    const curRunTrackedAsActive =
+      curRunOnHmi &&
+      curRunOnHmi.dispatchId &&
+      (() => {
+        const st = ticketingLanState.dispatchStatusById.get(curRunOnHmi.dispatchId);
+        return Boolean(st && (st.status === 'ACCEPTED' || st.status === 'PENDING_HMI'));
+      })();
+    if (curRunOnHmi && !curRunTrackedAsActive) {
+      activeOrderCountOnHmi += 1;
+      activeProsesCountOnHmi += 1;
+    }
+    if (activeOrderCountOnHmi >= 2) {
+      return res.status(400).json({
+        ok: false,
+        error: `Maksimal 2 perintah aktif di HMI (${activeProsesCountOnHmi} Proses, ${activePendingCountOnHmi} Antrian). Tunggu proses di HMI selesai atau dibatalkan sebelum mengirim perintah baru.`
+      });
+    }
+
+    // Validasi kumulatif sisi HMI: total terkirim + antrean perintah + loading mandiri HMI yang sedang berjalan
+    // TIDAK BOLEH melampaui Volume Request!
+    if (order.jalurId && order.estimasiVolume > 0) {
+      const normTxt = (v) => String(v || '').trim().toLowerCase().replace(/\s+/g, ' ');
+      const activeJalurListNow = buildActiveJalurListForHmi();
+      const matchedActiveJalur = activeJalurListNow.find((j) => j.id === order.jalurId);
+      const syncedTerkirim = matchedActiveJalur ? Number(matchedActiveJalur.terkirimVolume) || 0 : 0;
+
+      let activePendingDispatchVol = 0;
+      let totalNonRejectedDispatchVol = 0;
+      for (const st of ticketingLanState.dispatchStatusById.values()) {
+        if (st.jalurId !== order.jalurId) continue;
+        if (st.status !== 'REJECTED') {
+          totalNonRejectedDispatchVol += Number(st.volume) || 0;
+        }
+        if (st.status === 'PENDING_HMI' || st.status === 'ACCEPTED') {
+          activePendingDispatchVol += Number(st.volume) || 0;
+        }
+      }
+
+      let activeIndependentForThisJalur = 0;
+      if (curRunOnHmi && curRunOnHmi.volume > 0 && !curRunTrackedAsActive) {
+        const matchById = curRunOnHmi.jalurId && curRunOnHmi.jalurId === order.jalurId;
+        const matchByLoc =
+          !curRunOnHmi.jalurId &&
+          order.namaKontraktor &&
+          order.lokasiProyek &&
+          normTxt(curRunOnHmi.pelanggan) === normTxt(order.namaKontraktor) &&
+          normTxt(curRunOnHmi.lokasi) === normTxt(order.lokasiProyek);
+        if (matchById || matchByLoc) {
+          activeIndependentForThisJalur = Number(curRunOnHmi.volume) || 0;
+        }
+      }
+
+      const activeCommittedVol = Math.round(
+        (syncedTerkirim + activePendingDispatchVol + activeIndependentForThisJalur) * 100
+      ) / 100;
+      const remainingAllowed = Math.max(0, Math.round((order.estimasiVolume - activeCommittedVol) * 100) / 100);
+      if (order.volume > remainingAllowed + 1e-6) {
+        const activeRunInfo =
+          activeIndependentForThisJalur > 0
+            ? ` (HMI sedang memproses loading mandiri ${activeIndependentForThisJalur} m³ untuk lokasi ini)`
+            : '';
+        return res.status(400).json({
+          ok: false,
+          remainingAllowed,
+          error: `Volume perintah (${order.volume} m³) melebihi Sisa Request${activeRunInfo}! Sisa yang bisa dikirim hanya ${remainingAllowed} m³ dari Request ${order.estimasiVolume} m³.`
+        });
+      }
+    }
+
+    upsertTicketingDispatchStatus({
+      dispatchId,
+      jalurId: order.jalurId,
+      status: 'PENDING_HMI',
+      volume: order.volume
+    });
+
+    ticketingLanState.recentDispatches.unshift(order);
+    if (ticketingLanState.recentDispatches.length > 100) {
+      ticketingLanState.recentDispatches.length = 100;
+    }
+
+    // Teruskan notifikasi perintah loading ke layar HMI PC agar operator dapat klik "TERIMA"
+    // (tetap dikirim meski HMI sedang sibuk sehingga masuk antrean notifikasi operator dengan aman)
+    const hmiBusy = Boolean(latestPlantState.isRunning);
+    const dispatchAction = {
+      type: 'TICKETING_DISPATCH_ORDER',
+      order
+    };
+
+    sendToWindow(mainWindow, 'hmi:remote-action', dispatchAction);
+    const wsMsg = JSON.stringify(dispatchAction);
+    localClients.forEach((c) => {
+      if (c.readyState === WebSocket.OPEN) {
+        c.send(wsMsg);
+      }
+    });
+
+    try {
+      if (mainWindow && !mainWindow.isDestroyed() && typeof mainWindow.flashFrame === 'function') {
+        mainWindow.flashFrame(true);
+      }
+    } catch {
+      // ignore taskbar flash errors
+    }
+
+    res.json({
+      ok: true,
+      accepted: true,
+      queuedForOperator: true,
+      dispatchId,
+      hmiBusy,
+      plantCode: latestPlantState.batchingPlantCode || 'PKU-BP#1'
+    });
+  } catch (err) {
+    console.warn('[TicketingBridge] Gagal memproses dispatch:', err?.message || err);
+    res.status(500).json({ ok: false, error: 'Gagal memproses perintah loading.' });
+  }
+});
+
+localApp.post('/api/ticketing/dispatch-status', (req, res) => {
+  try {
+    const updated = upsertTicketingDispatchStatus(req.body);
+    res.json({ ok: Boolean(updated), status: updated });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err?.message || 'Error' });
+  }
+});
+
+localApp.post('/api/ticketing/cancel-dispatch', (req, res) => {
+  try {
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const dispatchId = typeof body.dispatchId === 'string' ? body.dispatchId.trim() : '';
+    if (!dispatchId) {
+      return res.status(400).json({ ok: false, error: 'dispatchId wajib diisi.' });
+    }
+
+    const existing = ticketingLanState.dispatchStatusById.get(dispatchId);
+    const curRun = ticketingLanState.activeRunningBatch;
+    const isCurrentlyRunning =
+      (curRun && curRun.dispatchId && curRun.dispatchId === dispatchId) ||
+      (existing && existing.status === 'ACCEPTED');
+
+    if (isCurrentlyRunning) {
+      return res.status(409).json({
+        ok: false,
+        alreadyProcessing: true,
+        status: 'ACCEPTED',
+        error:
+          'Perintah sudah dikonfirmasi operator dan sedang diproses (PROSES) di HMI, tidak dapat dibatalkan dari Ticketing.'
+      });
+    }
+
+    if (existing && existing.status === 'COMPLETED') {
+      return res.status(409).json({
+        ok: false,
+        alreadyCompleted: true,
+        status: 'COMPLETED',
+        error: 'Perintah sudah selesai diproduksi di HMI.'
+      });
+    }
+
+    const cancelledBy =
+      typeof body.cancelledBy === 'string' && body.cancelledBy.trim()
+        ? body.cancelledBy.trim()
+        : 'Admin Ticketing';
+    const reasonText =
+      typeof body.reason === 'string' && body.reason.trim()
+        ? body.reason.trim()
+        : `Dibatalkan ${cancelledBy} saat masih dalam tahap antrian`;
+
+    const updated = upsertTicketingDispatchStatus({
+      dispatchId,
+      jalurId: (existing && existing.jalurId) || (typeof body.jalurId === 'string' ? body.jalurId.trim() : ''),
+      status: 'REJECTED',
+      volume: (existing && existing.volume) || Number(body.volume) || 0,
+      reason: reasonText
+    });
+
+    const cancelAction = {
+      type: 'TICKETING_CANCEL_DISPATCH',
+      dispatchId,
+      reason: reasonText,
+      cancelledBy
+    };
+    sendToWindow(mainWindow, 'hmi:remote-action', cancelAction);
+    const wsMsg = JSON.stringify(cancelAction);
+    localClients.forEach((c) => {
+      if (c.readyState === WebSocket.OPEN) {
+        c.send(wsMsg);
+      }
+    });
+
+    broadcastActiveJalurListToHmi();
+
+    res.json({
+      ok: true,
+      cancelled: true,
+      dispatchId,
+      status: updated ? updated.status : 'REJECTED',
+      plantCode: latestPlantState.batchingPlantCode || 'PKU-BP#1'
+    });
+  } catch (err) {
+    console.warn('[TicketingBridge] Gagal membatalkan antrian dispatch:', err?.message || err);
+    res.status(500).json({ ok: false, error: 'Gagal membatalkan perintah antrian di HMI.' });
+  }
+});
+
+localApp.post('/api/ticketing/active-batch', (req, res) => {
+  try {
+    const updated =
+      ticketingLanState.integrationMode === 'NON_TIKETING'
+        ? setTicketingActiveRunningBatch({ isRunning: false })
+        : setTicketingActiveRunningBatch(req.body);
+    res.json({ ok: true, activeRunningBatch: updated });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err?.message || 'Error' });
+  }
+});
+
+localApp.post('/api/ticketing/integration-mode', (req, res) => {
+  try {
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const mode = setTicketingIntegrationMode(body.mode);
+    res.json({ ok: true, integrationMode: mode });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err?.message || 'Error' });
+  }
+});
+
+localApp.post('/api/ticketing/jalur/close', (req, res) => {
+  try {
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    if (body.type === 'PRODUCTION_CLOSE') {
+      ticketingLanState.openedJalurById.clear();
+      broadcastActiveJalurListToHmi();
+    } else if (body.jalurId) {
+      ticketingLanState.openedJalurById.delete(String(body.jalurId));
+      broadcastActiveJalurListToHmi();
+    }
+    res.json({
+      ok: true,
+      plantCode: latestPlantState.batchingPlantCode || 'PKU-BP#1'
+    });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err?.message || 'Error' });
+  }
+});
+
 // Endpoint HTTP opsional bagi bridge serial lokal jika mengirim sinyal via HTTP POST
 localApp.post('/api/hardware/input', (req, res) => {
   handleHardwareInputSignal(req.body, 'hardware-http');
@@ -526,15 +1690,24 @@ function createMainWindow() {
   const { x, y, width, height } = primaryDisplay.bounds;
 
   mainWindow = new BrowserWindow({
-    x,
-    y,
-    width: Math.min(1920, width),
-    height: Math.min(1080, height),
-    fullscreen: true,
-    frame: false,
+    x: isTicketingElectronApp ? primaryDisplay.workArea.x : x,
+    y: isTicketingElectronApp ? primaryDisplay.workArea.y : y,
+    width: isTicketingElectronApp
+      ? Math.min(1440, primaryDisplay.workArea.width)
+      : Math.min(1920, width),
+    height: isTicketingElectronApp
+      ? Math.min(900, primaryDisplay.workArea.height)
+      : Math.min(1080, height),
+    minWidth: isTicketingElectronApp ? 1024 : undefined,
+    minHeight: isTicketingElectronApp ? 640 : undefined,
+    fullscreen: !isTicketingElectronApp,
+    frame: isTicketingElectronApp,
+    autoHideMenuBar: isTicketingElectronApp,
     movable: true,
     resizable: true,
-    title: 'PT. Farika Riau Perkasa - SCADA Eksekusi & Monitoring (Layar 1)',
+    title: isTicketingElectronApp
+      ? 'Lisa Admin Ticketing - Dispatch & Kontrol Jalur Batching Plant'
+      : 'PT. Farika Riau Perkasa - SCADA Eksekusi & Monitoring (Layar 1)',
     icon: path.join(__dirname, process.platform === 'win32' ? 'build/icon.ico' : 'build/icon.png'),
     webPreferences: {
       nodeIntegration: false,
@@ -554,6 +1727,9 @@ function createMainWindow() {
   }
 
   mainWindow.once('ready-to-show', () => {
+    if (isTicketingElectronApp) {
+      mainWindow.maximize();
+    }
     mainWindow.show();
   });
 
@@ -2849,7 +4025,7 @@ function getExistingBatchIdsSet(filePath) {
 
 function appendBatchesToArchiveDir(rootDir, batches) {
   if (!Array.isArray(batches) || batches.length === 0) {
-    return { appendedCount: 0, skippedDuplicates: 0 };
+    return { appendedCount: 0, skippedDuplicates: 0, appendedItems: [] };
   }
 
   const grouped = new Map();
@@ -2862,6 +4038,7 @@ function appendBatchesToArchiveDir(rootDir, batches) {
 
   let appendedCount = 0;
   let skippedDuplicates = 0;
+  const appendedItems = [];
 
   for (const [ym, items] of grouped.entries()) {
     const { yearDir, filePath } = getMonthArchiveFilePath(rootDir, ym);
@@ -2876,6 +4053,7 @@ function appendBatchesToArchiveDir(rootDir, batches) {
         continue;
       }
       existingIds.add(idStr);
+      appendedItems.push(item);
       linesToAppend.push(JSON.stringify({
         ...item,
         _archivedAt: new Date().toISOString()
@@ -2888,7 +4066,7 @@ function appendBatchesToArchiveDir(rootDir, batches) {
     }
   }
 
-  return { appendedCount, skippedDuplicates };
+  return { appendedCount, skippedDuplicates, appendedItems };
 }
 
 function appendAmendmentToArchiveDir(rootDir, amendment) {
@@ -3076,11 +4254,42 @@ function setupArchiveStorageIpcHandlers() {
     }
   });
 
+  ipcMain.on('ticketing:update-dispatch-status', (_event, payload) => {
+    upsertTicketingDispatchStatus(payload);
+  });
+
+  ipcMain.on('ticketing:active-batch', (_event, payload) => {
+    if (ticketingLanState.integrationMode === 'NON_TIKETING') {
+      setTicketingActiveRunningBatch({ isRunning: false });
+      return;
+    }
+    setTicketingActiveRunningBatch(payload);
+  });
+
+  ipcMain.on('ticketing:set-integration-mode', (_event, mode) => {
+    setTicketingIntegrationMode(mode);
+  });
+
   ipcMain.handle('archive:append-batches', (_event, batches) => {
     try {
       const resolved = resolveActiveArchiveRoot();
       const res = appendBatchesToArchiveDir(resolved.rootDir, batches);
-      return { ok: true, ...res, status: buildStatus() };
+      // Catat HANYA batch yang benar-benar baru saja selesai mixing agar langsung muncul popup Surat Jalan di Ticketing (hanya saat mode TIKETING)
+      if (
+        ticketingLanState.integrationMode !== 'NON_TIKETING' &&
+        res &&
+        res.appendedCount > 0 &&
+        Array.isArray(res.appendedItems) &&
+        res.appendedItems.length > 0
+      ) {
+        recordCompletedLoadsForTicketing(res.appendedItems);
+      }
+      return {
+        ok: true,
+        appendedCount: res.appendedCount,
+        skippedDuplicates: res.skippedDuplicates,
+        status: buildStatus()
+      };
     } catch (err) {
       return { ok: false, error: err?.message || String(err) };
     }
@@ -3576,6 +4785,9 @@ const DEFAULT_TELEGRAM_CONFIG = {
 let tgConfig = { ...DEFAULT_TELEGRAM_CONFIG, whitelist: [] };
 let tgPollSessionId = 0;
 let tgPollStartedAtMs = 0;
+let tgServerClockOffsetMs = 0;
+let tgHasServerClock = false;
+let tgInitialBacklogChecked = false;
 let tgPollReq = null;
 let tgPollTimer = null;
 let tgLastUpdateId = 0;
@@ -3725,7 +4937,9 @@ function recordDiscoveredTelegramSender(chatId, name, username, lastText) {
 
 function telegramApiRequest(botToken, method, bodyObj = null, timeoutMs = 35000, onReqCreated = null) {
   return new Promise((resolve, reject) => {
-    const cleanToken = String(botToken || '').trim();
+    const cleanToken = String(botToken || '')
+      .trim()
+      .replace(/[^0-9A-Za-z:_-]/g, '');
     if (!cleanToken) {
       reject(new Error('Bot Token Telegram belum diisi.'));
       return;
@@ -3734,7 +4948,7 @@ function telegramApiRequest(botToken, method, bodyObj = null, timeoutMs = 35000,
     const options = {
       hostname: 'api.telegram.org',
       port: 443,
-      path: `/bot${encodeURIComponent(cleanToken)}/${method}`,
+      path: `/bot${cleanToken}/${method}`,
       method: bodyObj ? 'POST' : 'GET',
       headers: bodyObj
         ? {
@@ -3746,6 +4960,13 @@ function telegramApiRequest(botToken, method, bodyObj = null, timeoutMs = 35000,
     };
 
     const req = https.request(options, (res) => {
+      if (res.headers && res.headers.date) {
+        const srvMs = Date.parse(res.headers.date);
+        if (Number.isFinite(srvMs) && srvMs > 0) {
+          tgServerClockOffsetMs = srvMs - Date.now();
+          tgHasServerClock = true;
+        }
+      }
       let data = '';
       res.setEncoding('utf8');
       res.on('data', (chunk) => {
@@ -3848,11 +5069,18 @@ async function handleIncomingTelegramUpdate(update) {
   const text = msg.text.trim();
   if (!text) return;
 
-  // Keselamatan Industri: Abaikan pesan lama (> 45 detik sebelum bot mulai aktif)
-  // agar komputer yang baru dinyalakan tidak mengeksekusi perintah loading kemarin!
-  const msgTimeMs = typeof msg.date === 'number' ? msg.date * 1000 : Date.now();
-  if (tgPollStartedAtMs > 0 && msgTimeMs < tgPollStartedAtMs - 45000) {
-    return;
+  const lower = text.toLowerCase();
+  const isDiscovery =
+    lower.startsWith('/start') || lower.startsWith('/myid') || lower === 'myid' || lower === 'id';
+
+  // Keselamatan Industri: Abaikan pesan lama saat batch awal saja menggunakan jam SERVER Telegram
+  // (bukan jam lokal Windows agar tidak pernah membuang pesan bila jam/tanggal PC berbeda).
+  if (!tgInitialBacklogChecked && !isDiscovery && tgHasServerClock && typeof msg.date === 'number') {
+    const msgTimeMs = msg.date * 1000;
+    const serverStartedMs = tgPollStartedAtMs + tgServerClockOffsetMs;
+    if (msgTimeMs < serverStartedMs - 60000) {
+      return;
+    }
   }
 
   const chatId = String(msg.chat.id);
@@ -3863,7 +5091,6 @@ async function handleIncomingTelegramUpdate(update) {
     msg.chat.title ||
     'Pengirim Telegram';
   const username = (msg.from && msg.from.username) || '';
-  const lower = text.toLowerCase();
 
   const whitelistEntry = (tgConfig.whitelist || []).find(
     (w) => String(w.chatId).trim() === chatId || String(w.chatId).trim() === fromId
@@ -3972,6 +5199,7 @@ async function pollTelegramUpdatesLoop(sessionId) {
         }
       }
     }
+    tgInitialBacklogChecked = true;
 
     scheduleNextTelegramPoll(sessionId, 300);
   } catch (err) {
@@ -3998,6 +5226,7 @@ async function startTelegramPolling() {
   }
   const sessionId = ++tgPollSessionId;
   tgPollStartedAtMs = Date.now();
+  tgInitialBacklogChecked = false;
   tgBotStatus = {
     state: 'CONNECTING',
     botUsername: tgConfig.botUsername || '',
@@ -4009,6 +5238,12 @@ async function startTelegramPolling() {
 
   try {
     const me = await telegramApiRequest(tgConfig.botToken, 'getMe', null, 12000);
+    if (sessionId !== tgPollSessionId) return;
+    try {
+      await telegramApiRequest(tgConfig.botToken, 'deleteWebhook', { drop_pending_updates: false }, 10000);
+    } catch {
+      // Abaikan jika deleteWebhook gagal sementara
+    }
     if (sessionId !== tgPollSessionId) return;
     const username = me && me.username ? `@${me.username}` : '';
     tgBotStatus = {
@@ -4133,15 +5368,20 @@ app.on('ready', () => {
     console.warn('[PowerSaveBlocker] Gagal mengaktifkan prevent-app-suspension:', err?.message || err);
   }
   Menu.setApplicationMenu(null);
-  setupSerialPortHandlers();
-  setupScaleIndicatorIpcHandlers();
-  setupArduinoNativeIpcHandlers();
-  setupCloudSyncIpcHandlers();
-  setupArchiveStorageIpcHandlers();
-  setupLicenseIpcHandlers();
-  setupTelegramBotIpcHandlers();
-  createMainWindow();
-  createMimicWindow();
+  if (isTicketingElectronApp) {
+    // Aplikasi Admin Ticketing tidak membutuhkan serial COM/Arduino atau Mimic Window layar 2
+    createMainWindow();
+  } else {
+    setupSerialPortHandlers();
+    setupScaleIndicatorIpcHandlers();
+    setupArduinoNativeIpcHandlers();
+    setupCloudSyncIpcHandlers();
+    setupArchiveStorageIpcHandlers();
+    setupLicenseIpcHandlers();
+    setupTelegramBotIpcHandlers();
+    createMainWindow();
+    createMimicWindow();
+  }
 
   // Pantau jika ada monitor ke-2 dipasang/dilepas secara dinamis
   screen.on('display-added', () => {
@@ -4158,8 +5398,10 @@ app.on('before-quit', async () => {
       powerSaveBlocker.stop(powerSaveBlockerId);
     } catch {}
   }
-  stopTelegramPolling();
-  await closeAllNativeSerialPortsForExit();
+  if (!isTicketingElectronApp) {
+    stopTelegramPolling();
+    await closeAllNativeSerialPortsForExit();
+  }
 });
 
 app.on('window-all-closed', () => {
@@ -4172,7 +5414,7 @@ app.on('activate', () => {
   if (mainWindow === null) {
     createMainWindow();
   }
-  if (mimicWindow === null) {
+  if (!isTicketingElectronApp && mimicWindow === null) {
     createMimicWindow();
   }
 });

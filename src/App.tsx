@@ -34,6 +34,11 @@ import { MimicControlPanel } from "./components/MimicControlPanel";
 import { MixingSequence, loadInitialMixingSequence } from "./components/admin/MixingSequenceConfig";
 import { BatchConfigModal, StandbyRfidArmada } from "./components/BatchConfigModal";
 import {
+  TicketingOrderNotificationModal,
+  IncomingTicketingOrder,
+  AcceptedTicketingBatchConfig,
+} from "./components/TicketingOrderNotificationModal";
+import {
   findDriverArmadaByRfid,
   formatArmadaNoKendaraan,
   normalizeRfidTag,
@@ -79,9 +84,11 @@ import {
   ManualAggSignals,
   ManualDumpSummary,
   ManualDumpTrackerState,
+  ManualOverJmfAlert,
   allocateManualAggregateSplit,
   createIdleManualDumpTracker,
   createManualDumpTracker,
+  evaluateManualOverJmfWarnings,
   getManualDumpSummary,
   isManualDumpSummaryEqual,
   resolveAgg4FinalActuals,
@@ -108,6 +115,19 @@ import {
   stepWaitingScaleZero,
   evaluateRemainingTarget,
 } from "./lib/multiWeighingEngine";
+import {
+  getSystem2AggregateCapacity,
+  allocateSystem2CumulativeStage,
+  initSystem2CumulativeCycles,
+  advanceSystem2CumulativeCyclesAfterDump,
+} from "./lib/system2CumulativeEngine";
+import {
+  SimLastOrderDeviations,
+  SimOrderDeviationPlan,
+  createSimOrderDeviationPlan,
+  enforceSimOrderDeviation,
+  getCycleSimOffset,
+} from "./lib/simDeviationEngine";
 
 // Background timer Web Worker using Blob URL to bypass browser throttling when tab is minimized/inactive
 let bgWorker: Worker | null = null;
@@ -195,6 +215,9 @@ interface BatchLog {
   quarryPasir2?: string;
   quarryBatu1?: string;
   quarryBatu2?: string;
+  ticketingDispatchId?: string;
+  ticketingJalurId?: string;
+  ticketingNamaJalur?: string;
 }
 
 interface TodayOperatorSummary {
@@ -351,6 +374,7 @@ const resolveRecipeAggregateTargets = (recipe?: Recipe | null) => {
 type ScaleCapacitiesConfig = {
   pasir: number;
   batu: number;
+  aggregate?: number;
   semen: number;
   air: number;
   mixerGeometris: number;
@@ -360,6 +384,7 @@ type ScaleCapacitiesConfig = {
 const getDefaultScaleCapacities = (mode: 'SYSTEM_1' | 'SYSTEM_2' | 'SYSTEM_3'): ScaleCapacitiesConfig => ({
   pasir: mode === 'SYSTEM_3' ? 15000 : 5000,
   batu: mode === 'SYSTEM_3' ? 20000 : 5000,
+  aggregate: 5000,
   semen: 2000,
   air: 1000,
   mixerGeometris: 4.0,
@@ -546,10 +571,12 @@ const ScadaDiagram = ({
   todayDateLabel = '',
   aggVibratorConfig = { triggerKg: 300, onSec: 3, offSec: 1 },
   onOpenVibratorConfig,
+  onToggleSystem2WeighingMethod,
   isTelegramUtilityActive = false
 }: { 
   aggVibratorConfig?: { triggerKg: number; onSec: number; offSec: number };
   onOpenVibratorConfig?: () => void;
+  onToggleSystem2WeighingMethod?: () => void;
   isTelegramUtilityActive?: boolean;
   todayProductionSummary?: TodayProductionSummary;
   todayDateLabel?: string;
@@ -1646,10 +1673,10 @@ const ScadaDiagram = ({
             const sys3Batu1Cap = Math.round(sys3BatuCap * 0.6);
             const sys3Batu2Cap = Math.max(1, sys3BatuCap - sys3Batu1Cap);
             return [
-              { x: 68, label: "PASIR 1", isPasir: true, active: isAuto ? (isRunning && !isPaused && gatePasir1SiloOpen) : gatePasir1SiloOpen, remainingWeight: Math.max(0, sys3Pasir1Cap - scales.pasir.actual * 0.7), maxCap: sys3Pasir1Cap },
-              { x: 148, label: "PASIR 2", isPasir: true, active: isAuto ? (isRunning && !isPaused && gatePasir2SiloOpen) : gatePasir2SiloOpen, remainingWeight: Math.max(0, sys3Pasir2Cap - scales.pasir.actual * 0.3), maxCap: sys3Pasir2Cap },
-              { x: 228, label: "BATU 1", isPasir: false, active: isAuto ? (isRunning && !isPaused && gateBatu1SiloOpen) : gateBatu1SiloOpen, remainingWeight: Math.max(0, sys3Batu1Cap - scales.batu.actual * 0.6), maxCap: sys3Batu1Cap },
-              { x: 308, label: "BATU 2", isPasir: false, active: isAuto ? (isRunning && !isPaused && gateBatu2SiloOpen) : gateBatu2SiloOpen, remainingWeight: Math.max(0, sys3Batu2Cap - scales.batu.actual * 0.4), maxCap: sys3Batu2Cap }
+              { x: 68, label: "PASIR 1", isPasir: true, active: isAuto ? (isRunning && !isPaused && gatePasir1SiloOpen) : gatePasir1SiloOpen, remainingWeight: snapAggregateWeightKg(Math.max(0, sys3Pasir1Cap - scales.pasir.actual * 0.7)), maxCap: sys3Pasir1Cap },
+              { x: 148, label: "PASIR 2", isPasir: true, active: isAuto ? (isRunning && !isPaused && gatePasir2SiloOpen) : gatePasir2SiloOpen, remainingWeight: snapAggregateWeightKg(Math.max(0, sys3Pasir2Cap - scales.pasir.actual * 0.3)), maxCap: sys3Pasir2Cap },
+              { x: 228, label: "BATU 1", isPasir: false, active: isAuto ? (isRunning && !isPaused && gateBatu1SiloOpen) : gateBatu1SiloOpen, remainingWeight: snapAggregateWeightKg(Math.max(0, sys3Batu1Cap - scales.batu.actual * 0.6)), maxCap: sys3Batu1Cap },
+              { x: 308, label: "BATU 2", isPasir: false, active: isAuto ? (isRunning && !isPaused && gateBatu2SiloOpen) : gateBatu2SiloOpen, remainingWeight: snapAggregateWeightKg(Math.max(0, sys3Batu2Cap - scales.batu.actual * 0.4)), maxCap: sys3Batu2Cap }
             ];
           })().map((bin) => {
             const binId = bin.label.toLowerCase().includes("pasir") 
@@ -1678,22 +1705,22 @@ const ScadaDiagram = ({
                 )}
                 <rect x={bin.x} y="175" width="70" height="100" fill="none" stroke={theme.outline} strokeWidth="1.5" />
                 <path d={`M${bin.x} 275 L${bin.x + 35} 305 L${bin.x + 70} 275`} fill="#2c3e50" stroke={theme.outline} strokeWidth="1.5" />
-                <text x={bin.x + 35} y="202" textAnchor="middle" fill="#94a3b8" fontSize="7" fontWeight="black" letterSpacing="1">BIN</text>
+                <text x={bin.x + 35} y="196" textAnchor="middle" fill="#94a3b8" fontSize="9" fontWeight="black" letterSpacing="0.8">BIN</text>
                 <text 
                   x={bin.x + 35} 
-                  y="218" 
+                  y="217" 
                   textAnchor="middle" 
                   fill="#00e5ff" 
-                  fontSize={getQuarryLabel(bin.label).length > 12 ? "7px" : "9px"} 
+                  fontSize={getQuarryLabel(bin.label).length > 10 ? "8.5px" : "10.5px"} 
                   fontWeight="bold"
                 >
                   {getQuarryLabel(bin.label).toUpperCase()}
                 </text>
-                <text x={bin.x + 35} y="234" textAnchor="middle" fill={batchingPlantMode === 'SYSTEM_3' ? "#fbbf24" : "#888"} fontSize={batchingPlantMode === 'SYSTEM_3' ? "7.5" : "9"} fontWeight="bold">
+                <text x={bin.x + 35} y="237" textAnchor="middle" fill={batchingPlantMode === 'SYSTEM_3' ? "#fbbf24" : "#cbd5e1"} fontSize={batchingPlantMode === 'SYSTEM_3' ? "9.5" : "11"} fontWeight="bold">
                   {batchingPlantMode === 'SYSTEM_3' ? weightText : "100%"}
                 </text>
                 {batchingPlantMode === 'SYSTEM_3' && (
-                  <text x={bin.x + 35} y="246" textAnchor="middle" fill="#f43f5e" fontSize="6.5" fontWeight="black" letterSpacing="0.2">LOSS-IN-WEIGHT</text>
+                  <text x={bin.x + 35} y="251" textAnchor="middle" fill="#f43f5e" fontSize="7.5" fontWeight="black" letterSpacing="0.2">LOSS-IN-WEIGHT</text>
                 )}
                 {/* Gate Valve: Blinks when active flow is open */}
                 <rect 
@@ -1856,26 +1883,31 @@ const ScadaDiagram = ({
             }
             
             if (batchingPlantMode === 'SYSTEM_2') {
-              // SYSTEM 2 = 1 TIMBANGAN AGGREGATE (PASIR TUNTAS DULU -> KOSONG -> LANJUT BATU TUNTAS, KAPASITAS TERPISAH)
+              // SYSTEM 2 = 1 TIMBANGAN AGGREGATE (INDEPENDENT: Pasir Tuntas -> Batu Tuntas | KUMULATIF: Pasir + Batu gabung 1 kapasitas)
+              const isKumulatifSys2 = system2WeighingMethod === 'kumulatif';
               const accumActual = scales.pasir.actual + scales.batu.actual;
               const accumTarget = scales.pasir.target + scales.batu.target;
               const isOpen = gatePasirHopperOpen || gateBatuHopperOpen;
               const isPasirPhaseSys2 = scales.pasir.target > 0 || scales.pasir.actual > 0;
               const isBatuPhaseSys2 = !isPasirPhaseSys2 && (scales.batu.target > 0 || scales.batu.actual > 0);
-              const sys2FillCap = isPasirPhaseSys2
-                ? (scaleCapacities.pasir || 5000)
-                : isBatuPhaseSys2
-                  ? (scaleCapacities.batu || 5000)
-                  : (scaleCapacities.pasir || 5000);
-              // Sesuai prinsip loadcell, visual filling dihitung mutlak dari kapasitas maksimal timbangan aktif (Pasir atau Batu)
+              const sys2FillCap = isKumulatifSys2
+                ? getSystem2AggregateCapacity(scaleCapacities)
+                : isPasirPhaseSys2
+                  ? (scaleCapacities.pasir || 5000)
+                  : isBatuPhaseSys2
+                    ? (scaleCapacities.batu || 5000)
+                    : (scaleCapacities.pasir || 5000);
+              // Sesuai prinsip loadcell, visual filling dihitung mutlak dari kapasitas maksimal timbangan aktif
               const fillRatio = Math.min(1, Math.max(0, accumActual / sys2FillCap));
               const rectH = accumActual > 0 ? Math.max(2, fillRatio * 50) : 0;
               const cx = 223;
-              const sys2ScaleHeader = isPasirPhaseSys2
-                ? 'TIMBANGAN AGGREGATE (PASIR)'
-                : isBatuPhaseSys2
-                  ? 'TIMBANGAN AGGREGATE (BATU)'
-                  : 'TIMBANGAN AGGREGATE (PASIR -> BATU)';
+              const sys2ScaleHeader = isKumulatifSys2
+                ? 'TIMBANGAN AGGREGATE (KUMULATIF)'
+                : isPasirPhaseSys2
+                  ? 'TIMBANGAN AGGREGATE (PASIR)'
+                  : isBatuPhaseSys2
+                    ? 'TIMBANGAN AGGREGATE (BATU)'
+                    : 'TIMBANGAN AGGREGATE (PASIR -> BATU)';
 
               // Calculate individual component targets strictly from Job Mix Formula (no fake 30% fallback)
               const tFactor = parseFloat((activeVolume / (totalCycles || 1)).toFixed(2)) || 1.0;
@@ -1924,26 +1956,70 @@ const ScadaDiagram = ({
                     strokeWidth={vibratorActive && isOpen ? "2.4" : "1.5"}
                   />
                   {multiStageInfo && (
-                    <text x={cx} y="329" textAnchor="middle" fill="#fbbf24" fontSize="6.8" fontWeight="black" className="font-mono select-none">
-                      {isPasirPhaseSys2
-                        ? `PASIR TAHAP ${multiStageInfo.pasir.stageIndex}/${multiStageInfo.pasir.stageTotalCount} (CAP: ${(scaleCapacities.pasir || 5000).toLocaleString('id-ID')} | TOT: ${multiStageInfo.pasir.fullTotal.toFixed(0)} KG)`
-                        : isBatuPhaseSys2
-                          ? `BATU TAHAP ${Math.max(1, multiStageInfo.batu.stageIndex)}/${multiStageInfo.batu.stageTotalCount} (CAP: ${(scaleCapacities.batu || 5000).toLocaleString('id-ID')} | TOT: ${multiStageInfo.batu.fullTotal.toFixed(0)} KG)`
-                          : `SYSTEM 2: PASIR TUNTAS -> KOSONG -> BATU TUNTAS`}
+                    <text x={cx} y="328" textAnchor="middle" fill="#fbbf24" fontSize="8.5" fontWeight="black" className="font-mono select-none">
+                      {isKumulatifSys2
+                        ? `KUMULATIF TAHAP ${Math.max(1, multiStageInfo.pasir.stageIndex, multiStageInfo.batu.stageIndex)}/${Math.max(1, multiStageInfo.pasir.stageTotalCount, multiStageInfo.batu.stageTotalCount)} (CAP AGG: ${getSystem2AggregateCapacity(scaleCapacities).toLocaleString('id-ID')} KG)`
+                        : isPasirPhaseSys2
+                          ? `PASIR TAHAP ${multiStageInfo.pasir.stageIndex}/${multiStageInfo.pasir.stageTotalCount} (CAP: ${(scaleCapacities.pasir || 5000).toLocaleString('id-ID')} | TOT: ${multiStageInfo.pasir.fullTotal.toFixed(0)} KG)`
+                          : isBatuPhaseSys2
+                            ? `BATU TAHAP ${Math.max(1, multiStageInfo.batu.stageIndex)}/${multiStageInfo.batu.stageTotalCount} (CAP: ${(scaleCapacities.batu || 5000).toLocaleString('id-ID')} | TOT: ${multiStageInfo.batu.fullTotal.toFixed(0)} KG)`
+                            : `SYSTEM 2: PASIR TUNTAS -> KOSONG -> BATU TUNTAS`}
                     </text>
                   )}
-                  <text x={cx} y="353" textAnchor="middle" fill="#00e5ff" fontSize="8" fontWeight="black" letterSpacing="0.8" className="select-none">{sys2ScaleHeader}</text>
-                  <text x={cx} y="371" textAnchor="middle" fill="#fbbf24" fontSize="10.5" fontWeight="bold" className="font-mono select-none">{accumActual.toFixed(0)} / {accumTarget.toFixed(0)} kg</text>
+                  <text x={cx} y="349" textAnchor="middle" fill="#00e5ff" fontSize="10" fontWeight="black" letterSpacing="0.5" className="select-none">{sys2ScaleHeader}</text>
+                  <rect x={cx - 64} y="353" width="128" height="17" rx="3.5" fill="#030712" fillOpacity="0.72" />
+                  <text x={cx} y="366" textAnchor="middle" fill="#fbbf24" fontSize="12.5" fontWeight="bold" className="font-mono select-none">{accumActual.toFixed(0)} / {accumTarget.toFixed(0)} kg</text>
 
                   {/* Individual targets visual overlay on left and right sides of scale */}
-                  <g className="font-sans select-none" fontSize="7.2" fontWeight="black">
-                    <text x="112" y="354" textAnchor="middle" fill="#94a3b8">PS1: <tspan fill={svgPs1Target > 0 ? "#00ff9c" : "#64748b"}>{svgPs1Target > 0 ? `${svgPs1Target} kg` : '-'}</tspan></text>
-                    <text x="112" y="366" textAnchor="middle" fill="#94a3b8">PS2: <tspan fill={svgPs2Target > 0 ? "#00ff9c" : "#64748b"}>{svgPs2Target > 0 ? `${svgPs2Target} kg` : '-'}</tspan></text>
-                    <text x="334" y="354" textAnchor="middle" fill="#94a3b8">BT1: <tspan fill={svgBt1Target > 0 ? "#00ff9c" : "#64748b"}>{svgBt1Target > 0 ? `${svgBt1Target} kg` : '-'}</tspan></text>
-                    <text x="334" y="366" textAnchor="middle" fill="#94a3b8">BT2: <tspan fill={svgBt2Target > 0 ? "#00ff9c" : "#64748b"}>{svgBt2Target > 0 ? `${svgBt2Target} kg` : '-'}</tspan></text>
+                  <g className="font-sans select-none" fontSize="8.8" fontWeight="black">
+                    <text x="122" y="352" textAnchor="middle" fill="#cbd5e1">PS1: <tspan fill={svgPs1Target > 0 ? "#00ff9c" : "#64748b"}>{svgPs1Target > 0 ? `${svgPs1Target}` : '-'}</tspan></text>
+                    <text x="122" y="366" textAnchor="middle" fill="#cbd5e1">PS2: <tspan fill={svgPs2Target > 0 ? "#00ff9c" : "#64748b"}>{svgPs2Target > 0 ? `${svgPs2Target}` : '-'}</tspan></text>
+                    <text x="324" y="352" textAnchor="middle" fill="#cbd5e1">BT1: <tspan fill={svgBt1Target > 0 ? "#00ff9c" : "#64748b"}>{svgBt1Target > 0 ? `${svgBt1Target}` : '-'}</tspan></text>
+                    <text x="324" y="366" textAnchor="middle" fill="#cbd5e1">BT2: <tspan fill={svgBt2Target > 0 ? "#00ff9c" : "#64748b"}>{svgBt2Target > 0 ? `${svgBt2Target}` : '-'}</tspan></text>
                   </g>
 
-                  {/* Indikator Kecil Vibrator Hopper (Klik untuk atur target kg, durasi ON, durasi OFF) */}
+                  {/* Shortcut Cepat Operator (Khusus System 2): Ubah Independent / Kumulatif langsung di atas tombol Vibrator */}
+                  <g
+                    className="cursor-pointer select-none"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onToggleSystem2WeighingMethod?.();
+                    }}
+                  >
+                    <title>
+                      {isKumulatifSys2
+                        ? 'Shortcut Admin (System 2): Mode KUMULATIF aktif. Klik untuk ganti cepat ke INDEPENDENT.'
+                        : 'Shortcut Admin (System 2): Mode INDEPENDENT aktif. Klik untuk ganti cepat ke KUMULATIF.'}
+                    </title>
+                    <rect
+                      x="368"
+                      y="345"
+                      width="90"
+                      height="17"
+                      rx="3.5"
+                      fill={isKumulatifSys2 ? "#064e3b" : "#0b1324"}
+                      stroke={isKumulatifSys2 ? "#10b981" : "#00ffd0"}
+                      strokeWidth="1.2"
+                    />
+                    <circle
+                      cx="377"
+                      cy="353.5"
+                      r="3"
+                      fill={isKumulatifSys2 ? "#34d399" : "#00ffd0"}
+                    />
+                    <text
+                      x="384"
+                      y="356.5"
+                      fill={isKumulatifSys2 ? "#a7f3d0" : "#ccfbf1"}
+                      fontSize="8.5"
+                      fontWeight="bold"
+                      className="font-mono"
+                    >
+                      {isKumulatifSys2 ? "KUMULATIF" : "INDEPENDEN"}
+                    </text>
+                  </g>
+
+                  {/* Indikator Vibrator Hopper (Klik untuk atur target kg, durasi ON, durasi OFF) */}
                   <g
                     className="cursor-pointer select-none"
                     onClick={(e) => {
@@ -1953,26 +2029,26 @@ const ScadaDiagram = ({
                   >
                     <title>{`Klik untuk atur Vibrator Hopper: Aktif <= ${aggVibratorConfig.triggerKg} kg | ON ${aggVibratorConfig.onSec}s / OFF ${aggVibratorConfig.offSec}s`}</title>
                     <rect
-                      x="325"
-                      y="372"
-                      width="62"
-                      height="13"
-                      rx="3"
+                      x="358"
+                      y="366"
+                      width="90"
+                      height="17"
+                      rx="3.5"
                       fill={vibratorActive ? "#451a03" : "#0b1324"}
                       stroke={vibratorActive ? "#fbbf24" : "#38bdf8"}
-                      strokeWidth={vibratorActive ? "1.2" : "0.9"}
+                      strokeWidth={vibratorActive ? "1.4" : "1.1"}
                     />
                     <circle
-                      cx="332"
-                      cy="378.5"
-                      r="2.4"
+                      cx="367"
+                      cy="374.5"
+                      r="3"
                       fill={vibratorActive ? "#fbbf24" : "#38bdf8"}
                     />
                     <text
-                      x="337"
-                      y="381"
+                      x="374"
+                      y="377.5"
                       fill={vibratorActive ? "#fde68a" : "#bae6fd"}
-                      fontSize="5.8"
+                      fontSize="8.5"
                       fontWeight="bold"
                       className="font-mono"
                     >
@@ -1993,12 +2069,12 @@ const ScadaDiagram = ({
                        height="3" 
                        fill={isOpen ? theme.flow : theme.red} 
                        stroke="#000" 
-                       strokeWidth="0.5" 
+                       strokeWidth="0.5"
                     />
-                    <text x={cx} y="402" textAnchor="middle" fill={isOpen ? (vibratorActive ? "#fbbf24" : theme.flow) : theme.red} fontSize="7.5" fontWeight="black">
+                    <text x={cx} y="403" textAnchor="middle" fill={isOpen ? (vibratorActive ? "#fbbf24" : theme.flow) : theme.red} fontSize="9.2" fontWeight="black">
                        {isOpen ? (vibratorActive ? "DISCHARGING + VIBRATOR ON" : "DISCHARGING TO BELT") : "GATE CLOSED"}
                     </text>
-                    <circle cx={cx} cy="375" r="3.5" fill={isOpen ? theme.flow : theme.red} />
+                    <circle cx={cx} cy="376" r="3.2" fill={isOpen ? theme.flow : theme.red} />
                   </g>
                   
                   {/* Cascade particles directly under center gate cx=223 (sand OR stone depending on active gate) */}
@@ -2160,17 +2236,17 @@ const ScadaDiagram = ({
                     const mStage = h.isPasir ? multiStageInfo?.pasir : multiStageInfo?.batu;
                     if (!mStage || mStage.stageTotalCount <= 1) return null;
                     return (
-                      <text x={h.x + 75} y="329" textAnchor="middle" fill="#fbbf24" fontSize="6.5" fontWeight="black" className="font-mono select-none">
+                      <text x={h.x + 75} y="328" textAnchor="middle" fill="#fbbf24" fontSize="8.2" fontWeight="black" className="font-mono select-none">
                         TAHAP {mStage.stageIndex}/{mStage.stageTotalCount} • TOT {mStage.fullTotal.toFixed(0)} KG
                       </text>
                     );
                   })()}
-                  <text x={h.x + 75} y="349" textAnchor="middle" fill="#00e5ff" fontSize="8" fontWeight="black" letterSpacing="0.5" className="select-none">TIMBANGAN</text>
-                  <text x={h.x + 75} y="359" textAnchor="middle" fill="#00e5ff" fontSize="8" fontWeight="black" letterSpacing="0.5" className="select-none">{h.isPasir ? "PASIR" : "BATU"}</text>
-                  <text x={h.x + 75} y="371" textAnchor="middle" fill="#fbbf24" fontSize="8.5" fontWeight="bold" className="font-mono select-none">{h.actual.toFixed(0)} kg</text>
-                  <text x={h.x + 75} y="380" textAnchor="middle" fill="#94a3b8" fontSize="6.5" fontWeight="black" className="select-none">TARGET: {h.target.toFixed(0)}</text>
+                  <text x={h.x + 44} y="347" textAnchor="middle" fill="#00e5ff" fontSize="10" fontWeight="black" letterSpacing="0.5" className="select-none">{h.isPasir ? "PASIR" : "BATU"}</text>
+                  <rect x={h.x + 33} y="352" width="84" height="16" rx="3" fill="#030712" fillOpacity="0.72" />
+                  <text x={h.x + 75} y="364" textAnchor="middle" fill="#fbbf24" fontSize="12" fontWeight="bold" className="font-mono select-none">{h.actual.toFixed(0)} kg</text>
+                  <text x={h.x + 75} y="376" textAnchor="middle" fill="#cbd5e1" fontSize="8.2" fontWeight="black" className="select-none">TGT: {h.target.toFixed(0)} kg</text>
 
-                  {/* Indikator Kecil Vibrator Hopper System 1 (Klik untuk atur target kg, ON, OFF) */}
+                  {/* Indikator Vibrator Hopper System 1 (Klik untuk atur target kg, ON, OFF) */}
                   <g
                     className="cursor-pointer select-none"
                     onClick={(e) => {
@@ -2180,26 +2256,26 @@ const ScadaDiagram = ({
                   >
                     <title>{`Klik untuk atur Vibrator Hopper: Aktif <= ${aggVibratorConfig.triggerKg} kg | ON ${aggVibratorConfig.onSec}s / OFF ${aggVibratorConfig.offSec}s`}</title>
                     <rect
-                      x={h.x + 101}
-                      y="337"
-                      width="46"
-                      height="11.5"
-                      rx="2.5"
+                      x={h.x + 86}
+                      y="335.5"
+                      width="62"
+                      height="15"
+                      rx="3"
                       fill={vibratorActive && anyGateOpen ? "#451a03" : "#0b1324"}
                       stroke={vibratorActive && anyGateOpen ? "#fbbf24" : "#38bdf8"}
-                      strokeWidth={vibratorActive && anyGateOpen ? "1.1" : "0.8"}
+                      strokeWidth={vibratorActive && anyGateOpen ? "1.2" : "1"}
                     />
                     <circle
-                      cx={h.x + 106.5}
-                      cy="342.7"
-                      r="2"
+                      cx={h.x + 93}
+                      cy="343"
+                      r="2.5"
                       fill={vibratorActive && anyGateOpen ? "#fbbf24" : "#38bdf8"}
                     />
                     <text
-                      x={h.x + 110.5}
-                      y="344.8"
+                      x={h.x + 98.5}
+                      y="345.8"
                       fill={vibratorActive && anyGateOpen ? "#fde68a" : "#bae6fd"}
-                      fontSize="5.2"
+                      fontSize="7.6"
                       fontWeight="bold"
                       className="font-mono"
                     >
@@ -2217,7 +2293,7 @@ const ScadaDiagram = ({
                       className={!isAuto ? "cursor-pointer select-none" : ""}
                       {...getDeviceHandlers(g.action)}
                     >
-                      <rect x={g.gcx - 16} y="381" width="32" height="19" fill="transparent" />
+                      <rect x={g.gcx - 16} y="381" width="32" height="22" fill="transparent" />
                       <line x1={g.gcx - 14} y1="386" x2={g.gcx + 14} y2="386" stroke="#475569" strokeWidth="1.5" />
                       <rect
                         x={g.isOpen ? g.gcx - 20 : g.gcx - 10}
@@ -2229,10 +2305,10 @@ const ScadaDiagram = ({
                         strokeWidth="0.5"
                       />
                       <circle cx={g.gcx - 9} cy="378" r="2.6" fill={g.isOpen ? theme.flow : theme.red} />
-                      <text x={g.gcx + 2} y="380.5" textAnchor="start" fill={g.isOpen ? theme.flow : "#94a3b8"} fontSize="6.5" fontWeight="black" className="select-none">
+                      <text x={g.gcx + 2} y="381" textAnchor="start" fill={g.isOpen ? theme.flow : "#cbd5e1"} fontSize="8.2" fontWeight="black" className="select-none">
                         {g.label}
                       </text>
-                      <text x={g.gcx} y="399" textAnchor="middle" fill={g.isOpen ? theme.flow : theme.red} fontSize="6" fontWeight="black" className="select-none">
+                      <text x={g.gcx} y="401" textAnchor="middle" fill={g.isOpen ? theme.flow : theme.red} fontSize="7.8" fontWeight="black" className="select-none">
                         {g.isOpen ? "OPEN" : "CLS"}
                       </text>
                       {g.isOpen && (
@@ -2565,21 +2641,21 @@ const ScadaDiagram = ({
             return (
               <g transform="translate(545, 0)">
                 <rect 
-                  x="0" 
-                  y="2" 
-                  width="255" 
-                  height="20" 
-                  rx="3" 
+                  x="-26" 
+                  y="-3" 
+                  width="307" 
+                  height="25" 
+                  rx="4" 
                   fill="#030712"
                   stroke="#ef4444" 
-                  strokeWidth="1.2"
+                  strokeWidth="1.4"
                 />
                 <text 
                   x="127.5" 
-                  y="15" 
+                  y="14" 
                   textAnchor="middle" 
                   fill="#ffffff" 
-                  fontSize="9px" 
+                  fontSize="11.5px" 
                   fontWeight="black"
                   fontFamily="sans-serif"
                 >
@@ -2725,38 +2801,54 @@ const ScadaDiagram = ({
                   <circle r="2" fill="#000" />
                 </g>
 
+                <title>{`SILO ${i + 1}: ${Math.round(weightVal).toLocaleString('id-ID')} Kg (${(weightVal / 1000).toFixed(1)} Ton)`}</title>
+                <rect
+                  x={siloX - 21}
+                  y="163"
+                  width="42"
+                  height="30"
+                  rx="3"
+                  fill="#030712"
+                  fillOpacity="0.9"
+                  stroke={isThisSiloSelected ? "#10b981" : "#334155"}
+                  strokeWidth={isThisSiloSelected ? "1.1" : "0.8"}
+                />
                 <text 
                   x={siloX} 
                   y="175" 
                   textAnchor="middle" 
-                  fill={isThisSiloSelected ? "#34d399" : "#64748b"} 
-                  fontSize="7.5" 
+                  fill={isThisSiloSelected ? "#34d399" : "#cbd5e1"} 
+                  fontSize="9.2" 
                   fontWeight="black"
-                  className=""
+                  className="select-none"
                 >
                   SILO {i + 1}
                 </text>
                 
                 <text 
                   x={siloX} 
-                  y="185" 
+                  y="188.5" 
                   textAnchor="middle" 
-                  fill={isThisSiloSelected ? "#00ffd0" : "#94a3b8"} 
-                  fontSize="7px" 
+                  fill={isThisSiloSelected ? "#00ffd0" : "#f8fafc"} 
+                  fontSize="10px" 
                   fontWeight="black"
+                  className="font-mono select-none"
                 >
-                  {weightVal.toLocaleString('id-ID', { maximumFractionDigits: 1 })} Kg
+                  {weightVal >= 1000
+                    ? `${(weightVal / 1000).toFixed(1).replace(/\.0$/, '')} T`
+                    : `${Math.round(weightVal)} kg`}
                 </text>
                 
                 {/* Active Weighing overlay value inside Silo body */}
                 {isThisSiloActive && (
                   <text 
                     x={siloX} 
-                    y="55" 
+                    y="56" 
                     textAnchor="middle" 
                     fill="#00ffd0" 
-                    fontSize="8.5" 
+                    fontSize="10.5" 
                     fontWeight="black"
+                    className="font-mono select-none"
                   >
                     {scales.semen.actual.toFixed(0)}
                   </text>
@@ -2854,17 +2946,18 @@ const ScadaDiagram = ({
           <line x1="655" y1="270" x2="690" y2="270" stroke={theme.outline} strokeWidth="1" opacity="0.3" strokeLinecap="round" />
           
           {multiStageInfo?.semen && multiStageInfo.semen.stageTotalCount > 1 && (
-            <text x="672.5" y="214" textAnchor="middle" fill="#fbbf24" fontSize="6.2" fontWeight="black" className="font-mono select-none">
+            <text x="672.5" y="213" textAnchor="middle" fill="#fbbf24" fontSize="8.2" fontWeight="black" className="font-mono select-none">
               TAHAP {multiStageInfo.semen.stageIndex}/{multiStageInfo.semen.stageTotalCount} ({multiStageInfo.semen.fullTotal.toFixed(0)} KG)
             </text>
           )}
-          <text x="672.5" y="238" textAnchor="middle" fill="#00e5ff" fontSize="7" fontWeight="black" letterSpacing="0.5" className="select-none">TIMBANGAN SEMEN</text>
-          <text x="672.5" y="254" textAnchor="middle" fill={scales.semen.actual > 0 ? "#fbbf24" : "#94a3b8"} fontSize="9" fontWeight="bold" className="font-mono select-none">
+          <text x="672.5" y="236" textAnchor="middle" fill="#00e5ff" fontSize="9.5" fontWeight="black" letterSpacing="0.4" className="select-none">SEMEN</text>
+          <rect x="639" y="240" width="67" height="16.5" rx="3" fill="#030712" fillOpacity="0.72" />
+          <text x="672.5" y="253" textAnchor="middle" fill={scales.semen.actual > 0 ? "#fbbf24" : "#cbd5e1"} fontSize="12" fontWeight="bold" className="font-mono select-none">
             {scales.semen.actual.toFixed(0)} kg
           </text>
-          <text x="672.5" y="266" textAnchor="middle" fill={scales.semen.isActive || isSemen ? "#00ffd0" : "#94a3b8"} fontSize="6.5" fontWeight="black" className="select-none">
+          <text x="672.5" y="267" textAnchor="middle" fill={scales.semen.isActive || isSemen ? "#00ffd0" : "#cbd5e1"} fontSize="8.2" fontWeight="black" className="select-none">
             {scales.semen.target > 0 
-              ? `TGT: ${scales.semen.target.toFixed(0)} (${Math.round((scales.semen.actual / scales.semen.target) * 100)}%)` 
+              ? `T:${scales.semen.target.toFixed(0)} (${Math.round((scales.semen.actual / scales.semen.target) * 100)}%)` 
               : `${Math.round((scales.semen.actual / (scaleCapacities.semen || 2000)) * 100)}%`}
           </text>
           
@@ -2881,7 +2974,7 @@ const ScadaDiagram = ({
                   <circle cx="672.5" cy="296" r="4" fill={anySemenDumpOpen ? theme.flow : theme.red} />
                 </g>
                 {(batchingPlantMode === 'SYSTEM_1' || batchingPlantMode === 'SYSTEM_2') && (
-                  <text x="686" y="298" textAnchor="start" fill={anySemenDumpOpen ? "#00ffd0" : "#94a3b8"} fontSize="6.5" fontWeight="black" className="font-mono select-none">
+                  <text x="685" y="299" textAnchor="start" fill={anySemenDumpOpen ? "#00ffd0" : "#cbd5e1"} fontSize="9" fontWeight="black" className="font-mono select-none">
                     D{gateSemen2HopperOpen ? 2 : gateSemenHopperOpen ? 1 : selectedDumpSemen}
                   </text>
                 )}
@@ -2980,7 +3073,7 @@ const ScadaDiagram = ({
                 {/* Level air statis pada tangki (tangki tidak berkedip saat penimbangan/jogging) */}
                 <rect x={t.x + 5} y="56" width="30" height="40" fill="rgba(41,121,255,0.35)" />
                 
-                <text x={t.x + 20} y="123" textAnchor="middle" fill="#888" fontSize="8">{t.label}</text>
+                <text x={t.x + 20} y="122" textAnchor="middle" fill="#cbd5e1" fontSize="9.5" fontWeight="bold">{t.label}</text>
                 
                 {/* Pneumatic Butterfly Valve at outtake line */}
                 <g>
@@ -2997,7 +3090,7 @@ const ScadaDiagram = ({
                   <circle cx={t.x + 20} cy="139" r="2.5" fill="#000" />
                   
                   {/* Valve mini label indicator */}
-                  <text x={t.x + 20} y="152" textAnchor="middle" fill={isOpen ? theme.flow : theme.red} fontSize="6" fontWeight="bold">
+                  <text x={t.x + 20} y="155" textAnchor="middle" fill={isOpen ? theme.flow : theme.red} fontSize="8" fontWeight="bold">
                     {isOpen ? "OPEN" : "CLOSED"}
                   </text>
                 </g>
@@ -3135,17 +3228,18 @@ const ScadaDiagram = ({
           <line x1="785" y1="260" x2="815" y2="260" stroke={theme.outline} strokeWidth="1" opacity="0.3" strokeLinecap="round" />
           
           {multiStageInfo?.air && multiStageInfo.air.stageTotalCount > 1 && (
-            <text x="800" y="214" textAnchor="middle" fill="#fbbf24" fontSize="6.2" fontWeight="black" className="font-mono select-none">
+            <text x="800" y="213" textAnchor="middle" fill="#fbbf24" fontSize="8.2" fontWeight="black" className="font-mono select-none">
               TAHAP {multiStageInfo.air.stageIndex}/{multiStageInfo.air.stageTotalCount} ({multiStageInfo.air.fullTotal.toFixed(0)} KG)
             </text>
           )}
-          <text x="800" y="238" textAnchor="middle" fill="#00e5ff" fontSize="6.8" fontWeight="black" className="select-none">AIR (WATER)</text>
-          <text x="800" y="252" textAnchor="middle" fill={scales.air.actual > 0 ? "#38bdf8" : "#94a3b8"} fontSize="9" fontWeight="bold" className="font-mono select-none">
+          <text x="800" y="235" textAnchor="middle" fill="#00e5ff" fontSize="9.5" fontWeight="black" className="select-none">AIR</text>
+          <rect x="771" y="239" width="58" height="16" rx="3" fill="#030712" fillOpacity="0.72" />
+          <text x="800" y="251.5" textAnchor="middle" fill={scales.air.actual > 0 ? "#38bdf8" : "#cbd5e1"} fontSize="11.8" fontWeight="bold" className="font-mono select-none">
             {scales.air.actual.toFixed(0)} kg
           </text>
-          <text x="800" y="264" textAnchor="middle" fill={scales.air.isActive || isAir ? "#00ffd0" : "#94a3b8"} fontSize="6.5" fontWeight="black" className="select-none">
+          <text x="800" y="264" textAnchor="middle" fill={scales.air.isActive || isAir ? "#00ffd0" : "#cbd5e1"} fontSize="8" fontWeight="black" className="select-none">
             {scales.air.target > 0 
-              ? `TGT: ${scales.air.target.toFixed(0)} (${Math.round((scales.air.actual / scales.air.target) * 100)}%)` 
+              ? `T:${scales.air.target.toFixed(0)}` 
               : `${Math.round((scales.air.actual / (scaleCapacities.air || 1000)) * 100)}%`}
           </text>
           
@@ -3328,7 +3422,7 @@ const ScadaDiagram = ({
                 }
               </text>
               <text textAnchor="middle" y="7" fill="#64748b" className="font-mono text-[5.5px] font-black">
-                {Math.round(waitingHopperWeight)} Kg
+                {snapAggregateWeightKg(waitingHopperWeight)} Kg
               </text>
             </g>
           )}
@@ -5205,6 +5299,7 @@ interface TopCompanyHeaderProps {
   batchingPlantCode: string;
   operationMode: 'SIMULASI' | 'PRODUKSI';
   onToggleOperationMode?: () => void;
+  ticketingIntegrationMode?: 'TIKETING' | 'NON_TIKETING';
   serialStatus: SerialStatus;
   activeOperator: any;
   time: Date;
@@ -5226,6 +5321,7 @@ const TopCompanyHeader = ({
   batchingPlantCode,
   operationMode,
   onToggleOperationMode,
+  ticketingIntegrationMode = 'TIKETING',
   serialStatus,
   activeOperator,
   time,
@@ -5290,6 +5386,29 @@ const TopCompanyHeader = ({
             <span className={`w-1.5 h-1.5 rounded-full ${operationMode === 'PRODUKSI' ? 'bg-emerald-400' : 'bg-amber-400'}`} />
             <span>{operationMode === 'PRODUKSI' ? 'R' : 'S'}</span>
           </button>
+        )}
+
+        {/* Indikator Read-Only Mode Integrasi Ticketing (Hanya bisa diubah di Halaman Admin) */}
+        {!IS_DEMO_MODE && (
+          <div
+            title={
+              ticketingIntegrationMode === 'NON_TIKETING'
+                ? 'Mode Non-Tiketing (HMI Mandiri) — Pengaturan hanya dapat diubah melalui Halaman Admin'
+                : 'Mode Terhubung Ticketing — Pengaturan hanya dapat diubah melalui Halaman Admin'
+            }
+            className={`flex items-center justify-center gap-1.5 font-mono text-[9.5px] font-black px-2.5 h-7 rounded-full border uppercase select-none leading-none whitespace-nowrap ${
+              ticketingIntegrationMode === 'NON_TIKETING'
+                ? 'bg-indigo-950/90 text-indigo-300 border-indigo-500/50 shadow-[0_0_8px_rgba(99,102,241,0.2)]'
+                : 'bg-cyan-950/85 text-cyan-300 border-cyan-500/45 shadow-[0_0_8px_rgba(6,182,212,0.18)]'
+            }`}
+          >
+            <span
+              className={`w-1.5 h-1.5 rounded-full ${
+                ticketingIntegrationMode === 'NON_TIKETING' ? 'bg-indigo-400' : 'bg-cyan-400'
+              }`}
+            />
+            <span>{ticketingIntegrationMode === 'NON_TIKETING' ? 'MANDIRI' : 'TIKETING'}</span>
+          </div>
         )}
 
         {/* Koneksi Kabel USB Kontroler (disembunyikan pada Versi Demo) */}
@@ -5464,15 +5583,42 @@ export default function App() {
   const [batchingPlantMode, setBatchingPlantMode] = useState<'SYSTEM_1' | 'SYSTEM_2' | 'SYSTEM_3'>(() => {
     return (localStorage.getItem('batching_plant_mode') as 'SYSTEM_1' | 'SYSTEM_2' | 'SYSTEM_3') || 'SYSTEM_1';
   });
-  const [system2WeighingMethod, setSystem2WeighingMethod] = useState<'kumulatif' | 'independen'>('independen');
-  const system2WeighingMethodRef = useRef<'kumulatif' | 'independen'>('independen');
-  system2WeighingMethodRef.current = 'independen';
+  const [system2WeighingMethod, setSystem2WeighingMethod] = useState<'kumulatif' | 'independen'>(() => {
+    return localStorage.getItem('system2_weighing_method') === 'kumulatif' ? 'kumulatif' : 'independen';
+  });
+  const system2WeighingMethodRef = useRef<'kumulatif' | 'independen'>(system2WeighingMethod);
+  system2WeighingMethodRef.current = system2WeighingMethod;
+
+  // Refs khusus SYSTEM 2 mode KUMULATIF (mengunci baseline berat Pasir saat Batu mulai ditumpuk, & rasio saat dump bersama)
+  const sys2CumulPasirBaseKgRef = useRef<number>(0);
+  const sys2CumulDumpPasirRatioRef = useRef<number | null>(null);
+
+  // Refs khusus MODE SIMULASI: rencana deviasi acak realistis per order (2.0-2.3% Aggregate, 1.0-1.5% Semen/Air) + memori anti-pengulangan
+  const simOrderDeviationRef = useRef<SimOrderDeviationPlan | null>(null);
+  const lastSimOrderDevRef = useRef<SimLastOrderDeviations>({ pasir: null, batu: null, semen: null, air: null });
+
+  const handleQuickToggleSystem2Method = () => {
+    if (batchingPlantModeRef.current !== 'SYSTEM_2') return;
+    if (isRunningRef.current) {
+      triggerHmiToast('Hentikan produksi terlebih dahulu untuk mengubah mode Independent / Kumulatif');
+      return;
+    }
+    const nextMethod: 'kumulatif' | 'independen' =
+      system2WeighingMethodRef.current === 'kumulatif' ? 'independen' : 'kumulatif';
+    system2WeighingMethodRef.current = nextMethod;
+    setSystem2WeighingMethod(nextMethod);
+    localStorage.setItem('system2_weighing_method', nextMethod);
+    window.dispatchEvent(new Event('system2_weighing_method_updated'));
+    triggerHmiToast(
+      nextMethod === 'kumulatif'
+        ? 'SYSTEM 2: Mode KUMULATIF aktif (1 Kapasitas Aggregate)'
+        : 'SYSTEM 2: Mode INDEPENDENT aktif (Pasir → Batu terpisah)'
+    );
+  };
 
   useEffect(() => {
-    if (system2WeighingMethod !== 'independen') {
-      setSystem2WeighingMethod('independen');
-    }
-    localStorage.setItem('system2_weighing_method', 'independen');
+    localStorage.setItem('system2_weighing_method', system2WeighingMethod);
+    window.dispatchEvent(new Event('system2_weighing_method_updated'));
   }, [system2WeighingMethod]);
 
   const [scaleCapacitiesByMode, setScaleCapacitiesByMode] = useState<
@@ -5625,12 +5771,50 @@ export default function App() {
     batu1: false,
     batu2: false,
   });
+  const hasArduinoBtnRxRef = useRef<boolean>(false);
+  const [hasArduinoBtnRx, setHasArduinoBtnRx] = useState<boolean>(false);
   const manualAgg4JmfTargetsRef = useRef<ManualAgg4Targets>({
     pasir1: 0,
     pasir2: 0,
     batu1: 0,
     batu2: 0,
   });
+
+  const ingestHardwareAggSignals = (payload: any) => {
+    const btn = payload?.btn;
+    if (!btn || typeof btn !== 'object') return;
+    if (!hasArduinoBtnRxRef.current) {
+      hasArduinoBtnRxRef.current = true;
+      setHasArduinoBtnRx(true);
+    }
+    const isBtnActive = (v: any) => v === true || v === 1 || v === '1';
+    const prevHwAgg = hwManualAggSignalsRef.current;
+    const nextHwAgg: ManualAggSignals = {
+      pasir1: btn.pasir1 !== undefined ? isBtnActive(btn.pasir1) : prevHwAgg.pasir1,
+      pasir2: btn.pasir2 !== undefined ? isBtnActive(btn.pasir2) : prevHwAgg.pasir2,
+      batu1: btn.batu1 !== undefined ? isBtnActive(btn.batu1) : prevHwAgg.batu1,
+      batu2: btn.batu2 !== undefined ? isBtnActive(btn.batu2) : prevHwAgg.batu2,
+    };
+    if (
+      nextHwAgg.pasir1 !== prevHwAgg.pasir1 ||
+      nextHwAgg.pasir2 !== prevHwAgg.pasir2 ||
+      nextHwAgg.batu1 !== prevHwAgg.batu1 ||
+      nextHwAgg.batu2 !== prevHwAgg.batu2
+    ) {
+      hwManualAggSignalsRef.current = nextHwAgg;
+      setHwManualAggSignals(nextHwAgg);
+      if (
+        isRunningRef.current &&
+        batchingModeRef.current === 'MANUAL' &&
+        batchingPlantModeRef.current === 'SYSTEM_2' &&
+        manualDumpTrackerRef.current.active
+      ) {
+        syncManualDumpTrackerNow();
+      }
+    }
+  };
+  const ingestHardwareAggSignalsRef = useRef(ingestHardwareAggSignals);
+  ingestHardwareAggSignalsRef.current = ingestHardwareAggSignals;
 
   const getActiveManualAggSignals = (): ManualAggSignals => {
     const hw = hwManualAggSignalsRef.current;
@@ -5825,6 +6009,8 @@ export default function App() {
   const [isConfirmingResetSilo, setIsConfirmingResetSilo] = useState(false);
 
   const [isBatchConfigOpen, setIsBatchConfigOpen] = useState(false);
+  const [pendingTicketingOrders, setPendingTicketingOrders] = useState<IncomingTicketingOrder[]>([]);
+  const handledTicketingDispatchIdsRef = useRef<Set<string>>(new Set());
   const [activeVolume, setActiveVolume] = useState<number>(() => {
     const saved = localStorage.getItem('active_volume');
     return saved ? parseFloat(saved) : 1.0;
@@ -6630,7 +6816,8 @@ export default function App() {
       pausedActivityRef.current.dumpedPasir = true;
     }
     if (val && actualPasir1Ref.current + actualPasir2Ref.current === 0 && scalesRef.current.pasir.actual > 2) {
-      const pTot = Math.round(scalesRef.current.pasir.actual);
+      const isSimAgg5 = operationModeRef.current === 'SIMULASI';
+      const pTot = isSimAgg5 ? snapAggregateWeightKg(scalesRef.current.pasir.actual) : Math.round(scalesRef.current.pasir.actual);
       const jmfAgg = resolveRecipeAggregateTargets(selectedRecipe);
       if (jmfAgg.pasir2 <= 0) {
         actualPasir1Ref.current = pTot;
@@ -6641,7 +6828,7 @@ export default function App() {
       } else {
         const pTotTgt = jmfAgg.pasir1 + jmfAgg.pasir2;
         const p1Ratio = pTotTgt > 0 ? jmfAgg.pasir1 / pTotTgt : 1;
-        actualPasir1Ref.current = Math.round(pTot * p1Ratio);
+        actualPasir1Ref.current = isSimAgg5 ? Math.min(pTot, snapAggregateWeightKg(pTot * p1Ratio)) : Math.round(pTot * p1Ratio);
         actualPasir2Ref.current = Math.max(0, pTot - actualPasir1Ref.current);
       }
     }
@@ -6661,7 +6848,8 @@ export default function App() {
       pausedActivityRef.current.dumpedPasir = true;
     }
     if (val && actualPasir1Ref.current + actualPasir2Ref.current === 0 && scalesRef.current.pasir.actual > 2) {
-      const pTot = Math.round(scalesRef.current.pasir.actual);
+      const isSimAgg5 = operationModeRef.current === 'SIMULASI';
+      const pTot = isSimAgg5 ? snapAggregateWeightKg(scalesRef.current.pasir.actual) : Math.round(scalesRef.current.pasir.actual);
       const jmfAgg = resolveRecipeAggregateTargets(selectedRecipe);
       if (jmfAgg.pasir2 <= 0) {
         actualPasir1Ref.current = pTot;
@@ -6672,7 +6860,7 @@ export default function App() {
       } else {
         const pTotTgt = jmfAgg.pasir1 + jmfAgg.pasir2;
         const p1Ratio = pTotTgt > 0 ? jmfAgg.pasir1 / pTotTgt : 1;
-        actualPasir1Ref.current = Math.round(pTot * p1Ratio);
+        actualPasir1Ref.current = isSimAgg5 ? Math.min(pTot, snapAggregateWeightKg(pTot * p1Ratio)) : Math.round(pTot * p1Ratio);
         actualPasir2Ref.current = Math.max(0, pTot - actualPasir1Ref.current);
       }
     }
@@ -6687,7 +6875,8 @@ export default function App() {
       pausedActivityRef.current.dumpedBatu = true;
     }
     if (val && actualBatu1Ref.current + actualBatu2Ref.current === 0 && scalesRef.current.batu.actual > 2) {
-      const bTot = Math.round(scalesRef.current.batu.actual);
+      const isSimAgg5 = operationModeRef.current === 'SIMULASI';
+      const bTot = isSimAgg5 ? snapAggregateWeightKg(scalesRef.current.batu.actual) : Math.round(scalesRef.current.batu.actual);
       const jmfAgg = resolveRecipeAggregateTargets(selectedRecipe);
       if (jmfAgg.batu2 <= 0) {
         actualBatu1Ref.current = bTot;
@@ -6698,7 +6887,7 @@ export default function App() {
       } else {
         const bTotTgt = jmfAgg.batu1 + jmfAgg.batu2;
         const b1Ratio = bTotTgt > 0 ? jmfAgg.batu1 / bTotTgt : 1;
-        actualBatu1Ref.current = Math.round(bTot * b1Ratio);
+        actualBatu1Ref.current = isSimAgg5 ? Math.min(bTot, snapAggregateWeightKg(bTot * b1Ratio)) : Math.round(bTot * b1Ratio);
         actualBatu2Ref.current = Math.max(0, bTot - actualBatu1Ref.current);
       }
     }
@@ -6718,7 +6907,8 @@ export default function App() {
       pausedActivityRef.current.dumpedBatu = true;
     }
     if (val && actualBatu1Ref.current + actualBatu2Ref.current === 0 && scalesRef.current.batu.actual > 2) {
-      const bTot = Math.round(scalesRef.current.batu.actual);
+      const isSimAgg5 = operationModeRef.current === 'SIMULASI';
+      const bTot = isSimAgg5 ? snapAggregateWeightKg(scalesRef.current.batu.actual) : Math.round(scalesRef.current.batu.actual);
       const jmfAgg = resolveRecipeAggregateTargets(selectedRecipe);
       if (jmfAgg.batu2 <= 0) {
         actualBatu1Ref.current = bTot;
@@ -6729,7 +6919,7 @@ export default function App() {
       } else {
         const bTotTgt = jmfAgg.batu1 + jmfAgg.batu2;
         const b1Ratio = bTotTgt > 0 ? jmfAgg.batu1 / bTotTgt : 1;
-        actualBatu1Ref.current = Math.round(bTot * b1Ratio);
+        actualBatu1Ref.current = isSimAgg5 ? Math.min(bTot, snapAggregateWeightKg(bTot * b1Ratio)) : Math.round(bTot * b1Ratio);
         actualBatu2Ref.current = Math.max(0, bTot - actualBatu1Ref.current);
       }
     }
@@ -7176,6 +7366,68 @@ export default function App() {
   const operationModeRef = useRef<'SIMULASI' | 'PRODUKSI'>(operationMode);
   const prevOperationModeRef = useRef<'SIMULASI' | 'PRODUKSI'>(operationMode);
 
+  // Mode Integrasi Ticketing (persisten & hanya bisa diubah melalui Halaman Admin HMI)
+  // 'TIKETING' = terhubung ke aplikasi Admin Ticketing | 'NON_TIKETING' = HMI berjalan 100% mandiri
+  const [ticketingIntegrationMode, setTicketingIntegrationMode] = useState<'TIKETING' | 'NON_TIKETING'>(() => {
+    try {
+      const saved = localStorage.getItem('hmi_ticketing_integration_mode');
+      return saved === 'NON_TIKETING' ? 'NON_TIKETING' : 'TIKETING';
+    } catch {
+      return 'TIKETING';
+    }
+  });
+  const ticketingIntegrationModeRef = useRef<'TIKETING' | 'NON_TIKETING'>(ticketingIntegrationMode);
+
+  useEffect(() => {
+    ticketingIntegrationModeRef.current = ticketingIntegrationMode;
+    try {
+      localStorage.setItem('hmi_ticketing_integration_mode', ticketingIntegrationMode);
+    } catch {
+      // ignore storage quota
+    }
+    // Sinkronkan mode integrasi ke server LAN lokal Electron (electron.cjs)
+    try {
+      const api = (window as any).electronAPI;
+      if (api && typeof api.setTicketingIntegrationMode === 'function') {
+        api.setTicketingIntegrationMode(ticketingIntegrationMode);
+      } else {
+        void fetch('http://127.0.0.1:3001/api/ticketing/integration-mode', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ mode: ticketingIntegrationMode }),
+        }).catch(() => {});
+      }
+    } catch {
+      // ignore bridge sync error
+    }
+    if (ticketingIntegrationMode === 'NON_TIKETING') {
+      setPendingTicketingOrders([]);
+      if (!isRunningRef.current) {
+        activeTicketingOrderRef.current = null;
+      }
+    }
+  }, [ticketingIntegrationMode]);
+
+  useEffect(() => {
+    const syncTicketingModeFromStorage = () => {
+      try {
+        const saved = localStorage.getItem('hmi_ticketing_integration_mode');
+        const next: 'TIKETING' | 'NON_TIKETING' = saved === 'NON_TIKETING' ? 'NON_TIKETING' : 'TIKETING';
+        if (next !== ticketingIntegrationModeRef.current) {
+          setTicketingIntegrationMode(next);
+        }
+      } catch {
+        // ignore
+      }
+    };
+    window.addEventListener('storage', syncTicketingModeFromStorage);
+    window.addEventListener('batching_plant_mode_updated', syncTicketingModeFromStorage);
+    return () => {
+      window.removeEventListener('storage', syncTicketingModeFromStorage);
+      window.removeEventListener('batching_plant_mode_updated', syncTicketingModeFromStorage);
+    };
+  }, []);
+
   // ----------------------------------------------------
   // REAL LOADCELL TELEMETRY & ARDUINO MEGA 2560 USB BINDING
   // ----------------------------------------------------
@@ -7192,7 +7444,11 @@ export default function App() {
 
   // Bersihkan sinyal tombol fisik 4-aggregate jika koneksi USB Arduino terputus agar tidak pernah macet ON
   useEffect(() => {
-    if (!serialStatus.connected) {
+    if (serialStatus !== 'CONNECTED') {
+      if (hasArduinoBtnRxRef.current) {
+        hasArduinoBtnRxRef.current = false;
+        setHasArduinoBtnRx(false);
+      }
       const cur = hwManualAggSignalsRef.current;
       if (cur.pasir1 || cur.pasir2 || cur.batu1 || cur.batu2) {
         const cleared: ManualAggSignals = { pasir1: false, pasir2: false, batu1: false, batu2: false };
@@ -7201,7 +7457,7 @@ export default function App() {
         syncManualDumpTrackerNow();
       }
     }
-  }, [serialStatus.connected]);
+  }, [serialStatus]);
   const [electronSerialPorts, setElectronSerialPorts] = useState<any[] | null>(null);
   const scaleIndicatorStatesRef = useRef<Record<ScaleChannel, ScaleChannelState>>(
     scaleIndicatorService.getSnapshot()
@@ -7367,6 +7623,9 @@ export default function App() {
     scaleIndicatorService.autoConnectFromSavedSettingsOnce();
 
     const bridge = (data: any) => {
+      // Tangkap 4-sinyal tombol fisik (Pin D3-D6) persis sama dengan Panel Mimic,
+      // termasuk saat layar utama masih di Portal / Admin sebelum HMI terbuka.
+      ingestHardwareAggSignalsRef.current(data);
       if (handleTelemetryRef.current) {
         handleTelemetryRef.current(data);
       }
@@ -7383,8 +7642,9 @@ export default function App() {
         operationModeRef.current === 'PRODUKSI' &&
         batchingPlantModeRef.current === 'SYSTEM_2' &&
         evt.channel === 'pasir';
+      const isSys2KumulatifAggEvent = isSys2AggEvent && system2WeighingMethodRef.current === 'kumulatif';
 
-      if (isSys2AggEvent) {
+      if (isSys2AggEvent && !isSys2KumulatifAggEvent) {
         const snap = relayActuatorSnapshotRef.current;
         const curScales = scalesRef.current;
         const stoneActiveNow =
@@ -7411,34 +7671,78 @@ export default function App() {
       lastTelemetryTimestampRef.current = evt.timestamp || Date.now();
 
       if (operationModeRef.current === 'PRODUKSI') {
-        const quantizedWeight = quantizeScaleWeight(targetCh, evt.weight);
-        setScalesSync(prev => {
-          if (isSys2AggEvent) {
-            const partnerCh: ScaleChannel = targetCh === 'pasir' ? 'batu' : 'pasir';
-            if (prev[targetCh].actual === quantizedWeight && prev[partnerCh].actual === 0) {
+        if (isSys2KumulatifAggEvent) {
+          const liveTotalKg = quantizeScaleWeight('pasir', evt.weight);
+          const dumpRatio = sys2CumulDumpPasirRatioRef.current;
+          const isDumpingNow =
+            gatePasirHopperOpenRef.current ||
+            gatePasir2HopperOpenRef.current ||
+            gateBatuHopperOpenRef.current ||
+            gateBatu2HopperOpenRef.current;
+          setScalesSync(prev => {
+            let nextPasirActual = liveTotalKg;
+            let nextBatuActual = 0;
+
+            if (dumpRatio !== null) {
+              // Dumping kumulatif bersama: turunkan porsi Pasir & Batu proporsional hingga total == liveTotalKg
+              // (tetap aktif selama door-closed & zero-check hingga checking_remaining mereset ratio ke null)
+              nextPasirActual = Math.round(liveTotalKg * dumpRatio * 10) / 10;
+              nextBatuActual = Math.max(0, Math.round((liveTotalKg - nextPasirActual) * 10) / 10);
+            } else if (
+              isRunningRef.current &&
+              prev.pasir.target > 0 &&
+              prev.batu.target > 0 &&
+              (pasirWeighedRef.current || prev.pasir.isComplete)
+            ) {
+              // Batu sedang ditimbang di atas Pasir yang sudah berada di hopper yang sama
+              const basePasir = sys2CumulPasirBaseKgRef.current > 0 ? sys2CumulPasirBaseKgRef.current : prev.pasir.actual;
+              nextPasirActual = basePasir;
+              nextBatuActual = quantizeScaleWeight('batu', Math.max(0, evt.weight - basePasir));
+            } else if (isRunningRef.current && prev.pasir.target <= 0 && prev.batu.target > 0) {
+              // Tahap lanjutan kumulatif yang hanya berisi sisa Batu
+              nextPasirActual = 0;
+              nextBatuActual = quantizeScaleWeight('batu', evt.weight);
+            }
+
+            if (prev.pasir.actual === nextPasirActual && prev.batu.actual === nextBatuActual) {
               return prev;
             }
+            return {
+              ...prev,
+              pasir: { ...prev.pasir, actual: nextPasirActual },
+              batu: { ...prev.batu, actual: nextBatuActual },
+            };
+          });
+        } else {
+          const quantizedWeight = quantizeScaleWeight(targetCh, evt.weight);
+          setScalesSync(prev => {
+            if (isSys2AggEvent) {
+              const partnerCh: ScaleChannel = targetCh === 'pasir' ? 'batu' : 'pasir';
+              if (prev[targetCh].actual === quantizedWeight && prev[partnerCh].actual === 0) {
+                return prev;
+              }
+              return {
+                ...prev,
+                [targetCh]: {
+                  ...prev[targetCh],
+                  actual: quantizedWeight,
+                },
+                [partnerCh]: {
+                  ...prev[partnerCh],
+                  actual: 0,
+                },
+              };
+            }
+            if (!prev[targetCh] || prev[targetCh].actual === quantizedWeight) return prev;
             return {
               ...prev,
               [targetCh]: {
                 ...prev[targetCh],
                 actual: quantizedWeight,
               },
-              [partnerCh]: {
-                ...prev[partnerCh],
-                actual: 0,
-              },
             };
-          }
-          if (!prev[targetCh] || prev[targetCh].actual === quantizedWeight) return prev;
-          return {
-            ...prev,
-            [targetCh]: {
-              ...prev[targetCh],
-              actual: quantizedWeight,
-            },
-          };
-        });
+          });
+        }
       }
     });
 
@@ -7936,8 +8240,13 @@ export default function App() {
   const openScaleCapModal = (key: 'pasir' | 'batu' | 'semen' | 'air' | 'aggregate_combined') => {
     setEditingScaleCapKey(key);
     if (key === 'aggregate_combined') {
-      setDraftCapPrimary(String(scaleCapacities.pasir ?? 5000));
-      setDraftCapSecondary(String(scaleCapacities.batu ?? 5000));
+      if (batchingPlantMode === 'SYSTEM_2' && system2WeighingMethod === 'kumulatif') {
+        setDraftCapPrimary(String(getSystem2AggregateCapacity(scaleCapacities)));
+        setDraftCapSecondary("");
+      } else {
+        setDraftCapPrimary(String(scaleCapacities.pasir ?? 5000));
+        setDraftCapSecondary(String(scaleCapacities.batu ?? 5000));
+      }
     } else {
       setDraftCapPrimary(String(scaleCapacities[key] ?? 1000));
       setDraftCapSecondary("");
@@ -7947,13 +8256,21 @@ export default function App() {
   const handleSaveInlineScaleCapacity = () => {
     if (!editingScaleCapKey) return;
     if (editingScaleCapKey === 'aggregate_combined') {
-      const nextPasir = Math.max(1, parseInt(draftCapPrimary, 10) || 0);
-      const nextBatu = Math.max(1, parseInt(draftCapSecondary, 10) || 0);
-      setScaleCapacities((prev) => ({
-        ...prev,
-        pasir: nextPasir,
-        batu: nextBatu
-      }));
+      if (batchingPlantMode === 'SYSTEM_2' && system2WeighingMethod === 'kumulatif') {
+        const nextAgg = Math.max(1, parseInt(draftCapPrimary, 10) || 0);
+        setScaleCapacities((prev) => ({
+          ...prev,
+          aggregate: nextAgg,
+        }));
+      } else {
+        const nextPasir = Math.max(1, parseInt(draftCapPrimary, 10) || 0);
+        const nextBatu = Math.max(1, parseInt(draftCapSecondary, 10) || 0);
+        setScaleCapacities((prev) => ({
+          ...prev,
+          pasir: nextPasir,
+          batu: nextBatu
+        }));
+      }
     } else {
       const nextVal = Math.max(1, parseInt(draftCapPrimary, 10) || 0);
       setScaleCapacities((prev) => ({
@@ -8485,6 +8802,95 @@ export default function App() {
     isAutoRef.current = nextAuto;
     setIsAuto(nextAuto);
   }, [batchingMode]);
+
+  // Peringatan real-time kelebihan berat (Over JMF) khusus Mode MANUAL:
+  // - Pasir & Batu: warning muncul jika total akumulasi (dumped + sedang ditimbang) melebihi JMF > 50 kg
+  // - Semen & Air: warning muncul jika total akumulasi melebihi JMF > 5 kg
+  const manualOverJmfAlerts = useMemo<ManualOverJmfAlert[]>(() => {
+    if (batchingMode !== 'MANUAL' || !isRunning || !manualDumpTrackerRef.current.active) {
+      return [];
+    }
+    return evaluateManualOverJmfWarnings(
+      manualDumpSummary,
+      {
+        pasir: scales.pasir.target,
+        batu: scales.batu.target,
+        semen: scales.semen.target,
+        air: scales.air.target,
+      },
+      batchingPlantMode === 'SYSTEM_2'
+    );
+  }, [
+    batchingMode,
+    isRunning,
+    manualDumpSummary,
+    scales.pasir.target,
+    scales.batu.target,
+    scales.semen.target,
+    scales.air.target,
+    batchingPlantMode,
+  ]);
+
+  const manualOverJmfNotifiedRef = useRef<Record<string, number>>({});
+  useEffect(() => {
+    if (batchingMode !== 'MANUAL' || !isRunning || manualOverJmfAlerts.length === 0) {
+      manualOverJmfNotifiedRef.current = {};
+      return;
+    }
+    const activeKeys = new Set(manualOverJmfAlerts.map(a => a.key));
+    Object.keys(manualOverJmfNotifiedRef.current).forEach(k => {
+      if (!activeKeys.has(k as ManualOverJmfAlert['key'])) {
+        delete manualOverJmfNotifiedRef.current[k];
+      }
+    });
+
+    const newlyTriggered: ManualOverJmfAlert[] = [];
+    for (const alert of manualOverJmfAlerts) {
+      const prevLoggedOver = manualOverJmfNotifiedRef.current[alert.key];
+      const stepDelta = alert.key === 'semen' || alert.key === 'air' ? 5 : 50;
+      if (prevLoggedOver === undefined || alert.overKg - prevLoggedOver >= stepDelta) {
+        manualOverJmfNotifiedRef.current[alert.key] = alert.overKg;
+        newlyTriggered.push(alert);
+      }
+    }
+
+    if (newlyTriggered.length > 0) {
+      setRelayLogs(prev => [
+        ...newlyTriggered.map(a => ({
+          id: `OVR-${a.key.toUpperCase()}-${Math.random().toString(36).substring(7).toUpperCase()}`,
+          timestamp: new Date(),
+          message: `[WARNING MANUAL] ${a.message} (Total: ${a.totalKg} kg / Target JMF: ${a.targetKg} kg)`,
+          type: 'error' as const,
+        })),
+        ...prev,
+      ]);
+      // Bunyi beep peringatan singkat (non-blocking) agar operator langsung sadar saat material over JMF
+      try {
+        const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+        if (AudioCtx) {
+          const ctx = new AudioCtx();
+          const now = ctx.currentTime;
+          [880, 660].forEach((freq, idx) => {
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+            osc.type = 'triangle';
+            osc.frequency.setValueAtTime(freq, now + idx * 0.14);
+            gain.gain.setValueAtTime(0.11, now + idx * 0.14);
+            gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.14 + 0.11);
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+            osc.start(now + idx * 0.14);
+            osc.stop(now + idx * 0.14 + 0.12);
+          });
+          setTimeout(() => {
+            ctx.close().catch(() => {});
+          }, 500);
+        }
+      } catch {
+        // Ignore browser audio autoplay restrictions
+      }
+    }
+  }, [batchingMode, isRunning, manualOverJmfAlerts]);
 
   const [semiAutoDosing, setSemiAutoDosing] = useState<Record<string, boolean>>({
     pasir1: false,
@@ -9727,9 +10133,33 @@ export default function App() {
     full: { pasir: number; batu: number; pasir1: number; pasir2: number; batu1: number; batu2: number },
     caps: ScaleCapacitiesConfig,
     mode: 'SYSTEM_1' | 'SYSTEM_2' | 'SYSTEM_3',
-    _sys2Method: 'kumulatif' | 'independen' = system2WeighingMethodRef.current
+    sys2Method: 'kumulatif' | 'independen' = system2WeighingMethodRef.current
   ): { pasir: MaterialCycleState; batu: MaterialCycleState } => {
-    // Referensi kapasitas selalu terpisah: Pasir memakai caps.pasir dan Batu memakai caps.batu (tidak pernah tertukar/tercampur)
+    // Pada MODE SIMULASI, jika deviasi acak bertanda negatif (kurang 2.0-2.3%), sesuaikan weighTolerance
+    // agar engine multi-timbang tidak memicu tahap re-weigh mikro yang menghapus deviasi simulasi.
+    const isSimNow = operationModeRef.current === 'SIMULASI';
+    const simOffInit = isSimNow ? getCycleSimOffset(simOrderDeviationRef.current, weighingCycleRef.current) : null;
+    const simWeighTolPasir = isSimNow && simOffInit && simOffInit.pasir < 0
+      ? Math.max(15, Math.ceil(Math.abs(simOffInit.pasir)) + 15)
+      : 15;
+    const simWeighTolBatu = isSimNow && simOffInit && simOffInit.batu < 0
+      ? Math.max(15, Math.ceil(Math.abs(simOffInit.batu)) + 15)
+      : 15;
+
+    // Khusus SYSTEM 2 mode KUMULATIF: pakai 1 Kapasitas Aggregate dengan Opsi A (P1 -> P2 -> B1 -> B2)
+    if (mode === 'SYSTEM_2' && sys2Method === 'kumulatif') {
+      const { pasir, batu } = initSystem2CumulativeCycles(
+        full,
+        getSystem2AggregateCapacity(caps),
+        EMPTY_THRESHOLD_PASIR,
+        EMPTY_THRESHOLD_BATU,
+        simWeighTolPasir,
+        simWeighTolBatu
+      );
+      return { pasir, batu };
+    }
+
+    // Referensi kapasitas terpisah (SYSTEM 1, SYSTEM 3, dan SYSTEM 2 mode INDEPENDENT)
     const capPasir = Math.max(1, caps.pasir || (mode === 'SYSTEM_3' ? 15000 : 5000));
     const capBatu = Math.max(1, caps.batu || (mode === 'SYSTEM_3' ? 20000 : 5000));
 
@@ -9740,7 +10170,7 @@ export default function App() {
       totalSub2Target: full.pasir2,
       scaleCapacity: capPasir,
       zeroTolerance: EMPTY_THRESHOLD_PASIR,
-      weighTolerance: 15,
+      weighTolerance: simWeighTolPasir,
     });
 
     const batuCycle = createMaterialCycleState({
@@ -9750,10 +10180,10 @@ export default function App() {
       totalSub2Target: full.batu2,
       scaleCapacity: capBatu,
       zeroTolerance: EMPTY_THRESHOLD_BATU,
-      weighTolerance: 15,
+      weighTolerance: simWeighTolBatu,
     });
 
-    // Khusus SYSTEM_2: selama pasir > 0, batu wajib menunggu seluruh pasir selesai ditimbang & didischarge sampai kosong
+    // Khusus SYSTEM_2 INDEPENDENT: selama pasir > 0, batu wajib menunggu seluruh pasir selesai ditimbang & didischarge sampai kosong
     if (mode === 'SYSTEM_2' && full.pasir > 0 && full.batu > 0) {
       batuCycle.status = 'IDLE';
       batuCycle.stageIndex = 0;
@@ -9767,10 +10197,19 @@ export default function App() {
 
   const syncMultiStageFromCycles = (
     cycles: { pasir: MaterialCycleState; batu: MaterialCycleState },
-    _mode: 'SYSTEM_1' | 'SYSTEM_2' | 'SYSTEM_3',
-    _sys2Method: 'kumulatif' | 'independen' = system2WeighingMethodRef.current
+    mode: 'SYSTEM_1' | 'SYSTEM_2' | 'SYSTEM_3',
+    sys2Method: 'kumulatif' | 'independen' = system2WeighingMethodRef.current
   ) => {
     if (!multiStageRef.current) return;
+    const isSys2Kumul = mode === 'SYSTEM_2' && sys2Method === 'kumulatif';
+    const cumulTotalStages = isSys2Kumul
+      ? Math.max(
+          1,
+          Math.ceil(
+            (cycles.pasir.totalTarget + cycles.batu.totalTarget) / Math.max(1, cycles.pasir.scaleCapacity)
+          ) || 1
+        )
+      : 1;
 
     const toPlan = (c: MaterialCycleState): MaterialMultiStagePlan => ({
       fullTotal: c.totalTarget,
@@ -9781,14 +10220,18 @@ export default function App() {
       dischargedSub2: c.accumulatedSub2,
       remainingAtStageStart: c.remainingTarget,
       stageIndex: c.stageIndex,
-      stageTotalCount: Math.max(c.stageIndex, Math.ceil(c.totalTarget / Math.max(1, c.scaleCapacity)) || 1),
+      stageTotalCount: isSys2Kumul
+        ? Math.max(c.stageIndex, cumulTotalStages)
+        : Math.max(c.stageIndex, Math.ceil(c.totalTarget / Math.max(1, c.scaleCapacity)) || 1),
       stageTarget: c.currentStageTarget,
       stageSub1Target: c.currentStageSub1Target,
       stageSub2Target: c.currentStageSub2Target,
-      isFinalStageForMat:
-        c.status === 'COMPLETED' ||
-        (c.status !== 'WEIGHING' && c.status !== 'IDLE' && c.remainingTarget <= c.scaleCapacity) ||
-        (c.status === 'WEIGHING' && !passDumpedRef.current[c.material] && c.remainingTarget <= c.scaleCapacity),
+      isFinalStageForMat: isSys2Kumul
+        ? c.status === 'COMPLETED' ||
+          (c.status !== 'IDLE' && c.remainingTarget <= c.currentStageTarget + c.weighTolerance)
+        : c.status === 'COMPLETED' ||
+          (c.status !== 'WEIGHING' && c.status !== 'IDLE' && c.remainingTarget <= c.scaleCapacity) ||
+          (c.status === 'WEIGHING' && !passDumpedRef.current[c.material] && c.remainingTarget <= c.scaleCapacity),
     });
 
     setMultiStageSync({
@@ -9937,7 +10380,44 @@ export default function App() {
     let pasirPlan: MaterialMultiStagePlan;
     let batuPlan: MaterialMultiStagePlan;
 
-    if (mode === 'SYSTEM_2') {
+    if (mode === 'SYSTEM_2' && _sys2Method === 'kumulatif') {
+      const capAgg = getSystem2AggregateCapacity(caps);
+      const alloc = allocateSystem2CumulativeStage(
+        { pasir1: full.pasir1, pasir2: full.pasir2, batu1: full.batu1, batu2: full.batu2 },
+        capAgg
+      );
+      const totalStages = Math.max(1, Math.ceil((full.pasir + full.batu) / capAgg));
+      pasirPlan = {
+        fullTotal: full.pasir,
+        fullSub1: full.pasir1,
+        fullSub2: full.pasir2,
+        dischargedTotal: 0,
+        dischargedSub1: 0,
+        dischargedSub2: 0,
+        remainingAtStageStart: full.pasir,
+        stageIndex: alloc.stagePasir > 0 ? 1 : 0,
+        stageTotalCount: totalStages,
+        stageTarget: alloc.stagePasir,
+        stageSub1Target: alloc.stagePasir1,
+        stageSub2Target: alloc.stagePasir2,
+        isFinalStageForMat: alloc.remPasirAfter <= 0
+      };
+      batuPlan = {
+        fullTotal: full.batu,
+        fullSub1: full.batu1,
+        fullSub2: full.batu2,
+        dischargedTotal: 0,
+        dischargedSub1: 0,
+        dischargedSub2: 0,
+        remainingAtStageStart: full.batu,
+        stageIndex: alloc.stageBatu > 0 ? 1 : 0,
+        stageTotalCount: totalStages,
+        stageTarget: alloc.stageBatu,
+        stageSub1Target: alloc.stageBatu1,
+        stageSub2Target: alloc.stageBatu2,
+        isFinalStageForMat: alloc.remBatuAfter <= 0
+      };
+    } else if (mode === 'SYSTEM_2') {
       const capPasir = Math.max(1, caps.pasir || 5000);
       const capBatu = Math.max(1, caps.batu || 5000);
 
@@ -10165,7 +10645,36 @@ export default function App() {
     }
 
     // 2. Compute next stage targets for discharged materials
-    if (mode === 'SYSTEM_2' && (dischargedMask.pasir || dischargedMask.batu)) {
+    if (mode === 'SYSTEM_2' && _sys2Method === 'kumulatif' && (dischargedMask.pasir || dischargedMask.batu)) {
+      const capAgg = getSystem2AggregateCapacity(caps);
+      const remP1 = Math.max(0, nextPlan.pasir.fullSub1 - nextPlan.pasir.dischargedSub1);
+      const remP2 = nextPlan.pasir.fullSub2 <= 0 ? 0 : Math.max(0, nextPlan.pasir.fullSub2 - nextPlan.pasir.dischargedSub2);
+      const remB1 = Math.max(0, nextPlan.batu.fullSub1 - nextPlan.batu.dischargedSub1);
+      const remB2 = nextPlan.batu.fullSub2 <= 0 ? 0 : Math.max(0, nextPlan.batu.fullSub2 - nextPlan.batu.dischargedSub2);
+      const alloc = allocateSystem2CumulativeStage(
+        { pasir1: remP1, pasir2: remP2, batu1: remB1, batu2: remB2 },
+        capAgg
+      );
+      const nextStageIdx = Math.max(nextPlan.pasir.stageIndex, nextPlan.batu.stageIndex) + 1;
+      nextPlan.pasir.remainingAtStageStart = remP1 + remP2;
+      nextPlan.pasir.stageTarget = alloc.stagePasir;
+      nextPlan.pasir.stageSub1Target = alloc.stagePasir1;
+      nextPlan.pasir.stageSub2Target = alloc.stagePasir2;
+      nextPlan.pasir.isFinalStageForMat = alloc.remPasirAfter <= 0;
+      if (alloc.stagePasir > 0) {
+        nextPlan.pasir.stageIndex = nextStageIdx;
+        materialsToReweigh.push('pasir');
+      }
+      nextPlan.batu.remainingAtStageStart = remB1 + remB2;
+      nextPlan.batu.stageTarget = alloc.stageBatu;
+      nextPlan.batu.stageSub1Target = alloc.stageBatu1;
+      nextPlan.batu.stageSub2Target = alloc.stageBatu2;
+      nextPlan.batu.isFinalStageForMat = alloc.remBatuAfter <= 0;
+      if (alloc.stageBatu > 0) {
+        nextPlan.batu.stageIndex = nextStageIdx;
+        materialsToReweigh.push('batu');
+      }
+    } else if (mode === 'SYSTEM_2' && (dischargedMask.pasir || dischargedMask.batu)) {
       const capPasir = Math.max(1, caps.pasir || 5000);
       const capBatu = Math.max(1, caps.batu || 5000);
       const remP = Math.max(0, nextPlan.pasir.fullTotal - nextPlan.pasir.dischargedTotal);
@@ -10505,7 +11014,7 @@ export default function App() {
     const snap = pausedSnapshotRef.current;
     const liveScales = scalesRef.current;
     const activeMode = batchingPlantModeRef.current;
-    const isSys2Indep = activeMode === 'SYSTEM_2';
+    const isSys2Indep = activeMode === 'SYSTEM_2' && system2WeighingMethodRef.current !== 'kumulatif';
     const canConcurrentReweigh = true;
     const isProd = operationModeRef.current === 'PRODUKSI';
     const isWhBatch2Plus = waitingHopperEnabled && targetBatchRef.current > 1 && currentBatchRef.current > 0;
@@ -11176,6 +11685,11 @@ export default function App() {
     modeOverride?: 'MANUAL' | 'SEMI_AUTO' | 'AUTO';
     fromTelegram?: boolean;
     dumpSemenOverride?: 1 | 2 | null;
+    fromTicketingOrder?: {
+      dispatchId: string;
+      jalurId: string;
+      namaJalur: string;
+    } | null;
   }) => {
     if (isRunningRef.current || isRunning) return;
     if (telegramUtilityRef.current) {
@@ -11186,6 +11700,8 @@ export default function App() {
       );
       return;
     }
+
+    // Catat keterkaitan batch ini setelah seluruh safety check lulus (di bawah) agar start yang diblokir tidak menimpa metadata batch aktif.
 
     // Jika perintah Telegram menyertakan D1/D2, aktifkan pilihan Dump Semen tersebut
     if (config.dumpSemenOverride === 1 || config.dumpSemenOverride === 2) {
@@ -11269,6 +11785,38 @@ export default function App() {
           normalizeMutuName(r.name).toLowerCase() === normalizeMutuName(config.recipe?.name).toLowerCase()
       ) || config.recipe;
 
+    const lockedPelanggan = (config.pelanggan || "").trim();
+    const lockedLokasi = (config.lokasi || "").trim();
+
+    // Kunci snapshot metadata batch ini setelah seluruh safety check lolos agar printout HMI & Tiket Ticketing 100% sinkron
+    activeTicketingOrderRef.current = config.fromTicketingOrder || null;
+    const initialBatchMeta = {
+      batchId: "",
+      dispatchId: config.fromTicketingOrder?.dispatchId || "",
+      jalurId: config.fromTicketingOrder?.jalurId || "",
+      namaJalur: config.fromTicketingOrder?.namaJalur || "",
+      pelanggan: lockedPelanggan,
+      lokasi: lockedLokasi,
+      mutuBeton: normalizeMutuName(resolvedRecipe?.name) || "",
+      volume: rawTargetVolume,
+      topupVolume: effectiveTopupVolume,
+      isIndependent: !config.fromTicketingOrder?.dispatchId,
+      startedAt: new Date().toISOString(),
+    };
+    activeBatchMetaRef.current = initialBatchMeta;
+
+    const publishActiveBatchStart = (assignedBatchId: string) => {
+      if (!activeBatchMetaRef.current) return;
+      activeBatchMetaRef.current = {
+        ...activeBatchMetaRef.current,
+        batchId: assignedBatchId,
+      };
+      reportHmiActiveBatchToBridge({
+        isRunning: true,
+        ...activeBatchMetaRef.current,
+      });
+    };
+
     // Save batch details (activeVolume = volume fisik yang di-mixing; activeTopupVolume = porsi topup 100% JMF)
     setSelectedRecipe(resolvedRecipe);
     setActiveVolume(physicalMixVolume);
@@ -11280,10 +11828,10 @@ export default function App() {
     setActiveSiloSemen(config.siloSemen);
     activeSiloSemenRef.current = config.siloSemen;
     setActiveMixingTime(config.mixingTime);
-    setActivePelanggan(config.pelanggan || "");
-    activePelangganRef.current = config.pelanggan || "";
-    setActiveLokasi(config.lokasi || "");
-    activeLokasiRef.current = config.lokasi || "";
+    setActivePelanggan(lockedPelanggan);
+    activePelangganRef.current = lockedPelanggan;
+    setActiveLokasi(lockedLokasi);
+    activeLokasiRef.current = lockedLokasi;
     const currentStandbyRfid = standbyRfidArmadaRef.current;
     const resolvedNoKendaraan =
       (config.noKendaraan || "").trim() || currentStandbyRfid?.noKendaraan || "";
@@ -11407,6 +11955,7 @@ export default function App() {
       const generatedId = `BP-${new Date().getFullYear()}${String(new Date().getMonth()+1).padStart(2,'0')}-${Math.round(Math.random()*8999 + 1000)}`;
       batchIdRef.current = generatedId;
       setBatchId(generatedId);
+      publishActiveBatchStart(generatedId);
       setTimeout(() => sendRealtimeStateSyncRef.current(), 0);
 
       const timeStr = new Date().toLocaleTimeString('id-ID');
@@ -11458,8 +12007,20 @@ export default function App() {
       }
 
       // Configure targets and reset actuals on scales for semi-auto mode HMI indicators
+      sys2CumulPasirBaseKgRef.current = 0;
+      sys2CumulDumpPasirRatioRef.current = null;
       const fullSemi = computeFullTargetsForCycle(resolvedRecipe, vPerCycle);
-      const semiPlan = createMultiStagePlan(fullSemi, scaleCapacitiesRef.current, batchingPlantModeRef.current);
+      if (operationModeRef.current === 'SIMULASI') {
+        const orderSemiTotals = computeFullTargetsForCycle(resolvedRecipe, physicalMixVolume);
+        simOrderDeviationRef.current = createSimOrderDeviationPlan(
+          orderSemiTotals,
+          totalC,
+          lastSimOrderDevRef.current
+        );
+      } else {
+        simOrderDeviationRef.current = null;
+      }
+      const semiPlan = createMultiStagePlan(fullSemi, scaleCapacitiesRef.current, batchingPlantModeRef.current, system2WeighingMethodRef.current);
       setMultiStageSync(semiPlan);
 
       const initialScales: Record<MaterialType, ScaleData> = {} as any;
@@ -11571,6 +12132,7 @@ export default function App() {
       const generatedId = `BP-${new Date().getFullYear()}${String(new Date().getMonth()+1).padStart(2,'0')}-${Math.round(Math.random()*8999 + 1000)}`;
       batchIdRef.current = generatedId;
       setBatchId(generatedId);
+      publishActiveBatchStart(generatedId);
       setTimeout(() => sendRealtimeStateSyncRef.current(), 0);
 
       const timeStr = new Date().toLocaleTimeString('id-ID');
@@ -11606,6 +12168,7 @@ export default function App() {
     const generatedId = `BP-${new Date().getFullYear()}${String(new Date().getMonth()+1).padStart(2,'0')}-${Math.round(Math.random()*8999 + 1000)}`;
     batchIdRef.current = generatedId;
     setBatchId(generatedId);
+    publishActiveBatchStart(generatedId);
     setTimeout(() => sendRealtimeStateSyncRef.current(), 0);
 
     const fullTargets = computeFullTargetsForCycle(resolvedRecipe, vPerCycle);
@@ -11673,8 +12236,28 @@ export default function App() {
       air: 1
     };
 
+    // Reset baseline & rasio kumulatif System 2 untuk batch baru
+    sys2CumulPasirBaseKgRef.current = 0;
+    sys2CumulDumpPasirRatioRef.current = null;
+
+    // Rencana deviasi realistis acak khusus MODE SIMULASI (2.0-2.3% Pasir/Batu, 1.0-1.5% Semen/Air)
+    if (operationModeRef.current === 'SIMULASI') {
+      simOrderDeviationRef.current = createSimOrderDeviationPlan(
+        orderTotalTargetsRef.current || fullTargets,
+        totalC,
+        lastSimOrderDevRef.current
+      );
+    } else {
+      simOrderDeviationRef.current = null;
+    }
+
     // Initialize multi-stage weighing plan & explicit material cycle state machines based on Kapasitas Timbangan
-    const initialPlan = createMultiStagePlan(fullTargets, scaleCapacitiesRef.current, batchingPlantModeRef.current);
+    const initialPlan = createMultiStagePlan(
+      fullTargets,
+      scaleCapacitiesRef.current,
+      batchingPlantModeRef.current,
+      system2WeighingMethodRef.current
+    );
     setMultiStageSync(initialPlan);
     autoMaterialCyclesRef.current = initAutoMaterialCycles(
       fullTargets,
@@ -12583,11 +13166,41 @@ export default function App() {
     const wasRunningNow = isRunningRef.current || isRunning;
     const wasManual = wasRunningNow && !isAutoRef.current;
     const wasAuto = wasRunningNow && isAutoRef.current;
+    const activeTicketingBeforeStop = activeTicketingOrderRef.current;
     if (wasManual) {
       saveManualLog();
     } else if (wasAuto) {
       saveAutoStoppedLog();
     }
+    // Jika proses dihentikan dengan tombol STOP dan HMI tidak mengirim data produksi,
+    // otomatis laporkan ke Ticketing sebagai DIBATALKAN agar status PROSES dilepas & Sisa Request kembali utuh
+    if (
+      activeTicketingBeforeStop &&
+      activeTicketingBeforeStop.dispatchId &&
+      activeTicketingOrderRef.current &&
+      activeTicketingOrderRef.current.dispatchId === activeTicketingBeforeStop.dispatchId
+    ) {
+      notifyHmiTicketingDispatchStatus({
+        dispatchId: activeTicketingBeforeStop.dispatchId,
+        jalurId: activeTicketingBeforeStop.jalurId,
+        status: 'REJECTED',
+        volume: activeVolumeRef.current || activeVolume || 0,
+        reason: 'Operator menekan tombol STOP di HMI',
+      });
+      activeTicketingOrderRef.current = null;
+      setRelayLogs(prev => [
+        {
+          id: 'TKT-STOP-' + Math.random().toString(36).substring(7).toUpperCase(),
+          timestamp: new Date(),
+          message: '[TICKETING DIBATALKAN] Operator menekan tombol STOP — status dibatalkan dikirim ke Ticketing.',
+          type: 'error',
+        },
+        ...prev.slice(0, 99),
+      ]);
+    }
+    activeTicketingOrderRef.current = null;
+    activeBatchMetaRef.current = null;
+    reportHmiActiveBatchToBridge(null);
     activeTopupVolumeRef.current = 0;
     setActiveTopupVolume(0);
     manualDumpTrackerRef.current.active = false;
@@ -14559,38 +15172,43 @@ export default function App() {
     const curScaleA = Math.round(scalesRef.current.air.actual);
     const jmfAggSemiComp = resolveRecipeAggregateTargets(selectedRecipe);
 
+    const isSimSemiComp5 = operationModeRef.current === 'SIMULASI';
     if (p1 + p2 === 0 && curP > 0) {
+      const curPAligned = isSimSemiComp5 ? snapAggregateWeightKg(curP) : curP;
       if (jmfAggSemiComp.pasir2 <= 0) {
-        p1 = curP;
+        p1 = curPAligned;
         p2 = 0;
       } else if (jmfAggSemiComp.pasir1 <= 0) {
         p1 = 0;
-        p2 = curP;
+        p2 = curPAligned;
       } else {
         const totRecP = jmfAggSemiComp.pasir1 + jmfAggSemiComp.pasir2;
-        p1 = totRecP > 0 ? Math.round(curP * (jmfAggSemiComp.pasir1 / totRecP)) : curP;
-        p2 = Math.max(0, curP - p1);
+        const rawP1 = totRecP > 0 ? curPAligned * (jmfAggSemiComp.pasir1 / totRecP) : curPAligned;
+        p1 = isSimSemiComp5 ? Math.min(curPAligned, snapAggregateWeightKg(rawP1)) : Math.round(rawP1);
+        p2 = Math.max(0, curPAligned - p1);
       }
     } else if (p1 + p2 === 0 && (manualPasir1Ref.current + manualPasir2Ref.current) > 0) {
-      p1 = Math.round(manualPasir1Ref.current * 10) / 10;
-      p2 = Math.round(manualPasir2Ref.current * 10) / 10;
+      p1 = isSimSemiComp5 ? snapAggregateWeightKg(manualPasir1Ref.current) : Math.round(manualPasir1Ref.current * 10) / 10;
+      p2 = isSimSemiComp5 ? snapAggregateWeightKg(manualPasir2Ref.current) : Math.round(manualPasir2Ref.current * 10) / 10;
     }
 
     if (b1 + b2 === 0 && curB > 0) {
+      const curBAligned = isSimSemiComp5 ? snapAggregateWeightKg(curB) : curB;
       if (jmfAggSemiComp.batu2 <= 0) {
-        b1 = curB;
+        b1 = curBAligned;
         b2 = 0;
       } else if (jmfAggSemiComp.batu1 <= 0) {
         b1 = 0;
-        b2 = curB;
+        b2 = curBAligned;
       } else {
         const totRecB = jmfAggSemiComp.batu1 + jmfAggSemiComp.batu2;
-        b1 = totRecB > 0 ? Math.round(curB * (jmfAggSemiComp.batu1 / totRecB)) : curB;
-        b2 = Math.max(0, curB - b1);
+        const rawB1 = totRecB > 0 ? curBAligned * (jmfAggSemiComp.batu1 / totRecB) : curBAligned;
+        b1 = isSimSemiComp5 ? Math.min(curBAligned, snapAggregateWeightKg(rawB1)) : Math.round(rawB1);
+        b2 = Math.max(0, curBAligned - b1);
       }
     } else if (b1 + b2 === 0 && (manualBatu1Ref.current + manualBatu2Ref.current) > 0) {
-      b1 = Math.round(manualBatu1Ref.current * 10) / 10;
-      b2 = Math.round(manualBatu2Ref.current * 10) / 10;
+      b1 = isSimSemiComp5 ? snapAggregateWeightKg(manualBatu1Ref.current) : Math.round(manualBatu1Ref.current * 10) / 10;
+      b2 = isSimSemiComp5 ? snapAggregateWeightKg(manualBatu2Ref.current) : Math.round(manualBatu2Ref.current * 10) / 10;
     }
 
     if (curS === 0 && curScaleS > 0) curS = curScaleS;
@@ -14696,8 +15314,10 @@ export default function App() {
       setMixingTime(0);
 
       // Reset scales to zero and re-enable for next cycle
+      sys2CumulPasirBaseKgRef.current = 0;
+      sys2CumulDumpPasirRatioRef.current = null;
       const fullNextSemi = selectedRecipe ? computeFullTargetsForCycle(selectedRecipe, vPerBatch) : null;
-      const nextSemiPlan = fullNextSemi ? createMultiStagePlan(fullNextSemi, scaleCapacitiesRef.current, batchingPlantModeRef.current) : null;
+      const nextSemiPlan = fullNextSemi ? createMultiStagePlan(fullNextSemi, scaleCapacitiesRef.current, batchingPlantModeRef.current, system2WeighingMethodRef.current) : null;
       if (nextSemiPlan) setMultiStageSync(nextSemiPlan);
 
       setScalesSync(prev => {
@@ -14835,6 +15455,43 @@ export default function App() {
       activeTopupVolumeRef.current = 0;
       setActiveTopupVolume(0);
 
+      let semiFinalActP1 = Math.round((semiAccumActualsRef.current.pasir1 + topupJmf.pasir1) * 10) / 10;
+      let semiFinalActP2 = Math.round((semiAccumActualsRef.current.pasir2 + topupJmf.pasir2) * 10) / 10;
+      let semiFinalActB1 = Math.round((semiAccumActualsRef.current.batu1 + topupJmf.batu1) * 10) / 10;
+      let semiFinalActB2 = Math.round((semiAccumActualsRef.current.batu2 + topupJmf.batu2) * 10) / 10;
+      let semiFinalActS = Math.round((semiAccumActualsRef.current.semen + topupJmf.semen) * 10) / 10;
+      let semiFinalActA = Math.round((semiAccumActualsRef.current.air + topupJmf.air) * 10) / 10;
+
+      if (operationModeRef.current === 'SIMULASI') {
+        const simEnforcedSemiComp = enforceSimOrderDeviation(
+          {
+            pasir1: fullTotals.pasir1,
+            pasir2: fullTotals.pasir2,
+            batu1: fullTotals.batu1,
+            batu2: fullTotals.batu2,
+            semen: fullTotals.semen,
+            air: fullTotals.air,
+          },
+          {
+            pasir1: semiFinalActP1,
+            pasir2: semiFinalActP2,
+            batu1: semiFinalActB1,
+            batu2: semiFinalActB2,
+            semen: semiFinalActS,
+            air: semiFinalActA,
+          },
+          simOrderDeviationRef.current,
+          lastSimOrderDevRef.current
+        );
+        semiFinalActP1 = simEnforcedSemiComp.actuals.pasir1;
+        semiFinalActP2 = simEnforcedSemiComp.actuals.pasir2;
+        semiFinalActB1 = simEnforcedSemiComp.actuals.batu1;
+        semiFinalActB2 = simEnforcedSemiComp.actuals.batu2;
+        semiFinalActS = simEnforcedSemiComp.actuals.semen;
+        semiFinalActA = simEnforcedSemiComp.actuals.air;
+        lastSimOrderDevRef.current = simEnforcedSemiComp.recordedDevs;
+      }
+
       const consolidatedLog: BatchLog = {
         id: batchIdRef.current || batchId || `BP-${new Date().getFullYear()}${String(new Date().getMonth()+1).padStart(2,'0')}-${Math.round(Math.random()*8999 + 1000)}`,
         timestamp: new Date(),
@@ -14854,12 +15511,12 @@ export default function App() {
           air: Math.round(fullTotals.air)
         },
         actuals: {
-          pasir1: Math.round((semiAccumActualsRef.current.pasir1 + topupJmf.pasir1) * 10) / 10,
-          pasir2: Math.round((semiAccumActualsRef.current.pasir2 + topupJmf.pasir2) * 10) / 10,
-          batu1: Math.round((semiAccumActualsRef.current.batu1 + topupJmf.batu1) * 10) / 10,
-          batu2: Math.round((semiAccumActualsRef.current.batu2 + topupJmf.batu2) * 10) / 10,
-          semen: Math.round((semiAccumActualsRef.current.semen + topupJmf.semen) * 10) / 10,
-          air: Math.round((semiAccumActualsRef.current.air + topupJmf.air) * 10) / 10
+          pasir1: semiFinalActP1,
+          pasir2: semiFinalActP2,
+          batu1: semiFinalActB1,
+          batu2: semiFinalActB2,
+          semen: semiFinalActS,
+          air: semiFinalActA
         },
         status: 'sukses',
         volume: totalVol,
@@ -14867,8 +15524,8 @@ export default function App() {
         slump: activeSlump,
         siloSemen: activeSiloSemen,
         mixingTime: activeMixingTime,
-        pelanggan: activePelangganRef.current,
-        lokasi: activeLokasiRef.current,
+        pelanggan: activeBatchMetaRef.current ? activeBatchMetaRef.current.pelanggan : activePelangganRef.current,
+        lokasi: activeBatchMetaRef.current ? activeBatchMetaRef.current.lokasi : activeLokasiRef.current,
         noKendaraan: activeNoKendaraanRef.current,
         sopir: activeSopirRef.current,
         productionMode: 'SEMI_AUTO',
@@ -14878,8 +15535,36 @@ export default function App() {
         quarryPasir1: quarryPasir1Ref.current,
         quarryPasir2: quarryPasir2Ref.current,
         quarryBatu1: quarryBatu1Ref.current,
-        quarryBatu2: quarryBatu2Ref.current
+        quarryBatu2: quarryBatu2Ref.current,
+        ...(activeTicketingOrderRef.current
+          ? {
+              ticketingDispatchId: activeTicketingOrderRef.current.dispatchId,
+              ticketingJalurId: activeTicketingOrderRef.current.jalurId,
+              ticketingNamaJalur: activeTicketingOrderRef.current.namaJalur,
+            }
+          : activeBatchMetaRef.current?.jalurId
+          ? {
+              ticketingDispatchId: activeBatchMetaRef.current.dispatchId,
+              ticketingJalurId: activeBatchMetaRef.current.jalurId,
+              ticketingNamaJalur: activeBatchMetaRef.current.namaJalur,
+            }
+          : {}),
       };
+      const completedDispatchId =
+        activeTicketingOrderRef.current?.dispatchId || activeBatchMetaRef.current?.dispatchId || '';
+      const completedJalurId =
+        activeTicketingOrderRef.current?.jalurId || activeBatchMetaRef.current?.jalurId || '';
+      if (completedDispatchId) {
+        notifyHmiTicketingDispatchStatus({
+          dispatchId: completedDispatchId,
+          jalurId: completedJalurId,
+          status: 'COMPLETED',
+          volume: totalVol,
+        });
+      }
+      activeTicketingOrderRef.current = null;
+      activeBatchMetaRef.current = null;
+      reportHmiActiveBatchToBridge(null);
 
       setLogs(prev => [consolidatedLog, ...prev].slice(0, 200));
       triggerBatchPrintout(consolidatedLog);
@@ -15246,32 +15931,37 @@ export default function App() {
           const peakB = Math.round(manualPeakBatuRef.current);
           const peakS = Math.round(manualPeakSemenRef.current);
           const peakA = Math.round(manualPeakAirRef.current);
+          const isSimManPeak5 = operationModeRef.current === 'SIMULASI';
           if (actP1 + actP2 < peakP) {
+            const peakPAligned = isSimManPeak5 ? snapAggregateWeightKg(peakP) : peakP;
             const jmfAggMan = resolveRecipeAggregateTargets(selectedRecipe);
             if (jmfAggMan.pasir2 <= 0) {
-              actP1 = peakP;
+              actP1 = peakPAligned;
               actP2 = 0;
             } else if (jmfAggMan.pasir1 <= 0) {
               actP1 = 0;
-              actP2 = peakP;
+              actP2 = peakPAligned;
             } else {
               const totP = jmfAggMan.pasir1 + jmfAggMan.pasir2;
-              actP1 = totP > 0 ? Math.round(peakP * (jmfAggMan.pasir1 / totP)) : peakP;
-              actP2 = Math.max(0, peakP - actP1);
+              const rawP1 = totP > 0 ? peakPAligned * (jmfAggMan.pasir1 / totP) : peakPAligned;
+              actP1 = isSimManPeak5 ? Math.min(peakPAligned, snapAggregateWeightKg(rawP1)) : Math.round(rawP1);
+              actP2 = Math.max(0, peakPAligned - actP1);
             }
           }
           if (actB1 + actB2 < peakB) {
+            const peakBAligned = isSimManPeak5 ? snapAggregateWeightKg(peakB) : peakB;
             const jmfAggMan = resolveRecipeAggregateTargets(selectedRecipe);
             if (jmfAggMan.batu2 <= 0) {
-              actB1 = peakB;
+              actB1 = peakBAligned;
               actB2 = 0;
             } else if (jmfAggMan.batu1 <= 0) {
               actB1 = 0;
-              actB2 = peakB;
+              actB2 = peakBAligned;
             } else {
               const totB = jmfAggMan.batu1 + jmfAggMan.batu2;
-              actB1 = totB > 0 ? Math.round(peakB * (jmfAggMan.batu1 / totB)) : peakB;
-              actB2 = Math.max(0, peakB - actB1);
+              const rawB1 = totB > 0 ? peakBAligned * (jmfAggMan.batu1 / totB) : peakBAligned;
+              actB1 = isSimManPeak5 ? Math.min(peakBAligned, snapAggregateWeightKg(rawB1)) : Math.round(rawB1);
+              actB2 = Math.max(0, peakBAligned - actB1);
             }
           }
           if (actSemen < peakS) actSemen = peakS;
@@ -15393,6 +16083,222 @@ export default function App() {
     }
   };
 
+  const playTicketingOrderAlertBeep = () => {
+    try {
+      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      const now = ctx.currentTime;
+      const playTone = (freq: number, startOffset: number, duration: number) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, now + startOffset);
+        gain.gain.setValueAtTime(0.001, now + startOffset);
+        gain.gain.exponentialRampToValueAtTime(0.14, now + startOffset + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + startOffset + duration);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now + startOffset);
+        osc.stop(now + startOffset + duration + 0.02);
+      };
+      playTone(880, 0, 0.16);
+      playTone(1174.66, 0.2, 0.22);
+      window.setTimeout(() => {
+        ctx.close().catch(() => {});
+      }, 650);
+    } catch {
+      // Ignore audio errors when autoplay/audio device is unavailable
+    }
+  };
+
+  const activeTicketingOrderRef = useRef<{
+    dispatchId: string;
+    jalurId: string;
+    namaJalur: string;
+  } | null>(null);
+
+  const activeBatchMetaRef = useRef<{
+    batchId: string;
+    dispatchId: string;
+    jalurId: string;
+    namaJalur: string;
+    pelanggan: string;
+    lokasi: string;
+    mutuBeton: string;
+    volume: number;
+    topupVolume: number;
+    isIndependent: boolean;
+    startedAt: string;
+  } | null>(null);
+
+  const reportHmiActiveBatchToBridge = (
+    payload: {
+      isRunning: boolean;
+      batchId: string;
+      dispatchId: string;
+      jalurId: string;
+      namaJalur: string;
+      pelanggan: string;
+      lokasi: string;
+      mutuBeton: string;
+      volume: number;
+      topupVolume: number;
+      isIndependent: boolean;
+      startedAt: string;
+    } | null
+  ) => {
+    try {
+      if (ticketingIntegrationModeRef.current === 'NON_TIKETING') {
+        return;
+      }
+      const body = payload ? payload : { isRunning: false };
+      const api = (window as any).electronAPI;
+      if (api && typeof api.reportHmiActiveBatch === 'function') {
+        api.reportHmiActiveBatch(body);
+        return;
+      }
+      void fetch('http://127.0.0.1:3001/api/ticketing/active-batch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      }).catch(() => {});
+    } catch {
+      // ignore non-critical bridge report error
+    }
+  };
+
+  const notifyHmiTicketingDispatchStatus = (payload: {
+    dispatchId: string;
+    jalurId?: string;
+    status: 'ACCEPTED' | 'REJECTED' | 'COMPLETED';
+    volume?: number;
+    reason?: string;
+  }) => {
+    try {
+      if (ticketingIntegrationModeRef.current === 'NON_TIKETING') {
+        return;
+      }
+      const api = (window as any).electronAPI;
+      if (api && typeof api.updateTicketingDispatchStatus === 'function') {
+        api.updateTicketingDispatchStatus(payload);
+        return;
+      }
+      void fetch('http://127.0.0.1:3001/api/ticketing/dispatch-status', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      }).catch(() => {});
+    } catch {
+      // ignore non-critical bridge notify error
+    }
+  };
+
+  const handleAcceptTicketingOrder = (
+    order: IncomingTicketingOrder,
+    config: AcceptedTicketingBatchConfig
+  ) => {
+    if (isRunningRef.current || isRunning) return;
+    setIsBatchConfigOpen(false);
+
+    try {
+      localStorage.setItem('active_volume', String(config.volume));
+      localStorage.setItem('active_mixing_count', String(config.mixingCycles));
+      localStorage.setItem('active_slump', config.slump);
+      localStorage.setItem('active_silo_semen', config.siloSemen);
+      localStorage.setItem('active_mixing_time', String(config.mixingTime));
+      localStorage.setItem('active_pelanggan', config.pelanggan);
+      localStorage.setItem('active_lokasi', config.lokasi);
+      if (config.noKendaraan) localStorage.setItem('active_no_kendaraan', config.noKendaraan);
+      if (config.sopir) localStorage.setItem('active_sopir', config.sopir);
+    } catch {
+      // Ignore storage quota issues
+    }
+
+    // Tidak menyertakan modeOverride agar:
+    // - Mode AUTO langsung menjalankan produksi otomatis
+    // - Mode SEMI_AUTO langsung memicu START sesi semi-otomatis
+    // - Mode MANUAL langsung memicu START sesi rekam manual
+    const acceptedTopup =
+      config.topupVolume && config.topupVolume > 0 && config.topupVolume < config.volume
+        ? parseFloat(config.topupVolume.toFixed(2))
+        : 0;
+    const acceptedTopupSuffix =
+      acceptedTopup > 0
+        ? ` [Topup ${acceptedTopup} m³ JMF • Mix ${parseFloat(Math.max(0.1, config.volume - acceptedTopup).toFixed(2))} m³]`
+        : '';
+
+    startBatchRef.current({
+      recipe: config.recipe,
+      volume: config.volume,
+      topupVolume: acceptedTopup,
+      mixingCycles: config.mixingCycles,
+      slump: config.slump,
+      siloSemen: config.siloSemen,
+      mixingTime: config.mixingTime,
+      pelanggan: config.pelanggan,
+      lokasi: config.lokasi,
+      noKendaraan: config.noKendaraan,
+      sopir: config.sopir,
+      fromTicketingOrder: {
+        dispatchId: order.dispatchId,
+        jalurId: order.jalurId,
+        namaJalur: order.namaJalur,
+      },
+    });
+
+    // Hapus dari antrean hanya jika produksi benar-benar berhasil START (tidak diblokir safety alarm)
+    if (isRunningRef.current) {
+      notifyHmiTicketingDispatchStatus({
+        dispatchId: order.dispatchId,
+        jalurId: order.jalurId,
+        status: 'ACCEPTED',
+        volume: config.volume,
+      });
+      const modeText =
+        batchingModeRef.current === 'AUTO'
+          ? 'AUTO (Otomatis)'
+          : batchingModeRef.current === 'SEMI_AUTO'
+          ? 'SEMI-OTOMATIS (START dipicu)'
+          : 'MANUAL (START dipicu)';
+      setPendingTicketingOrders((prev) => prev.filter((o) => o.dispatchId !== order.dispatchId));
+      setRelayLogs((prev) => [
+        {
+          id: 'TKT-ACC-' + Math.random().toString(36).substring(7).toUpperCase(),
+          timestamp: new Date(),
+          message: `[TICKETING DITERIMA] ${order.namaJalur ? `[${order.namaJalur}] ` : ''}${config.pelanggan || '-'} • ${config.recipe.name} • ${config.volume} m³${acceptedTopupSuffix} (${config.mixingCycles}x) — Mode ${modeText}.`,
+          type: 'done',
+        },
+        ...prev.slice(0, 99),
+      ]);
+      triggerHmiToast(
+        `Perintah loading diterima (${config.recipe.name} • ${config.volume} m³${acceptedTopup > 0 ? ` • Topup ${acceptedTopup} m³` : ''}) — ${modeText} berjalan.`
+      );
+    } else {
+      activeTicketingOrderRef.current = null;
+    }
+  };
+
+  const handleRejectTicketingOrder = (order: IncomingTicketingOrder) => {
+    setPendingTicketingOrders((prev) => prev.filter((o) => o.dispatchId !== order.dispatchId));
+    notifyHmiTicketingDispatchStatus({
+      dispatchId: order.dispatchId,
+      jalurId: order.jalurId,
+      status: 'REJECTED',
+      volume: order.volume,
+      reason: 'Ditolak operator HMI',
+    });
+    setRelayLogs((prev) => [
+      {
+        id: 'TKT-REJ-' + Math.random().toString(36).substring(7).toUpperCase(),
+        timestamp: new Date(),
+        message: `[TICKETING DITOLAK] Perintah loading ${order.namaKontraktor || '-'} (${order.mutuBeton || '-'} • ${order.volume} m³) ditolak operator — otomatis dibatalkan di Admin Ticketing.`,
+        type: 'info',
+      },
+      ...prev.slice(0, 99),
+    ]);
+  };
+
   // Dedicated manual scale simulation when in simulation mode (runs in MANUAL/SEMI_AUTO or AUTO+PAUSE)
   useEffect(() => {
     if (operationMode !== 'SIMULASI') return;
@@ -15403,7 +16309,7 @@ export default function App() {
 
       // In AUTO+PAUSE, allow Waiting Hopper manual discharge simulation when its gate is opened
       if (isRunning && isAuto && isPaused && waitingHopperGateOpenRef.current && waitingHopperWeightRef.current > 0) {
-        const drainWh = Math.min(waitingHopperWeightRef.current, (14 + Math.random() * 8) * 6.3);
+        const drainWh = Math.min(waitingHopperWeightRef.current, (14 + Math.random() * 8) * 8.19);
         const nextWh = Math.max(0, waitingHopperWeightRef.current - drainWh);
         setWaitingHopperWeightSync(nextWh);
         aggregateInMixerRef.current += drainWh;
@@ -15428,7 +16334,7 @@ export default function App() {
         // 1. Sand (Pasir)
         const isPasirDosing = !isPasirAuto && (gatePasir1SiloOpen || gatePasir2SiloOpen || joggingPasir1Ref.current || joggingPasir2Ref.current);
         if (isPasirDosing) {
-          const inc = (50.4 + Math.random() * 25.2) * 0.1; // +40% simulasi
+          const inc = (65.52 + Math.random() * 32.76) * 0.1; // +30% simulasi pasir
           const limit = next.pasir.target > 0 ? next.pasir.target : (scaleCapacities.pasir || 5000);
           next.pasir.actual = stepSimAggregateUp('pasir', next.pasir.actual, inc, limit);
           next.pasir.isActive = true;
@@ -15444,7 +16350,7 @@ export default function App() {
         // 2. Gravel (Batu)
         const isBatuDosing = !isBatuAuto && (gateBatu1SiloOpen || gateBatu2SiloOpen || joggingBatu1Ref.current || joggingBatu2Ref.current);
         if (isBatuDosing) {
-          const inc = (31.5 + Math.random() * 15.75) * 0.1; // +40% simulasi
+          const inc = (40.95 + Math.random() * 20.475) * 0.1; // +30% simulasi batu
           const limit = next.batu.target > 0 ? next.batu.target : (scaleCapacities.batu || 5000);
           next.batu.actual = stepSimAggregateUp('batu', next.batu.actual, inc, limit);
           next.batu.isActive = true;
@@ -15523,8 +16429,8 @@ export default function App() {
 
         // 7. Sand and Gravel discharge/dump (<= 20 kg dianggap kosong / zero; supports Pintu 1 & Pintu 2)
         if (gatePasirHopperOpen || gatePasir2HopperOpen || gateBatuHopperOpen || gateBatu2HopperOpen) {
-          const decPasir = (157.5 + Math.random() * 94.5) * 0.1;
-          const decBatu = (189 + Math.random() * 126) * 0.1;
+          const decPasir = (204.75 + Math.random() * 122.85) * 0.1; // +30% simulasi dumping pasir
+          const decBatu = (245.7 + Math.random() * 163.8) * 0.1; // +30% simulasi dumping batu
           const isSys2Seq = batchingPlantModeRef.current === 'SYSTEM_2';
           if ((gatePasirHopperOpen || gatePasir2HopperOpen) && !isPasirAuto) {
             const nextPasirVal = stepSimAggregateDown('pasir', next.pasir.actual, decPasir);
@@ -15872,22 +16778,43 @@ export default function App() {
               batchingPlantMode !== 'SYSTEM_2' ||
               (!conveyorBottomActiveRef.current && conveyorBottomPhaseRef.current === 'STANDBY');
 
+            const isSimDevActive = operationModeRef.current === 'SIMULASI';
+            const simCycleOffNow = isSimDevActive
+              ? getCycleSimOffset(simOrderDeviationRef.current, weighingCycleRef.current)
+              : null;
+
             // 1. Sand (Pasir)
             const pasir1Config = joggingSettings.find((r: any) => r.material === "Pasir 1") || joggingSettings.find((r: any) => r.material === "Pasir") || { targetPercent: 90, jeda: 1.5, onTime: 0.5, offTime: 1.2, tolerance: 10 };
             const pasir2Config = joggingSettings.find((r: any) => r.material === "Pasir 2") || joggingSettings.find((r: any) => r.material === "Pasir") || { targetPercent: 90, jeda: 1.5, onTime: 0.5, offTime: 1.2, tolerance: 10 };
-            const pasirTarget = updated.pasir.target;
+            const rawPasirTarget = updated.pasir.target;
             const tFactor = parseFloat((activeVolume / totalCyclesRef.current).toFixed(2));
             const jmfAggWeigh = resolveRecipeAggregateTargets(selectedRecipe);
             const recP1 = jmfAggWeigh.pasir1;
-            const pasir1Target = multiStageRef.current
+            const rawPasir1Target = multiStageRef.current
               ? multiStageRef.current.pasir.stageSub1Target
-              : (jmfAggWeigh.pasir2 <= 0 ? pasirTarget : Math.min(pasirTarget, Math.round(recP1 * tFactor)));
-            const pasir2Target = multiStageRef.current
+              : (jmfAggWeigh.pasir2 <= 0 ? rawPasirTarget : Math.min(rawPasirTarget, Math.round(recP1 * tFactor)));
+            const rawPasir2Target = multiStageRef.current
               ? multiStageRef.current.pasir.stageSub2Target
-              : (jmfAggWeigh.pasir2 <= 0 ? 0 : Math.max(0, pasirTarget - pasir1Target));
+              : (jmfAggWeigh.pasir2 <= 0 ? 0 : Math.max(0, rawPasirTarget - rawPasir1Target));
+            const isPasirFinalStageSim = !multiStageRef.current || multiStageRef.current.pasir.isFinalStageForMat;
+            const pasir1Target =
+              rawPasir1Target <= 0
+                ? 0
+                : isSimDevActive
+                  ? Math.max(5, snapAggregateWeightKg(rawPasir1Target + (isPasirFinalStageSim && simCycleOffNow ? simCycleOffNow.pasir1 : 0)))
+                  : rawPasir1Target;
+            const pasir2Target =
+              rawPasir2Target <= 0
+                ? 0
+                : isSimDevActive
+                  ? Math.max(5, snapAggregateWeightKg(rawPasir2Target + (isPasirFinalStageSim && simCycleOffNow ? simCycleOffNow.pasir2 : 0)))
+                  : rawPasir2Target;
+            const pasirTarget = rawPasirTarget > 0 ? Math.max(5, pasir1Target + pasir2Target) : 0;
 
-            const pasir1Trig = resolveTriggerConfig(pasir1Config);
-            const pasir2Trig = resolveTriggerConfig(pasir2Config);
+            const pasir1TrigRaw = resolveTriggerConfig(pasir1Config);
+            const pasir2TrigRaw = resolveTriggerConfig(pasir2Config);
+            const pasir1Trig = isSimDevActive ? { ...pasir1TrigRaw, toleranceKg: Math.min(pasir1TrigRaw.toleranceKg, 2) } : pasir1TrigRaw;
+            const pasir2Trig = isSimDevActive ? { ...pasir2TrigRaw, toleranceKg: Math.min(pasir2TrigRaw.toleranceKg, 2) } : pasir2TrigRaw;
             const fastLimit_pasir1 = (pasir1Trig.effectivePercent / 100) * pasir1Target;
             const fastLimit_pasir2 = pasir1Target + (pasir2Trig.effectivePercent / 100) * pasir2Target;
 
@@ -15916,7 +16843,7 @@ export default function App() {
                   setGatePasir2SiloOpen(joggingPasir2Ref.current);
                   
                   // Increment Sand weight smoothly
-                  const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (25.2 + Math.random() * 18.9) * 0.1; // +40% simulasi pasir
+                  const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (32.76 + Math.random() * 24.57) * 0.1; // +30% simulasi pasir
                   if (inc > 0) {
                     updated.pasir.actual = stepSimAggregateUp('pasir', updated.pasir.actual, inc, pasirTarget);
                   }
@@ -15960,7 +16887,7 @@ export default function App() {
                       const pasir1Tol = pasir1Trig.toleranceKg;
                       const predP1 = stepFastFeedPrediction('pasir1', updated.pasir.actual, 0, pasir1Target, fastLimit_pasir1, pasir1Tol, isPasirJogActive);
                       const pasir1Cutoff = !isPasirJogActive ? predP1.effectiveNoJogCutoff : pasir1Target;
-                      const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (75.6 + Math.random() * 37.8) * 0.1;
+                      const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (98.28 + Math.random() * 49.14) * 0.1;
                       if (inc > 0) {
                         updated.pasir.actual = stepSimAggregateUp('pasir', updated.pasir.actual, inc, pasir1Cutoff);
                       }
@@ -16059,7 +16986,7 @@ export default function App() {
                       setGatePasir1SiloOpen(true);
                       setGatePasir2SiloOpen(false);
 
-                      const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (25.2 + Math.random() * 18.9) * 0.1;
+                      const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (32.76 + Math.random() * 24.57) * 0.1;
                       if (inc > 0) {
                         updated.pasir.actual = stepSimAggregateUp('pasir', updated.pasir.actual, inc, pasir1Target);
                       }
@@ -16127,7 +17054,7 @@ export default function App() {
                       const pasir2Tol = pasir2Trig.toleranceKg;
                       const predP2 = stepFastFeedPrediction('pasir2', updated.pasir.actual, pasir1Target, pasirTarget, fastLimit_pasir2, pasir2Tol, isPasirJogActive);
                       const pasir2Cutoff = !isPasirJogActive ? predP2.effectiveNoJogCutoff : pasirTarget;
-                      const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (75.6 + Math.random() * 37.8) * 0.1;
+                      const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (98.28 + Math.random() * 49.14) * 0.1;
                       if (inc > 0) {
                         updated.pasir.actual = stepSimAggregateUp('pasir', updated.pasir.actual, inc, pasir2Cutoff);
                       }
@@ -16222,7 +17149,7 @@ export default function App() {
                       setGatePasir1SiloOpen(false);
                       setGatePasir2SiloOpen(true);
 
-                      const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (25.2 + Math.random() * 18.9) * 0.1;
+                      const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (32.76 + Math.random() * 24.57) * 0.1;
                       if (inc > 0) {
                         updated.pasir.actual = stepSimAggregateUp('pasir', updated.pasir.actual, inc, pasirTarget);
                       }
@@ -16301,17 +17228,33 @@ export default function App() {
             // 2. Stone (Batu)
             const batu1Config = joggingSettings.find((r: any) => r.material === "Batu 1") || joggingSettings.find((r: any) => r.material === "Batu") || { targetPercent: 92, jeda: 1.5, onTime: 0.4, offTime: 1.3, tolerance: 12 };
             const batu2Config = joggingSettings.find((r: any) => r.material === "Batu 2") || joggingSettings.find((r: any) => r.material === "Batu") || { targetPercent: 92, jeda: 1.5, onTime: 0.4, offTime: 1.3, tolerance: 12 };
-            const batuTarget = updated.batu.target;
+            const rawBatuTarget = updated.batu.target;
             const recB1 = jmfAggWeigh.batu1;
-            const batu1Target = multiStageRef.current
+            const rawBatu1Target = multiStageRef.current
               ? multiStageRef.current.batu.stageSub1Target
-              : (jmfAggWeigh.batu2 <= 0 ? batuTarget : Math.min(batuTarget, Math.round(recB1 * tFactor)));
-            const batu2Target = multiStageRef.current
+              : (jmfAggWeigh.batu2 <= 0 ? rawBatuTarget : Math.min(rawBatuTarget, Math.round(recB1 * tFactor)));
+            const rawBatu2Target = multiStageRef.current
               ? multiStageRef.current.batu.stageSub2Target
-              : (jmfAggWeigh.batu2 <= 0 ? 0 : Math.max(0, batuTarget - batu1Target));
+              : (jmfAggWeigh.batu2 <= 0 ? 0 : Math.max(0, rawBatuTarget - rawBatu1Target));
+            const isBatuFinalStageSim = !multiStageRef.current || multiStageRef.current.batu.isFinalStageForMat;
+            const batu1Target =
+              rawBatu1Target <= 0
+                ? 0
+                : isSimDevActive
+                  ? Math.max(5, snapAggregateWeightKg(rawBatu1Target + (isBatuFinalStageSim && simCycleOffNow ? simCycleOffNow.batu1 : 0)))
+                  : rawBatu1Target;
+            const batu2Target =
+              rawBatu2Target <= 0
+                ? 0
+                : isSimDevActive
+                  ? Math.max(5, snapAggregateWeightKg(rawBatu2Target + (isBatuFinalStageSim && simCycleOffNow ? simCycleOffNow.batu2 : 0)))
+                  : rawBatu2Target;
+            const batuTarget = rawBatuTarget > 0 ? Math.max(5, batu1Target + batu2Target) : 0;
 
-            const batu1Trig = resolveTriggerConfig(batu1Config);
-            const batu2Trig = resolveTriggerConfig(batu2Config);
+            const batu1TrigRaw = resolveTriggerConfig(batu1Config);
+            const batu2TrigRaw = resolveTriggerConfig(batu2Config);
+            const batu1Trig = isSimDevActive ? { ...batu1TrigRaw, toleranceKg: Math.min(batu1TrigRaw.toleranceKg, 2) } : batu1TrigRaw;
+            const batu2Trig = isSimDevActive ? { ...batu2TrigRaw, toleranceKg: Math.min(batu2TrigRaw.toleranceKg, 2) } : batu2TrigRaw;
             const fastLimit_batu1 = (batu1Trig.effectivePercent / 100) * batu1Target;
             const fastLimit_batu2 = batu1Target + (batu2Trig.effectivePercent / 100) * batu2Target;
 
@@ -16340,7 +17283,7 @@ export default function App() {
                   setGateBatu2SiloOpen(joggingBatu2Ref.current);
                   
                   // Increment Stone weight smoothly
-                  const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (15.75 + Math.random() * 9.45) * 0.1; // +40% simulasi batu
+                  const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (20.475 + Math.random() * 12.285) * 0.1; // +30% simulasi batu
                   if (inc > 0) {
                     updated.batu.actual = stepSimAggregateUp('batu', updated.batu.actual, inc, batuTarget);
                   }
@@ -16366,7 +17309,9 @@ export default function App() {
                 else if ((isAutoRef.current && isRunningRef.current) || (batchingModeRef.current === 'SEMI_AUTO' && isRunningRef.current && (semiAutoDosingRef.current.batu1 || semiAutoDosingRef.current.batu2))) {
                   const isSandBatchFinished =
                     batchingPlantMode === 'SYSTEM_2'
-                      ? (autoMaterialCyclesRef.current.pasir.totalTarget <= 0 || autoMaterialCyclesRef.current.pasir.status === 'COMPLETED')
+                      ? (system2WeighingMethodRef.current === 'kumulatif'
+                          ? (updated.pasir.target <= 0 || updated.pasir.isComplete || (jogState_pasir1.phase === 'done' && jogState_pasir2.phase === 'done'))
+                          : (autoMaterialCyclesRef.current.pasir.totalTarget <= 0 || autoMaterialCyclesRef.current.pasir.status === 'COMPLETED'))
                       : (updated.pasir.target === 0 || (jogState_pasir1.phase === 'done' && jogState_pasir2.phase === 'done'));
                   const shouldWeighStone = isSys2ConveyorOff && ((batchingModeRef.current === 'SEMI_AUTO') || (batchingPlantMode !== 'SYSTEM_2') || isSandBatchFinished);
 
@@ -16384,7 +17329,7 @@ export default function App() {
                         const batu1Tol = batu1Trig.toleranceKg;
                         const predB1 = stepFastFeedPrediction('batu1', updated.batu.actual, 0, batu1Target, fastLimit_batu1, batu1Tol, isBatuJogActive);
                         const batu1Cutoff = !isBatuJogActive ? predB1.effectiveNoJogCutoff : batu1Target;
-                        const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (47.25 + Math.random() * 25.2) * 0.1;
+                        const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (61.425 + Math.random() * 32.76) * 0.1;
                         if (inc > 0) {
                           updated.batu.actual = stepSimAggregateUp('batu', updated.batu.actual, inc, batu1Cutoff);
                         }
@@ -16483,7 +17428,7 @@ export default function App() {
                         setGateBatu1SiloOpen(true);
                         setGateBatu2SiloOpen(false);
 
-                        const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (15.75 + Math.random() * 9.45) * 0.1;
+                        const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (20.475 + Math.random() * 12.285) * 0.1;
                         if (inc > 0) {
                           updated.batu.actual = stepSimAggregateUp('batu', updated.batu.actual, inc, batu1Target);
                         }
@@ -16551,7 +17496,7 @@ export default function App() {
                         const batu2Tol = batu2Trig.toleranceKg;
                         const predB2 = stepFastFeedPrediction('batu2', updated.batu.actual, batu1Target, batuTarget, fastLimit_batu2, batu2Tol, isBatuJogActive);
                         const batu2Cutoff = !isBatuJogActive ? predB2.effectiveNoJogCutoff : batuTarget;
-                        const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (47.25 + Math.random() * 25.2) * 0.1;
+                        const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (61.425 + Math.random() * 32.76) * 0.1;
                         if (inc > 0) {
                           updated.batu.actual = stepSimAggregateUp('batu', updated.batu.actual, inc, batu2Cutoff);
                         }
@@ -16646,7 +17591,7 @@ export default function App() {
                         setGateBatu1SiloOpen(false);
                         setGateBatu2SiloOpen(true);
 
-                        const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (15.75 + Math.random() * 9.45) * 0.1;
+                        const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (20.475 + Math.random() * 12.285) * 0.1;
                         if (inc > 0) {
                           updated.batu.actual = stepSimAggregateUp('batu', updated.batu.actual, inc, batuTarget);
                         }
@@ -16732,8 +17677,14 @@ export default function App() {
 
             // 3. Cement (Semen)
             const semenConfig = joggingSettings.find((r: any) => r.material === "Semen") || { targetPercent: 95, jeda: 2.0, onTime: 0.3, offTime: 1.5, tolerance: 5 };
-            const semenTarget = updated.semen.target;
-            const semenTrig = resolveTriggerConfig(semenConfig);
+            const rawSemenTarget = updated.semen.target;
+            const isSemenFinalStageSim = !multiStageRef.current || multiStageRef.current.semen.isFinalStageForMat;
+            const semenTarget =
+              isSimDevActive && isSemenFinalStageSim && simCycleOffNow && rawSemenTarget > 0
+                ? Math.max(1, Math.round((rawSemenTarget + simCycleOffNow.semen) * 10) / 10)
+                : rawSemenTarget;
+            const semenTrigRaw = resolveTriggerConfig(semenConfig);
+            const semenTrig = isSimDevActive ? { ...semenTrigRaw, toleranceKg: Math.min(semenTrigRaw.toleranceKg, 0.2) } : semenTrigRaw;
             const fastLimit_semen = (semenTrig.effectivePercent / 100) * semenTarget;
             const jogState_semen = weighingJogStatesRef.current.semen;
 
@@ -16938,8 +17889,14 @@ export default function App() {
 
             // 4. Water (Air & Aditif)
             const airConfig = joggingSettings.find((r: any) => r.material === "Air") || { targetPercent: 96, jeda: 1.0, onTime: 0.2, offTime: 1.0, tolerance: 2 };
-            const airTarget = updated.air.target;
-            const airTrig = resolveTriggerConfig(airConfig);
+            const rawAirTarget = updated.air.target;
+            const isAirFinalStageSim = !multiStageRef.current || multiStageRef.current.air.isFinalStageForMat;
+            const airTarget =
+              isSimDevActive && isAirFinalStageSim && simCycleOffNow && rawAirTarget > 0
+                ? Math.max(1, Math.round((rawAirTarget + simCycleOffNow.air) * 10) / 10)
+                : rawAirTarget;
+            const airTrigRaw = resolveTriggerConfig(airConfig);
+            const airTrig = isSimDevActive ? { ...airTrigRaw, toleranceKg: Math.min(airTrigRaw.toleranceKg, 0.2) } : airTrigRaw;
             const fastLimit_air = (airTrig.effectivePercent / 100) * airTarget;
             const jogState_air = weighingJogStatesRef.current.air;
 
@@ -17297,6 +18254,14 @@ export default function App() {
             const isSemi = batchingModeRef.current === 'SEMI_AUTO';
             if ((allComplete && !isSemi) || updated.pasir.isComplete) {
               pasirWeighedRef.current = true;
+              if (
+                batchingPlantMode === 'SYSTEM_2' &&
+                system2WeighingMethodRef.current === 'kumulatif' &&
+                sys2CumulPasirBaseKgRef.current <= 0 &&
+                updated.pasir.actual > 0
+              ) {
+                sys2CumulPasirBaseKgRef.current = updated.pasir.actual;
+              }
               if (isAutoRef.current && autoMaterialCyclesRef.current.pasir.status === 'WEIGHING') {
                 autoMaterialCyclesRef.current.pasir = markMaterialWeightReached(
                   autoMaterialCyclesRef.current.pasir,
@@ -17581,6 +18546,70 @@ export default function App() {
                 }
 
                 if (hState.phase === 'checking_remaining') {
+                  if (whMode === 'SYSTEM_2' && system2WeighingMethodRef.current === 'kumulatif') {
+                    const otherWhState = mat === 'pasir' ? bStateWh : pStateWh;
+                    if (
+                      otherWhState.phase === 'draining' ||
+                      otherWhState.phase === 'waiting_door_closed' ||
+                      otherWhState.phase === 'waiting_scale_zero'
+                    ) {
+                      return true;
+                    }
+                    const capAggWh = getSystem2AggregateCapacity(scaleCapacitiesRef.current);
+                    const cumulRes = advanceSystem2CumulativeCyclesAfterDump(
+                      {
+                        pasir: autoMaterialCyclesRef.current.pasir,
+                        batu: autoMaterialCyclesRef.current.batu,
+                      },
+                      {
+                        pasir: passDumpedRef.current.pasir,
+                        batu: passDumpedRef.current.batu,
+                      },
+                      capAggWh,
+                      plcHealthWh.ok
+                    );
+                    autoMaterialCyclesRef.current.pasir = cumulRes.pasir;
+                    autoMaterialCyclesRef.current.batu = cumulRes.batu;
+                    if (cumulRes.errorReason) {
+                      triggerMultiWeighSafeError(cumulRes.errorReason);
+                      return false;
+                    }
+                    accumPasir1Ref.current += cumulRes.dumpedPasir1;
+                    accumPasir2Ref.current += cumulRes.dumpedPasir2;
+                    accumBatu1Ref.current += cumulRes.dumpedBatu1;
+                    accumBatu2Ref.current += cumulRes.dumpedBatu2;
+                    actualPasir1Ref.current = 0;
+                    actualPasir2Ref.current = 0;
+                    actualBatu1Ref.current = 0;
+                    actualBatu2Ref.current = 0;
+                    sys2CumulPasirBaseKgRef.current = 0;
+                    sys2CumulDumpPasirRatioRef.current = null;
+                    if (multiStageRef.current) {
+                      multiStageRef.current.pasir.dischargedTotal = cumulRes.pasir.accumulatedDumped;
+                      multiStageRef.current.pasir.dischargedSub1 = cumulRes.pasir.accumulatedSub1;
+                      multiStageRef.current.pasir.dischargedSub2 = cumulRes.pasir.accumulatedSub2;
+                      multiStageRef.current.batu.dischargedTotal = cumulRes.batu.accumulatedDumped;
+                      multiStageRef.current.batu.dischargedSub1 = cumulRes.batu.accumulatedSub1;
+                      multiStageRef.current.batu.dischargedSub2 = cumulRes.batu.accumulatedSub2;
+                    }
+                    syncMultiStageFromCycles(autoMaterialCyclesRef.current, whMode, 'kumulatif');
+                    pStateWh.phase = 'done';
+                    pStateWh.timer = 0;
+                    bStateWh.phase = 'done';
+                    bStateWh.timer = 0;
+                    const aggAllDoneWh =
+                      cumulRes.pasir.status === 'COMPLETED' && cumulRes.batu.status === 'COMPLETED';
+                    setRelayLogs(l => [{
+                      id: `WH-EVAL-KUMUL-${Math.random().toString(36).substring(7).toUpperCase()}`,
+                      timestamp: new Date(),
+                      message: aggAllDoneWh
+                        ? `[KUMULATIF WH] AGGREGATE SELESAI TOTAL (Pasir ${cumulRes.pasir.accumulatedDumped.toFixed(0)}/${cumulRes.pasir.totalTarget.toFixed(0)} kg, Batu ${cumulRes.batu.accumulatedDumped.toFixed(0)}/${cumulRes.batu.totalTarget.toFixed(0)} kg).`
+                        : `[KUMULATIF WH] Tahap tuntas. Lanjut tahap berikutnya -> Pasir: ${cumulRes.pasir.currentStageTarget.toFixed(0)} kg, Batu: ${cumulRes.batu.currentStageTarget.toFixed(0)} kg (Cap Aggregate ${capAggWh} kg).`,
+                      type: aggAllDoneWh ? 'done' : 'info'
+                    }, ...l]);
+                    return true;
+                  }
+
                   const prevCycle = autoMaterialCyclesRef.current[mat];
                   const nextC = evaluateRemainingTarget(prevCycle, plcHealthWh.ok);
                   autoMaterialCyclesRef.current[mat] = nextC;
@@ -17711,7 +18740,7 @@ export default function App() {
                     setScalesSync(prev => {
                       const next = { ...prev, pasir: { ...prev.pasir } };
                       if (!sandCtrl.isDone && (sandCtrl.door1 || sandCtrl.door2)) {
-                        const simDrainMult = operationModeRef.current === 'PRODUKSI' ? 1 : 4.2;
+                        const simDrainMult = operationModeRef.current === 'PRODUKSI' ? 1 : 5.46;
                         const drainPasir = Math.min(prev.pasir.actual, (37.5 + Math.random() * 22.5) * 0.1 * simDrainMult);
                         if (operationModeRef.current !== 'PRODUKSI') {
                           next.pasir.actual = stepSimAggregateDown('pasir', prev.pasir.actual, drainPasir);
@@ -17810,7 +18839,7 @@ export default function App() {
                     setScalesSync(prev => {
                       const next = { ...prev, batu: { ...prev.batu } };
                       if (!stoneCtrl.isDone && (stoneCtrl.door1 || stoneCtrl.door2)) {
-                        const simDrainMult = operationModeRef.current === 'PRODUKSI' ? 1 : 4.2;
+                        const simDrainMult = operationModeRef.current === 'PRODUKSI' ? 1 : 5.46;
                         const drainBatu = Math.min(prev.batu.actual, (45 + Math.random() * 30) * 0.1 * simDrainMult);
                         if (operationModeRef.current !== 'PRODUKSI') {
                           next.batu.actual = stepSimAggregateDown('batu', prev.batu.actual, drainBatu);
@@ -17900,80 +18929,143 @@ export default function App() {
                   }
                 }
 
-                if (pStateWh.phase === 'draining') {
+                const isSys2KumulWhJointDrain =
+                  whMode === 'SYSTEM_2' &&
+                  system2WeighingMethodRef.current === 'kumulatif' &&
+                  pStateWh.phase === 'draining' &&
+                  bStateWh.phase === 'draining';
+
+                if (isSys2KumulWhJointDrain) {
                   pStateWh.timer += 100;
+                  bStateWh.timer += 100;
+                  if (sys2CumulDumpPasirRatioRef.current === null) {
+                    const pCur = scalesRef.current.pasir.actual;
+                    const bCur = scalesRef.current.batu.actual;
+                    if (pCur > 0 && bCur > 0) {
+                      sys2CumulDumpPasirRatioRef.current = pCur / (pCur + bCur);
+                    }
+                  }
                   setGatePasirHopperOpenSync(true);
                   setGatePasir2HopperOpenSync(false);
-                  setScalesSync(prev => {
-                    const next = { ...prev, pasir: { ...prev.pasir } };
-                    const simDrainMult = operationModeRef.current === 'PRODUKSI' ? 1 : 4.2;
-                    const drainPasir = Math.min(prev.pasir.actual, (37.5 + Math.random() * 22.5) * 0.1 * simDrainMult);
-                    if (operationModeRef.current !== 'PRODUKSI') {
-                      next.pasir.actual = stepSimAggregateDown('pasir', prev.pasir.actual, drainPasir);
-                    }
-                    if (drainPasir > 0) {
-                      aggregateTransitQueueRef.current.push({ amount: drainPasir, ticksNeeded: 45 });
-                    }
-                    return next;
-                  });
-                  const minSmallClearP = autoMaterialCyclesRef.current.pasir.weightBeforeDump > EMPTY_THRESHOLD_PASIR || pStateWh.timer >= 1000;
-                  if (scalesRef.current.pasir.actual <= EMPTY_THRESHOLD_PASIR && minSmallClearP) {
-                    setGatePasirHopperOpenSync(false);
-                    setGatePasir2HopperOpenSync(false);
-                    if (operationModeRef.current !== 'PRODUKSI') {
-                      setScalesSync(prev => ({ ...prev, pasir: { ...prev.pasir, actual: 0 } }));
-                    }
-                    autoMaterialCyclesRef.current.pasir = finishMaterialDumping(autoMaterialCyclesRef.current.pasir);
-                    pStateWh.phase = 'waiting_door_closed';
-                    pStateWh.timer = 0;
-                  }
-                } else if (pStateWh.phase !== 'done' && pStateWh.phase !== 'waiting') {
-                  setGatePasirHopperOpenSync(false);
-                  setGatePasir2HopperOpenSync(false);
-                  if (!stepPostDumpWh('pasir', pStateWh, gatePasirHopperOpenRef.current || gatePasir2HopperOpenRef.current, scalesRef.current.pasir.actual)) {
-                    return;
-                  }
-                } else {
-                  setGatePasirHopperOpenSync(false);
-                  setGatePasir2HopperOpenSync(false);
-                }
-
-                if (bStateWh.phase === 'draining') {
-                  bStateWh.timer += 100;
                   setGateBatuHopperOpenSync(true);
                   setGateBatu2HopperOpenSync(false);
                   setScalesSync(prev => {
-                    const next = { ...prev, batu: { ...prev.batu } };
-                    const simDrainMult = operationModeRef.current === 'PRODUKSI' ? 1 : 4.2;
-                    const drainBatu = Math.min(prev.batu.actual, (45 + Math.random() * 30) * 0.1 * simDrainMult);
-                    if (operationModeRef.current !== 'PRODUKSI') {
-                      next.batu.actual = stepSimAggregateDown('batu', prev.batu.actual, drainBatu);
+                    const next = { ...prev, pasir: { ...prev.pasir }, batu: { ...prev.batu } };
+                    const totalNow = prev.pasir.actual + prev.batu.actual;
+                    const simDrainMult = operationModeRef.current === 'PRODUKSI' ? 1 : 5.46;
+                    const drainTotal = Math.min(totalNow, (45 + Math.random() * 25) * 0.1 * simDrainMult);
+                    const ratioP = sys2CumulDumpPasirRatioRef.current ?? (totalNow > 0 ? prev.pasir.actual / totalNow : 0.5);
+                    if (operationModeRef.current !== 'PRODUKSI' && totalNow > 0) {
+                      const drainP = prev.pasir.actual > 0 ? (prev.batu.actual > 0 ? drainTotal * ratioP : drainTotal) : 0;
+                      const drainB = prev.batu.actual > 0 ? (prev.pasir.actual > 0 ? drainTotal * (1 - ratioP) : drainTotal) : 0;
+                      next.pasir.actual = stepSimAggregateDown('pasir', prev.pasir.actual, drainP);
+                      next.batu.actual = stepSimAggregateDown('batu', prev.batu.actual, drainB);
                     }
-                    if (drainBatu > 0) {
-                      aggregateTransitQueueRef.current.push({ amount: drainBatu, ticksNeeded: 32 });
+                    if (drainTotal > 0) {
+                      aggregateTransitQueueRef.current.push({ amount: drainTotal, ticksNeeded: 38 });
                     }
                     return next;
                   });
-                  const minSmallClearB = autoMaterialCyclesRef.current.batu.weightBeforeDump > EMPTY_THRESHOLD_BATU || bStateWh.timer >= 1000;
-                  if (scalesRef.current.batu.actual <= EMPTY_THRESHOLD_BATU && minSmallClearB) {
+                  const combinedRemWh = scalesRef.current.pasir.actual + scalesRef.current.batu.actual;
+                  const combinedBeforeWh =
+                    autoMaterialCyclesRef.current.pasir.weightBeforeDump +
+                    autoMaterialCyclesRef.current.batu.weightBeforeDump;
+                  const minSmallClearJoint = combinedBeforeWh > EMPTY_THRESHOLD_PASIR || pStateWh.timer >= 1000;
+                  if (combinedRemWh <= EMPTY_THRESHOLD_PASIR && minSmallClearJoint) {
+                    setGatePasirHopperOpenSync(false);
+                    setGatePasir2HopperOpenSync(false);
                     setGateBatuHopperOpenSync(false);
                     setGateBatu2HopperOpenSync(false);
                     if (operationModeRef.current !== 'PRODUKSI') {
-                      setScalesSync(prev => ({ ...prev, batu: { ...prev.batu, actual: 0 } }));
+                      setScalesSync(prev => ({
+                        ...prev,
+                        pasir: { ...prev.pasir, actual: 0 },
+                        batu: { ...prev.batu, actual: 0 },
+                      }));
                     }
+                    autoMaterialCyclesRef.current.pasir = finishMaterialDumping(autoMaterialCyclesRef.current.pasir);
                     autoMaterialCyclesRef.current.batu = finishMaterialDumping(autoMaterialCyclesRef.current.batu);
+                    pStateWh.phase = 'waiting_door_closed';
+                    pStateWh.timer = 0;
                     bStateWh.phase = 'waiting_door_closed';
                     bStateWh.timer = 0;
                   }
-                } else if (bStateWh.phase !== 'done' && bStateWh.phase !== 'waiting') {
-                  setGateBatuHopperOpenSync(false);
-                  setGateBatu2HopperOpenSync(false);
-                  if (!stepPostDumpWh('batu', bStateWh, gateBatuHopperOpenRef.current || gateBatu2HopperOpenRef.current, scalesRef.current.batu.actual)) {
-                    return;
-                  }
                 } else {
-                  setGateBatuHopperOpenSync(false);
-                  setGateBatu2HopperOpenSync(false);
+                  if (pStateWh.phase === 'draining') {
+                    pStateWh.timer += 100;
+                    setGatePasirHopperOpenSync(true);
+                    setGatePasir2HopperOpenSync(false);
+                    setScalesSync(prev => {
+                      const next = { ...prev, pasir: { ...prev.pasir } };
+                      const simDrainMult = operationModeRef.current === 'PRODUKSI' ? 1 : 5.46;
+                      const drainPasir = Math.min(prev.pasir.actual, (37.5 + Math.random() * 22.5) * 0.1 * simDrainMult);
+                      if (operationModeRef.current !== 'PRODUKSI') {
+                        next.pasir.actual = stepSimAggregateDown('pasir', prev.pasir.actual, drainPasir);
+                      }
+                      if (drainPasir > 0) {
+                        aggregateTransitQueueRef.current.push({ amount: drainPasir, ticksNeeded: 45 });
+                      }
+                      return next;
+                    });
+                    const minSmallClearP = autoMaterialCyclesRef.current.pasir.weightBeforeDump > EMPTY_THRESHOLD_PASIR || pStateWh.timer >= 1000;
+                    if (scalesRef.current.pasir.actual <= EMPTY_THRESHOLD_PASIR && minSmallClearP) {
+                      setGatePasirHopperOpenSync(false);
+                      setGatePasir2HopperOpenSync(false);
+                      if (operationModeRef.current !== 'PRODUKSI') {
+                        setScalesSync(prev => ({ ...prev, pasir: { ...prev.pasir, actual: 0 } }));
+                      }
+                      autoMaterialCyclesRef.current.pasir = finishMaterialDumping(autoMaterialCyclesRef.current.pasir);
+                      pStateWh.phase = 'waiting_door_closed';
+                      pStateWh.timer = 0;
+                    }
+                  } else if (pStateWh.phase !== 'done' && pStateWh.phase !== 'waiting') {
+                    setGatePasirHopperOpenSync(false);
+                    setGatePasir2HopperOpenSync(false);
+                    if (!stepPostDumpWh('pasir', pStateWh, gatePasirHopperOpenRef.current || gatePasir2HopperOpenRef.current, scalesRef.current.pasir.actual)) {
+                      return;
+                    }
+                  } else {
+                    setGatePasirHopperOpenSync(false);
+                    setGatePasir2HopperOpenSync(false);
+                  }
+
+                  if (bStateWh.phase === 'draining') {
+                    bStateWh.timer += 100;
+                    setGateBatuHopperOpenSync(true);
+                    setGateBatu2HopperOpenSync(false);
+                    setScalesSync(prev => {
+                      const next = { ...prev, batu: { ...prev.batu } };
+                      const simDrainMult = operationModeRef.current === 'PRODUKSI' ? 1 : 5.46;
+                      const drainBatu = Math.min(prev.batu.actual, (45 + Math.random() * 30) * 0.1 * simDrainMult);
+                      if (operationModeRef.current !== 'PRODUKSI') {
+                        next.batu.actual = stepSimAggregateDown('batu', prev.batu.actual, drainBatu);
+                      }
+                      if (drainBatu > 0) {
+                        aggregateTransitQueueRef.current.push({ amount: drainBatu, ticksNeeded: 32 });
+                      }
+                      return next;
+                    });
+                    const minSmallClearB = autoMaterialCyclesRef.current.batu.weightBeforeDump > EMPTY_THRESHOLD_BATU || bStateWh.timer >= 1000;
+                    if (scalesRef.current.batu.actual <= EMPTY_THRESHOLD_BATU && minSmallClearB) {
+                      setGateBatuHopperOpenSync(false);
+                      setGateBatu2HopperOpenSync(false);
+                      if (operationModeRef.current !== 'PRODUKSI') {
+                        setScalesSync(prev => ({ ...prev, batu: { ...prev.batu, actual: 0 } }));
+                      }
+                      autoMaterialCyclesRef.current.batu = finishMaterialDumping(autoMaterialCyclesRef.current.batu);
+                      bStateWh.phase = 'waiting_door_closed';
+                      bStateWh.timer = 0;
+                    }
+                  } else if (bStateWh.phase !== 'done' && bStateWh.phase !== 'waiting') {
+                    setGateBatuHopperOpenSync(false);
+                    setGateBatu2HopperOpenSync(false);
+                    if (!stepPostDumpWh('batu', bStateWh, gateBatuHopperOpenRef.current || gateBatu2HopperOpenRef.current, scalesRef.current.batu.actual)) {
+                      return;
+                    }
+                  } else {
+                    setGateBatuHopperOpenSync(false);
+                    setGateBatu2HopperOpenSync(false);
+                  }
                 }
 
                 // Khusus SYSTEM 2: saat sisa material <= 300 kg -> Vibrator ON 3s / OFF 1s berulang sampai 0 kg
@@ -18243,7 +19335,7 @@ export default function App() {
               setWaitingHopperGateOpenSync(true);
 
               // Drain material into twin shaft mixer
-              const dischargeRate = operationModeRef.current === 'PRODUKSI' ? (14 + Math.random() * 8) : (88.2 + Math.random() * 50.4); // +40% simulasi dumping agregat
+              const dischargeRate = operationModeRef.current === 'PRODUKSI' ? (14 + Math.random() * 8) : (114.66 + Math.random() * 65.52); // +30% simulasi dumping agregat
               const currentHWeight = waitingHopperWeightRef.current;
               const nextHWeight = Math.max(0, currentHWeight - dischargeRate);
               setWaitingHopperWeightSync(nextHWeight);
@@ -18428,6 +19520,7 @@ export default function App() {
 
             const activePlan = multiStageRef.current;
             const activeMode = batchingPlantModeRef.current;
+            const isSys2Kumul = activeMode === 'SYSTEM_2' && system2WeighingMethodRef.current === 'kumulatif';
             const pCycleNow = autoMaterialCyclesRef.current.pasir;
             const bCycleNow = autoMaterialCyclesRef.current.batu;
 
@@ -18444,6 +19537,11 @@ export default function App() {
               bCycleNow.status === 'WAITING_SCALE_ZERO' ||
               bCycleNow.status === 'CHECKING_REMAINING_TARGET';
 
+            // Khusus SYSTEM 2 KUMULATIF: jika tahap aktif menimbang Pasir + Batu dalam 1 hopper,
+            // tahan pembukaan pintu dump sampai KEDUA material pada tahap ini tuntas ditimbang.
+            const isSys2KumulWaitBoth =
+              isSys2Kumul && (pCycleNow.status === 'WEIGHING' || bCycleNow.status === 'WEIGHING');
+
             // Pada System 1: Batu tetap ditahan jika Pasir masih punya tahap timbang berikutnya setelah pass ini
             const pasirWillFinishThisPass =
               pCycleNow.status === 'COMPLETED' ||
@@ -18452,8 +19550,11 @@ export default function App() {
                 pCycleNow.remainingTarget <= pCycleNow.scaleCapacity);
 
             const allowPasirDischarge =
-              pasirEligibleForPass && (!activePlan || shouldDischargeMaterialInStage('pasir', activePlan, activeMode));
+              !isSys2KumulWaitBoth &&
+              pasirEligibleForPass &&
+              (!activePlan || shouldDischargeMaterialInStage('pasir', activePlan, activeMode));
             const allowBatuDischarge =
+              !isSys2KumulWaitBoth &&
               batuEligibleForPass &&
               (activeMode !== 'SYSTEM_1' || pasirWillFinishThisPass) &&
               (!activePlan || shouldDischargeMaterialInStage('batu', activePlan, activeMode));
@@ -18587,6 +19688,152 @@ export default function App() {
                   hState.timer = 0;
                 }
               } else if (hState.phase === 'checking_remaining') {
+                if (isSys2Kumul) {
+                  const otherState = mat === 'pasir' ? bState : pState;
+                  if (
+                    otherState.phase === 'opening' ||
+                    otherState.phase === 'draining' ||
+                    otherState.phase === 'waiting_door_closed' ||
+                    otherState.phase === 'waiting_scale_zero'
+                  ) {
+                    return;
+                  }
+                  const capAgg = getSystem2AggregateCapacity(scaleCapacitiesRef.current);
+                  const cumulRes = advanceSystem2CumulativeCyclesAfterDump(
+                    {
+                      pasir: autoMaterialCyclesRef.current.pasir,
+                      batu: autoMaterialCyclesRef.current.batu,
+                    },
+                    {
+                      pasir: passDumpedRef.current.pasir,
+                      batu: passDumpedRef.current.batu,
+                    },
+                    capAgg,
+                    plcHealth.ok
+                  );
+                  autoMaterialCyclesRef.current.pasir = cumulRes.pasir;
+                  autoMaterialCyclesRef.current.batu = cumulRes.batu;
+                  if (cumulRes.errorReason) {
+                    cycleSafetyError = cumulRes.errorReason;
+                    return;
+                  }
+                  accumPasir1Ref.current += cumulRes.dumpedPasir1;
+                  accumPasir2Ref.current += cumulRes.dumpedPasir2;
+                  accumBatu1Ref.current += cumulRes.dumpedBatu1;
+                  accumBatu2Ref.current += cumulRes.dumpedBatu2;
+                  actualPasir1Ref.current = 0;
+                  actualPasir2Ref.current = 0;
+                  actualBatu1Ref.current = 0;
+                  actualBatu2Ref.current = 0;
+                  sys2CumulPasirBaseKgRef.current = 0;
+                  sys2CumulDumpPasirRatioRef.current = null;
+                  if (multiStageRef.current) {
+                    multiStageRef.current.pasir.dischargedTotal = cumulRes.pasir.accumulatedDumped;
+                    multiStageRef.current.pasir.dischargedSub1 = cumulRes.pasir.accumulatedSub1;
+                    multiStageRef.current.pasir.dischargedSub2 = cumulRes.pasir.accumulatedSub2;
+                    multiStageRef.current.batu.dischargedTotal = cumulRes.batu.accumulatedDumped;
+                    multiStageRef.current.batu.dischargedSub1 = cumulRes.batu.accumulatedSub1;
+                    multiStageRef.current.batu.dischargedSub2 = cumulRes.batu.accumulatedSub2;
+                  }
+                  syncMultiStageFromCycles(autoMaterialCyclesRef.current, activeMode, 'kumulatif');
+
+                  if (sandCompletedElapsedSecRef.current === null && sandDischargeStartedRef.current) {
+                    sandCompletedElapsedSecRef.current = elapsedSec;
+                  }
+                  if (cumulRes.pasir.status === 'COMPLETED' && sandAllCompletedElapsedSecRef.current === null) {
+                    sandAllCompletedElapsedSecRef.current = elapsedSec;
+                  }
+
+                  const isProdNow = operationModeRef.current === 'PRODUKSI';
+                  const applyCumulNextMat = (
+                    m: 'pasir' | 'batu',
+                    cNext: MaterialCycleState,
+                    st: { phase: string; timer: number }
+                  ) => {
+                    passDumpedRef.current[m] = false;
+                    if (cNext.status === 'WEIGHING') {
+                      nextScales[m] = {
+                        ...nextScales[m],
+                        actual: isProdNow ? nextScales[m].actual : 0,
+                        target: cNext.currentStageTarget,
+                        isActive: true,
+                        isComplete: false,
+                      };
+                      if (m === 'pasir') {
+                        pasirWeighedRef.current = false;
+                        resetFastFeedTrackers(['pasir1', 'pasir2']);
+                        weighingJogStatesRef.current.pasir1 = { phase: cNext.currentStageSub1Target <= 0 ? 'done' : 'fast', timer: 0, pulseCount: 0 };
+                        weighingJogStatesRef.current.pasir2 = { phase: cNext.currentStageSub2Target <= 0 ? 'done' : 'fast', timer: 0, pulseCount: 0 };
+                      } else {
+                        batuWeighedRef.current = false;
+                        resetFastFeedTrackers(['batu1', 'batu2']);
+                        weighingJogStatesRef.current.batu1 = { phase: cNext.currentStageSub1Target <= 0 ? 'done' : 'fast', timer: 0, pulseCount: 0 };
+                        weighingJogStatesRef.current.batu2 = { phase: cNext.currentStageSub2Target <= 0 ? 'done' : 'fast', timer: 0, pulseCount: 0 };
+                      }
+                      st.phase = 'waiting';
+                      st.timer = 0;
+                    } else if (cNext.status === 'IDLE' && cNext.totalTarget > 0) {
+                      nextScales[m] = {
+                        ...nextScales[m],
+                        actual: isProdNow ? nextScales[m].actual : 0,
+                        target: 0,
+                        isActive: false,
+                        isComplete: true,
+                      };
+                      if (m === 'pasir') {
+                        pasirWeighedRef.current = true;
+                        weighingJogStatesRef.current.pasir1 = { phase: 'done', timer: 0, pulseCount: 0 };
+                        weighingJogStatesRef.current.pasir2 = { phase: 'done', timer: 0, pulseCount: 0 };
+                      } else {
+                        batuWeighedRef.current = true;
+                        weighingJogStatesRef.current.batu1 = { phase: 'done', timer: 0, pulseCount: 0 };
+                        weighingJogStatesRef.current.batu2 = { phase: 'done', timer: 0, pulseCount: 0 };
+                      }
+                      st.phase = 'waiting';
+                      st.timer = 0;
+                    } else {
+                      nextScales[m] = {
+                        ...nextScales[m],
+                        actual: isProdNow ? nextScales[m].actual : 0,
+                        target: 0,
+                        isActive: false,
+                        isComplete: true,
+                      };
+                      if (m === 'pasir') {
+                        pasirWeighedRef.current = true;
+                        weighingJogStatesRef.current.pasir1 = { phase: 'done', timer: 0, pulseCount: 0 };
+                        weighingJogStatesRef.current.pasir2 = { phase: 'done', timer: 0, pulseCount: 0 };
+                      } else {
+                        batuWeighedRef.current = true;
+                        weighingJogStatesRef.current.batu1 = { phase: 'done', timer: 0, pulseCount: 0 };
+                        weighingJogStatesRef.current.batu2 = { phase: 'done', timer: 0, pulseCount: 0 };
+                      }
+                      st.phase = 'done';
+                      st.timer = 0;
+                    }
+                  };
+
+                  applyCumulNextMat('pasir', cumulRes.pasir, pState);
+                  applyCumulNextMat('batu', cumulRes.batu, bState);
+
+                  const hasNextStageKumul =
+                    cumulRes.pasir.status === 'WEIGHING' || cumulRes.batu.status === 'WEIGHING';
+                  if (hasNextStageKumul) {
+                    weighingActiveRef.current = true;
+                    setIsWeighingActive(true);
+                  }
+
+                  setRelayLogs(l => [{
+                    id: `EVAL-KUMUL-${Math.random().toString(36).substring(7).toUpperCase()}`,
+                    timestamp: new Date(),
+                    message: !hasNextStageKumul
+                      ? `[KUMULATIF] AGGREGATE SELESAI TOTAL (Pasir ${cumulRes.pasir.accumulatedDumped.toFixed(0)}/${cumulRes.pasir.totalTarget.toFixed(0)} kg, Batu ${cumulRes.batu.accumulatedDumped.toFixed(0)}/${cumulRes.batu.totalTarget.toFixed(0)} kg).`
+                      : `[KUMULATIF] Tahap selesai -> lanjut timbang Pasir: ${cumulRes.pasir.currentStageTarget.toFixed(0)} kg + Batu: ${cumulRes.batu.currentStageTarget.toFixed(0)} kg (Cap Aggregate ${capAgg} kg).`,
+                    type: !hasNextStageKumul ? 'done' : 'info'
+                  }, ...l]);
+                  return;
+                }
+
                 const prevC = autoMaterialCyclesRef.current[mat];
                 const nextC = evaluateRemainingTarget(prevC, plcHealth.ok);
                 autoMaterialCyclesRef.current[mat] = nextC;
@@ -18773,6 +20020,7 @@ export default function App() {
                 }
               }
             }
+            let sys2KumulJointDrainHandled = false;
             if (!cycleSafetyError && pState.phase === 'opening') {
               setGatePasirHopperOpenSync(true);
               setGatePasir2HopperOpenSync(false);
@@ -18787,7 +20035,7 @@ export default function App() {
               if (batchingPlantMode === 'SYSTEM_1') {
                 let ctrl = stepSystem1DoorController('pasir', nextScales.pasir.actual, nextScales.pasir.target);
                 if (!ctrl.isDone && (ctrl.door1 || ctrl.door2)) {
-                  const drain = (50.4 + Math.random() * 25.2) * 0.1; // +40% simulasi dumping pasir
+                  const drain = (65.52 + Math.random() * 32.76) * 0.1; // +30% simulasi dumping pasir
                   let pDrained = 0;
                   if (operationModeRef.current !== 'PRODUKSI') {
                     const nextVal = stepSimAggregateDown('pasir', prev.pasir.actual, drain);
@@ -18818,8 +20066,54 @@ export default function App() {
                   pState.phase = 'waiting_door_closed';
                   pState.timer = 0;
                 }
+              } else if (isSys2Kumul && bState.phase === 'draining') {
+                // SYSTEM 2 KUMULATIF: Pasir & Batu di-dump bersamaan dari 1 hopper aggregate hingga total 0 kg
+                sys2KumulJointDrainHandled = true;
+                bState.timer += 100;
+                if (sys2CumulDumpPasirRatioRef.current === null) {
+                  const totCur = prev.pasir.actual + prev.batu.actual;
+                  if (totCur > 0 && prev.pasir.actual > 0 && prev.batu.actual > 0) {
+                    sys2CumulDumpPasirRatioRef.current = prev.pasir.actual / totCur;
+                  }
+                }
+                const prevTotal = prev.pasir.actual + prev.batu.actual;
+                const drainTotal = (75 + Math.random() * 35) * 0.1;
+                const ratioP = sys2CumulDumpPasirRatioRef.current ?? (prevTotal > 0 ? prev.pasir.actual / prevTotal : 0.5);
+                let jointDrained = 0;
+                if (operationModeRef.current !== 'PRODUKSI') {
+                  const drainP = prev.pasir.actual > 0 ? (prev.batu.actual > 0 ? drainTotal * ratioP : drainTotal) : 0;
+                  const drainB = prev.batu.actual > 0 ? (prev.pasir.actual > 0 ? drainTotal * (1 - ratioP) : drainTotal) : 0;
+                  nextScales.pasir.actual = stepSimAggregateDown('pasir', prev.pasir.actual, drainP);
+                  nextScales.batu.actual = stepSimAggregateDown('batu', prev.batu.actual, drainB);
+                  jointDrained = Math.max(0, prevTotal - (nextScales.pasir.actual + nextScales.batu.actual));
+                } else {
+                  jointDrained = Math.max(0, prevTotal - (nextScales.pasir.actual + nextScales.batu.actual));
+                }
+                if (jointDrained > 0) {
+                  aggregateTransitQueueRef.current.push({ amount: jointDrained, ticksNeeded: 38 });
+                }
+                setGatePasirHopperOpenSync(true);
+                setGatePasir2HopperOpenSync(false);
+                setGateBatuHopperOpenSync(true);
+                setGateBatu2HopperOpenSync(false);
+                if (nextScales.pasir.actual + nextScales.batu.actual <= EMPTY_THRESHOLD_PASIR) {
+                  if (operationModeRef.current !== 'PRODUKSI') {
+                    nextScales.pasir.actual = 0;
+                    nextScales.batu.actual = 0;
+                  }
+                  setGatePasirHopperOpenSync(false);
+                  setGatePasir2HopperOpenSync(false);
+                  setGateBatuHopperOpenSync(false);
+                  setGateBatu2HopperOpenSync(false);
+                  autoMaterialCyclesRef.current.pasir = finishMaterialDumping(autoMaterialCyclesRef.current.pasir);
+                  autoMaterialCyclesRef.current.batu = finishMaterialDumping(autoMaterialCyclesRef.current.batu);
+                  pState.phase = 'waiting_door_closed';
+                  pState.timer = 0;
+                  bState.phase = 'waiting_door_closed';
+                  bState.timer = 0;
+                }
               } else {
-                const drain = (50.4 + Math.random() * 25.2) * 0.1; // +40% simulasi dumping pasir
+                const drain = (65.52 + Math.random() * 32.76) * 0.1; // +30% simulasi dumping pasir
                 let pDrained = 0;
                 if (operationModeRef.current !== 'PRODUKSI') {
                   const nextVal = stepSimAggregateDown('pasir', prev.pasir.actual, drain);
@@ -19040,9 +20334,10 @@ export default function App() {
             // 4. BATU / KRIS (M4) Logic with Anti-Double-Dump & Door/Zero Gates
             if (bState.phase === 'waiting') {
               const sandFinishedForBatu =
+                isSys2Kumul ||
                 (activeMode !== 'SYSTEM_1' && activeMode !== 'SYSTEM_2') ||
                 (autoMaterialCyclesRef.current.pasir.status === 'COMPLETED' && pState.phase === 'done');
-              if (allowBatuDischarge && sandFinishedForBatu && (isTriggered('batu') || nextScales.pasir.target === 0) && conveyorBottomPhaseRef.current === 'TRANSFER') {
+              if (allowBatuDischarge && sandFinishedForBatu && (isSys2Kumul || isTriggered('batu') || nextScales.pasir.target === 0) && conveyorBottomPhaseRef.current === 'TRANSFER') {
                 if (autoMaterialCyclesRef.current.batu.status === 'WEIGHT_REACHED' && nextScales.batu.actual > autoMaterialCyclesRef.current.batu.weightBeforeDump) {
                   autoMaterialCyclesRef.current.batu = {
                     ...autoMaterialCyclesRef.current.batu,
@@ -19055,6 +20350,9 @@ export default function App() {
                   cycleSafetyError = startedBatu.errorReason || 'Gagal memulai dumping BATU.';
                 } else if (startedBatu.status === 'DUMPING') {
                   passDumpedRef.current.batu = true;
+                  if (isSys2Kumul && sys2CumulDumpPasirRatioRef.current === null && nextScales.pasir.actual > 0 && nextScales.batu.actual > 0) {
+                    sys2CumulDumpPasirRatioRef.current = nextScales.pasir.actual / (nextScales.pasir.actual + nextScales.batu.actual);
+                  }
                   if (batchingPlantMode === 'SYSTEM_1') {
                     system1DoorTrackersRef.current.batu = createInitialSystem1Tracker();
                     bState.phase = 'draining';
@@ -19066,7 +20364,7 @@ export default function App() {
                 }
               }
             }
-            if (!cycleSafetyError && bState.phase === 'opening') {
+            if (!sys2KumulJointDrainHandled && !cycleSafetyError && bState.phase === 'opening') {
               setGateBatuHopperOpenSync(true);
               setGateBatu2HopperOpenSync(false);
               bState.timer += 100;
@@ -19074,12 +20372,12 @@ export default function App() {
                 bState.phase = 'draining';
                 bState.timer = 0;
               }
-            } else if (!cycleSafetyError && bState.phase === 'draining') {
+            } else if (!sys2KumulJointDrainHandled && !cycleSafetyError && bState.phase === 'draining') {
               bState.timer += 100;
               if (batchingPlantMode === 'SYSTEM_1') {
                 let ctrl = stepSystem1DoorController('batu', nextScales.batu.actual, nextScales.batu.target);
                 if (!ctrl.isDone && (ctrl.door1 || ctrl.door2)) {
-                  const drain = (63 + Math.random() * 25.2) * 0.1; // +40% simulasi dumping batu
+                  const drain = (81.9 + Math.random() * 32.76) * 0.1; // +30% simulasi dumping batu
                   let bDrained = 0;
                   if (operationModeRef.current !== 'PRODUKSI') {
                     const nextVal = stepSimAggregateDown('batu', prev.batu.actual, drain);
@@ -19111,7 +20409,7 @@ export default function App() {
                   bState.timer = 0;
                 }
               } else {
-                const drain = (63 + Math.random() * 25.2) * 0.1; // +40% simulasi dumping batu
+                const drain = (81.9 + Math.random() * 32.76) * 0.1; // +30% simulasi dumping batu
                 let bDrained = 0;
                 if (operationModeRef.current !== 'PRODUKSI') {
                   const nextVal = stepSimAggregateDown('batu', prev.batu.actual, drain);
@@ -19138,7 +20436,7 @@ export default function App() {
                   bState.timer = 0;
                 }
               }
-            } else if (!cycleSafetyError && (bState.phase === 'waiting_door_closed' || bState.phase === 'waiting_scale_zero' || bState.phase === 'checking_remaining')) {
+            } else if (!sys2KumulJointDrainHandled && !cycleSafetyError && (bState.phase === 'waiting_door_closed' || bState.phase === 'waiting_scale_zero' || bState.phase === 'checking_remaining')) {
               setGateBatuHopperOpenSync(false);
               setGateBatu2HopperOpenSync(false);
               stepAggPostDump(
@@ -19474,12 +20772,13 @@ export default function App() {
                     return Math.max(minAllowed, Math.min(maxAllowed, Math.round(rawTarget)));
                   };
 
-                  const corrP1 = calcCorrected(baseFull.pasir1, orderTot.pasir1, accumPasir1Ref.current, plannedAccumTargetsRef.current.pasir1);
-                  const corrP2 = calcCorrected(baseFull.pasir2, orderTot.pasir2, accumPasir2Ref.current, plannedAccumTargetsRef.current.pasir2);
-                  const corrB1 = calcCorrected(baseFull.batu1, orderTot.batu1, accumBatu1Ref.current, plannedAccumTargetsRef.current.batu1);
-                  const corrB2 = calcCorrected(baseFull.batu2, orderTot.batu2, accumBatu2Ref.current, plannedAccumTargetsRef.current.batu2);
-                  const corrS = calcCorrected(baseFull.semen, orderTot.semen, accumSemenRef.current, plannedAccumTargetsRef.current.semen);
-                  const corrA = calcCorrected(baseFull.air, orderTot.air, accumAirRef.current, plannedAccumTargetsRef.current.air);
+                  const isSimNoAutoCancel = operationModeRef.current === 'SIMULASI';
+                  const corrP1 = isSimNoAutoCancel ? baseFull.pasir1 : calcCorrected(baseFull.pasir1, orderTot.pasir1, accumPasir1Ref.current, plannedAccumTargetsRef.current.pasir1);
+                  const corrP2 = isSimNoAutoCancel ? baseFull.pasir2 : calcCorrected(baseFull.pasir2, orderTot.pasir2, accumPasir2Ref.current, plannedAccumTargetsRef.current.pasir2);
+                  const corrB1 = isSimNoAutoCancel ? baseFull.batu1 : calcCorrected(baseFull.batu1, orderTot.batu1, accumBatu1Ref.current, plannedAccumTargetsRef.current.batu1);
+                  const corrB2 = isSimNoAutoCancel ? baseFull.batu2 : calcCorrected(baseFull.batu2, orderTot.batu2, accumBatu2Ref.current, plannedAccumTargetsRef.current.batu2);
+                  const corrS = isSimNoAutoCancel ? baseFull.semen : calcCorrected(baseFull.semen, orderTot.semen, accumSemenRef.current, plannedAccumTargetsRef.current.semen);
+                  const corrA = isSimNoAutoCancel ? baseFull.air : calcCorrected(baseFull.air, orderTot.air, accumAirRef.current, plannedAccumTargetsRef.current.air);
 
                   const nextFullTargets = {
                     pasir: corrP1 + corrP2,
@@ -19521,7 +20820,9 @@ export default function App() {
                   );
                   setBatchQueue([...batchQueueRef.current]);
 
-                  const nextBatchPlan = createMultiStagePlan(nextFullTargets, scaleCapacitiesRef.current, batchingPlantModeRef.current);
+                  sys2CumulPasirBaseKgRef.current = 0;
+                  sys2CumulDumpPasirRatioRef.current = null;
+                  const nextBatchPlan = createMultiStagePlan(nextFullTargets, scaleCapacitiesRef.current, batchingPlantModeRef.current, system2WeighingMethodRef.current);
                   setMultiStageSync(nextBatchPlan);
                   autoMaterialCyclesRef.current = initAutoMaterialCycles(
                     nextFullTargets,
@@ -20240,12 +21541,42 @@ export default function App() {
         batu2: Math.round((physicalTotals.batu2 + topupJmf.batu2) * 10) / 10,
       };
 
-      const finalActP1 = Math.round((totalActP1 + topupJmf.pasir1) * 10) / 10;
-      const finalActP2 = Math.round((totalActP2 + topupJmf.pasir2) * 10) / 10;
-      const finalActB1 = Math.round((totalActB1 + topupJmf.batu1) * 10) / 10;
-      const finalActB2 = Math.round((totalActB2 + topupJmf.batu2) * 10) / 10;
-      const finalActSemen = Math.round((totalActSemen + topupJmf.semen) * 10) / 10;
-      const finalActAir = Math.round((totalActAir + topupJmf.air) * 10) / 10;
+      let finalActP1 = Math.round((totalActP1 + topupJmf.pasir1) * 10) / 10;
+      let finalActP2 = Math.round((totalActP2 + topupJmf.pasir2) * 10) / 10;
+      let finalActB1 = Math.round((totalActB1 + topupJmf.batu1) * 10) / 10;
+      let finalActB2 = Math.round((totalActB2 + topupJmf.batu2) * 10) / 10;
+      let finalActSemen = Math.round((totalActSemen + topupJmf.semen) * 10) / 10;
+      let finalActAir = Math.round((totalActAir + topupJmf.air) * 10) / 10;
+
+      if (operationModeRef.current === 'SIMULASI') {
+        const simEnforcedSemi = enforceSimOrderDeviation(
+          {
+            pasir1: fullTotals.pasir1,
+            pasir2: fullTotals.pasir2,
+            batu1: fullTotals.batu1,
+            batu2: fullTotals.batu2,
+            semen: fullTotals.semen,
+            air: fullTotals.air,
+          },
+          {
+            pasir1: finalActP1,
+            pasir2: finalActP2,
+            batu1: finalActB1,
+            batu2: finalActB2,
+            semen: finalActSemen,
+            air: finalActAir,
+          },
+          simOrderDeviationRef.current,
+          lastSimOrderDevRef.current
+        );
+        finalActP1 = simEnforcedSemi.actuals.pasir1;
+        finalActP2 = simEnforcedSemi.actuals.pasir2;
+        finalActB1 = simEnforcedSemi.actuals.batu1;
+        finalActB2 = simEnforcedSemi.actuals.batu2;
+        finalActSemen = simEnforcedSemi.actuals.semen;
+        finalActAir = simEnforcedSemi.actuals.air;
+        lastSimOrderDevRef.current = simEnforcedSemi.recordedDevs;
+      }
 
       activeTopupVolumeRef.current = 0;
       setActiveTopupVolume(0);
@@ -20282,8 +21613,8 @@ export default function App() {
         slump: activeSlump,
         siloSemen: activeSiloSemen,
         mixingTime: activeMixingTime,
-        pelanggan: activePelangganRef.current,
-        lokasi: activeLokasiRef.current,
+        pelanggan: activeBatchMetaRef.current ? activeBatchMetaRef.current.pelanggan : activePelangganRef.current,
+        lokasi: activeBatchMetaRef.current ? activeBatchMetaRef.current.lokasi : activeLokasiRef.current,
         noKendaraan: activeNoKendaraanRef.current,
         sopir: activeSopirRef.current,
         productionMode: 'SEMI_AUTO',
@@ -20294,7 +21625,35 @@ export default function App() {
         quarryPasir2: quarryPasir2Ref.current,
         quarryBatu1: quarryBatu1Ref.current,
         quarryBatu2: quarryBatu2Ref.current,
+        ...(activeTicketingOrderRef.current
+          ? {
+              ticketingDispatchId: activeTicketingOrderRef.current.dispatchId,
+              ticketingJalurId: activeTicketingOrderRef.current.jalurId,
+              ticketingNamaJalur: activeTicketingOrderRef.current.namaJalur,
+            }
+          : activeBatchMetaRef.current?.jalurId
+          ? {
+              ticketingDispatchId: activeBatchMetaRef.current.dispatchId,
+              ticketingJalurId: activeBatchMetaRef.current.jalurId,
+              ticketingNamaJalur: activeBatchMetaRef.current.namaJalur,
+            }
+          : {}),
       };
+      const completedDispatchId =
+        activeTicketingOrderRef.current?.dispatchId || activeBatchMetaRef.current?.dispatchId || '';
+      const completedJalurId =
+        activeTicketingOrderRef.current?.jalurId || activeBatchMetaRef.current?.jalurId || '';
+      if (completedDispatchId) {
+        notifyHmiTicketingDispatchStatus({
+          dispatchId: completedDispatchId,
+          jalurId: completedJalurId,
+          status: 'COMPLETED',
+          volume: totalVolumeProduksi,
+        });
+      }
+      activeTicketingOrderRef.current = null;
+      activeBatchMetaRef.current = null;
+      reportHmiActiveBatchToBridge(null);
 
       setLogs(prev => [semiLog, ...prev].slice(0, 200));
       triggerBatchPrintout(semiLog);
@@ -20375,15 +21734,18 @@ export default function App() {
     } else {
       // Aturan khusus Mode Manual pada porsi mixing nyata (physicalManualVol):
       // Pasir 2 & Batu 2 otomatis terisi sesuai spek (±20 kg), sisanya masuk semua ke Pasir 1 & Batu 1.
+      const manualAggStep = operationModeRef.current === 'SIMULASI' ? AGGREGATE_SCALE_STEP_KG : 1;
       const pasirSplit = allocateManualAggregateSplit(
         totalDumpedPasir,
         manualOrderTargets.pasir1,
-        manualOrderTargets.pasir2
+        manualOrderTargets.pasir2,
+        manualAggStep
       );
       const batuSplit = allocateManualAggregateSplit(
         totalDumpedBatu,
         manualOrderTargets.batu1,
-        manualOrderTargets.batu2
+        manualOrderTargets.batu2,
+        manualAggStep
       );
       baseActP1 = pasirSplit.actual1;
       baseActP2 = pasirSplit.actual2;
@@ -20400,10 +21762,11 @@ export default function App() {
     const targetBatu1 = Math.round((manualOrderTargets.batu1 + manualTopupJmf.batu1) * 10) / 10;
     const targetBatu2 = Math.round((manualOrderTargets.batu2 + manualTopupJmf.batu2) * 10) / 10;
 
-    const actP1 = Math.round((baseActP1 + manualTopupJmf.pasir1) * 10) / 10;
-    const actP2 = Math.round((baseActP2 + manualTopupJmf.pasir2) * 10) / 10;
-    const actB1 = Math.round((baseActB1 + manualTopupJmf.batu1) * 10) / 10;
-    const actB2 = Math.round((baseActB2 + manualTopupJmf.batu2) * 10) / 10;
+    const isSimManualLog5 = operationModeRef.current === 'SIMULASI';
+    const actP1 = isSimManualLog5 ? snapAggregateWeightKg(baseActP1 + manualTopupJmf.pasir1) : Math.round((baseActP1 + manualTopupJmf.pasir1) * 10) / 10;
+    const actP2 = isSimManualLog5 ? snapAggregateWeightKg(baseActP2 + manualTopupJmf.pasir2) : Math.round((baseActP2 + manualTopupJmf.pasir2) * 10) / 10;
+    const actB1 = isSimManualLog5 ? snapAggregateWeightKg(baseActB1 + manualTopupJmf.batu1) : Math.round((baseActB1 + manualTopupJmf.batu1) * 10) / 10;
+    const actB2 = isSimManualLog5 ? snapAggregateWeightKg(baseActB2 + manualTopupJmf.batu2) : Math.round((baseActB2 + manualTopupJmf.batu2) * 10) / 10;
     const actSemen = Math.round((totalDumpedSemen + manualTopupJmf.semen) * 10) / 10;
     const actAir = Math.round((totalDumpedAir + manualTopupJmf.air) * 10) / 10;
 
@@ -20450,8 +21813,8 @@ export default function App() {
       slump: activeSlump,
       siloSemen: activeSiloSemen,
       mixingTime: activeMixingTime,
-      pelanggan: activePelangganRef.current,
-      lokasi: activeLokasiRef.current,
+      pelanggan: activeBatchMetaRef.current ? activeBatchMetaRef.current.pelanggan : activePelangganRef.current,
+      lokasi: activeBatchMetaRef.current ? activeBatchMetaRef.current.lokasi : activeLokasiRef.current,
       noKendaraan: activeNoKendaraanRef.current,
       sopir: activeSopirRef.current,
       productionMode: 'MANUAL',
@@ -20461,8 +21824,36 @@ export default function App() {
       quarryPasir1: quarryPasir1Ref.current,
       quarryPasir2: quarryPasir2Ref.current,
       quarryBatu1: quarryBatu1Ref.current,
-      quarryBatu2: quarryBatu2Ref.current
+      quarryBatu2: quarryBatu2Ref.current,
+      ...(activeTicketingOrderRef.current
+        ? {
+            ticketingDispatchId: activeTicketingOrderRef.current.dispatchId,
+            ticketingJalurId: activeTicketingOrderRef.current.jalurId,
+            ticketingNamaJalur: activeTicketingOrderRef.current.namaJalur,
+          }
+        : activeBatchMetaRef.current?.jalurId
+        ? {
+            ticketingDispatchId: activeBatchMetaRef.current.dispatchId,
+            ticketingJalurId: activeBatchMetaRef.current.jalurId,
+            ticketingNamaJalur: activeBatchMetaRef.current.namaJalur,
+          }
+        : {}),
     };
+    const completedDispatchId =
+      activeTicketingOrderRef.current?.dispatchId || activeBatchMetaRef.current?.dispatchId || '';
+    const completedJalurId =
+      activeTicketingOrderRef.current?.jalurId || activeBatchMetaRef.current?.jalurId || '';
+    if (completedDispatchId) {
+      notifyHmiTicketingDispatchStatus({
+        dispatchId: completedDispatchId,
+        jalurId: completedJalurId,
+        status: 'COMPLETED',
+        volume: totalVolumeProduksi,
+      });
+    }
+    activeTicketingOrderRef.current = null;
+    activeBatchMetaRef.current = null;
+    reportHmiActiveBatchToBridge(null);
 
     setLogs(prev => [manualLog, ...prev].slice(0, 200));
     triggerBatchPrintout(manualLog);
@@ -20681,10 +22072,11 @@ export default function App() {
     const targetSemen = Math.round((physTargets.semen + topupJmf.semen) * 10) / 10;
     const targetAir = Math.round((physTargets.air + topupJmf.air) * 10) / 10;
 
-    const actP1 = Math.round((physActP1 + topupJmf.pasir1) * 10) / 10;
-    const actP2 = Math.round((physActP2 + topupJmf.pasir2) * 10) / 10;
-    const actB1 = Math.round((physActB1 + topupJmf.batu1) * 10) / 10;
-    const actB2 = Math.round((physActB2 + topupJmf.batu2) * 10) / 10;
+    const isSimStopLog5 = operationModeRef.current === 'SIMULASI';
+    const actP1 = isSimStopLog5 ? snapAggregateWeightKg(physActP1 + topupJmf.pasir1) : Math.round((physActP1 + topupJmf.pasir1) * 10) / 10;
+    const actP2 = isSimStopLog5 ? snapAggregateWeightKg(physActP2 + topupJmf.pasir2) : Math.round((physActP2 + topupJmf.pasir2) * 10) / 10;
+    const actB1 = isSimStopLog5 ? snapAggregateWeightKg(physActB1 + topupJmf.batu1) : Math.round((physActB1 + topupJmf.batu1) * 10) / 10;
+    const actB2 = isSimStopLog5 ? snapAggregateWeightKg(physActB2 + topupJmf.batu2) : Math.round((physActB2 + topupJmf.batu2) * 10) / 10;
     const actS = Math.round((physActS + topupJmf.semen) * 10) / 10;
     const actA = Math.round((physActA + topupJmf.air) * 10) / 10;
 
@@ -20736,8 +22128,8 @@ export default function App() {
       slump: activeSlump,
       siloSemen: activeSiloSemen,
       mixingTime: activeMixingTime,
-      pelanggan: activePelangganRef.current,
-      lokasi: activeLokasiRef.current,
+      pelanggan: activeBatchMetaRef.current ? activeBatchMetaRef.current.pelanggan : activePelangganRef.current,
+      lokasi: activeBatchMetaRef.current ? activeBatchMetaRef.current.lokasi : activeLokasiRef.current,
       noKendaraan: activeNoKendaraanRef.current,
       sopir: activeSopirRef.current,
       productionMode: 'AUTO',
@@ -20747,8 +22139,36 @@ export default function App() {
       quarryPasir1: quarryPasir1Ref.current,
       quarryPasir2: quarryPasir2Ref.current,
       quarryBatu1: quarryBatu1Ref.current,
-      quarryBatu2: quarryBatu2Ref.current
+      quarryBatu2: quarryBatu2Ref.current,
+      ...(activeTicketingOrderRef.current
+        ? {
+            ticketingDispatchId: activeTicketingOrderRef.current.dispatchId,
+            ticketingJalurId: activeTicketingOrderRef.current.jalurId,
+            ticketingNamaJalur: activeTicketingOrderRef.current.namaJalur,
+          }
+        : activeBatchMetaRef.current?.jalurId
+        ? {
+            ticketingDispatchId: activeBatchMetaRef.current.dispatchId,
+            ticketingJalurId: activeBatchMetaRef.current.jalurId,
+            ticketingNamaJalur: activeBatchMetaRef.current.namaJalur,
+          }
+        : {}),
     };
+    const completedDispatchId =
+      activeTicketingOrderRef.current?.dispatchId || activeBatchMetaRef.current?.dispatchId || '';
+    const completedJalurId =
+      activeTicketingOrderRef.current?.jalurId || activeBatchMetaRef.current?.jalurId || '';
+    if (completedDispatchId) {
+      notifyHmiTicketingDispatchStatus({
+        dispatchId: completedDispatchId,
+        jalurId: completedJalurId,
+        status: 'COMPLETED',
+        volume: recordedVolume,
+      });
+    }
+    activeTicketingOrderRef.current = null;
+    activeBatchMetaRef.current = null;
+    reportHmiActiveBatchToBridge(null);
 
     setLogs(prev => [stoppedLog, ...prev].slice(0, 200));
     triggerBatchPrintout(stoppedLog);
@@ -20837,12 +22257,42 @@ export default function App() {
     const targetSemen = Math.round((physTargetSemen + topupJmf.semen) * 10) / 10;
     const targetAir = Math.round((physTargetAir + topupJmf.air) * 10) / 10;
 
-    const actP1 = Math.round((physActP1 + topupJmf.pasir1) * 10) / 10;
-    const actP2 = Math.round((physActP2 + topupJmf.pasir2) * 10) / 10;
-    const actB1 = Math.round((physActB1 + topupJmf.batu1) * 10) / 10;
-    const actB2 = Math.round((physActB2 + topupJmf.batu2) * 10) / 10;
-    const actS = Math.round((physActS + topupJmf.semen) * 10) / 10;
-    const actA = Math.round((physActA + topupJmf.air) * 10) / 10;
+    let actP1 = Math.round((physActP1 + topupJmf.pasir1) * 10) / 10;
+    let actP2 = Math.round((physActP2 + topupJmf.pasir2) * 10) / 10;
+    let actB1 = Math.round((physActB1 + topupJmf.batu1) * 10) / 10;
+    let actB2 = Math.round((physActB2 + topupJmf.batu2) * 10) / 10;
+    let actS = Math.round((physActS + topupJmf.semen) * 10) / 10;
+    let actA = Math.round((physActA + topupJmf.air) * 10) / 10;
+
+    if (operationModeRef.current === 'SIMULASI') {
+      const simEnforcedAuto = enforceSimOrderDeviation(
+        {
+          pasir1: targetPasir1,
+          pasir2: targetPasir2,
+          batu1: targetBatu1,
+          batu2: targetBatu2,
+          semen: targetSemen,
+          air: targetAir,
+        },
+        {
+          pasir1: actP1,
+          pasir2: actP2,
+          batu1: actB1,
+          batu2: actB2,
+          semen: actS,
+          air: actA,
+        },
+        simOrderDeviationRef.current,
+        lastSimOrderDevRef.current
+      );
+      actP1 = simEnforcedAuto.actuals.pasir1;
+      actP2 = simEnforcedAuto.actuals.pasir2;
+      actB1 = simEnforcedAuto.actuals.batu1;
+      actB2 = simEnforcedAuto.actuals.batu2;
+      actS = simEnforcedAuto.actuals.semen;
+      actA = simEnforcedAuto.actuals.air;
+      lastSimOrderDevRef.current = simEnforcedAuto.recordedDevs;
+    }
 
     activeTopupVolumeRef.current = 0;
     setActiveTopupVolume(0);
@@ -20879,8 +22329,8 @@ export default function App() {
       slump: activeSlump,
       siloSemen: activeSiloSemen,
       mixingTime: activeMixingTime,
-      pelanggan: activePelangganRef.current,
-      lokasi: activeLokasiRef.current,
+      pelanggan: activeBatchMetaRef.current ? activeBatchMetaRef.current.pelanggan : activePelangganRef.current,
+      lokasi: activeBatchMetaRef.current ? activeBatchMetaRef.current.lokasi : activeLokasiRef.current,
       noKendaraan: activeNoKendaraanRef.current,
       sopir: activeSopirRef.current,
       productionMode: 'AUTO',
@@ -20890,8 +22340,36 @@ export default function App() {
       quarryPasir1: quarryPasir1Ref.current,
       quarryPasir2: quarryPasir2Ref.current,
       quarryBatu1: quarryBatu1Ref.current,
-      quarryBatu2: quarryBatu2Ref.current
+      quarryBatu2: quarryBatu2Ref.current,
+      ...(activeTicketingOrderRef.current
+        ? {
+            ticketingDispatchId: activeTicketingOrderRef.current.dispatchId,
+            ticketingJalurId: activeTicketingOrderRef.current.jalurId,
+            ticketingNamaJalur: activeTicketingOrderRef.current.namaJalur,
+          }
+        : activeBatchMetaRef.current?.jalurId
+        ? {
+            ticketingDispatchId: activeBatchMetaRef.current.dispatchId,
+            ticketingJalurId: activeBatchMetaRef.current.jalurId,
+            ticketingNamaJalur: activeBatchMetaRef.current.namaJalur,
+          }
+        : {}),
     };
+    const completedDispatchId =
+      activeTicketingOrderRef.current?.dispatchId || activeBatchMetaRef.current?.dispatchId || '';
+    const completedJalurId =
+      activeTicketingOrderRef.current?.jalurId || activeBatchMetaRef.current?.jalurId || '';
+    if (completedDispatchId) {
+      notifyHmiTicketingDispatchStatus({
+        dispatchId: completedDispatchId,
+        jalurId: completedJalurId,
+        status: 'COMPLETED',
+        volume: recordedVolume,
+      });
+    }
+    activeTicketingOrderRef.current = null;
+    activeBatchMetaRef.current = null;
+    reportHmiActiveBatchToBridge(null);
 
     setLogs(prev => [newLog, ...prev].slice(0, 200));
     triggerBatchPrintout(newLog);
@@ -21116,6 +22594,19 @@ export default function App() {
           setActiveLokasi(nextLokasi);
           localStorage.setItem('active_pelanggan', nextPelanggan);
           localStorage.setItem('active_lokasi', nextLokasi);
+          if (activeBatchMetaRef.current) {
+            activeBatchMetaRef.current = {
+              ...activeBatchMetaRef.current,
+              pelanggan: nextPelanggan,
+              lokasi: nextLokasi,
+            };
+            if (isRunningRef.current) {
+              reportHmiActiveBatchToBridge({
+                isRunning: true,
+                ...activeBatchMetaRef.current,
+              });
+            }
+          }
         }
 
         if (targetBatchId) {
@@ -21150,6 +22641,82 @@ export default function App() {
           ...prev.slice(0, 99)
         ]);
         setTimeout(() => sendRealtimeStateSyncRef.current(), 0);
+      } else if (data.type === 'TICKETING_DISPATCH_ORDER' && data.order) {
+        if (ticketingIntegrationModeRef.current === 'NON_TIKETING') {
+          return;
+        }
+        const rawOrder = data.order as IncomingTicketingOrder;
+        const dispatchId =
+          typeof rawOrder.dispatchId === 'string' && rawOrder.dispatchId.trim()
+            ? rawOrder.dispatchId.trim()
+            : `DSP-${Date.now()}`;
+        if (!handledTicketingDispatchIdsRef.current.has(dispatchId)) {
+          handledTicketingDispatchIdsRef.current.add(dispatchId);
+          if (handledTicketingDispatchIdsRef.current.size > 300) {
+            const firstKey = handledTicketingDispatchIdsRef.current.values().next().value;
+            if (firstKey) handledTicketingDispatchIdsRef.current.delete(firstKey);
+          }
+          const normalizedVol = Number(rawOrder.volume) || 0;
+          const rawIncomingTopup = Number(rawOrder.topupVolume) || 0;
+          const normalizedTopup =
+            rawIncomingTopup > 0 && rawIncomingTopup < normalizedVol
+              ? parseFloat(rawIncomingTopup.toFixed(2))
+              : 0;
+          const normalizedOrder: IncomingTicketingOrder = {
+            dispatchId,
+            jalurId: String(rawOrder.jalurId || ''),
+            noUrut: Number(rawOrder.noUrut) || 0,
+            namaJalur: String(rawOrder.namaJalur || ''),
+            operationalDate: String(rawOrder.operationalDate || ''),
+            mutuBeton: String(rawOrder.mutuBeton || ''),
+            slump: String(rawOrder.slump || ''),
+            estimasiVolume: Number(rawOrder.estimasiVolume) || 0,
+            namaKontraktor: String(rawOrder.namaKontraktor || ''),
+            lokasiProyek: String(rawOrder.lokasiProyek || ''),
+            batchTujuan: String(rawOrder.batchTujuan || ''),
+            volume: normalizedVol,
+            topupVolume: normalizedTopup,
+            sentAt: String(rawOrder.sentAt || new Date().toISOString()),
+            receivedAt: String(rawOrder.receivedAt || new Date().toISOString()),
+            sentBy: rawOrder.sentBy ? String(rawOrder.sentBy) : 'Admin Ticketing',
+          };
+          setPendingTicketingOrders((prev) =>
+            prev.some((o) => o.dispatchId === dispatchId) ? prev : [...prev, normalizedOrder]
+          );
+          playTicketingOrderAlertBeep();
+          setRelayLogs((prev) => [
+            {
+              id: 'TKT-IN-' + Math.random().toString(36).substring(7).toUpperCase(),
+              timestamp: new Date(),
+              message: `[PERINTAH LOADING MASUK] ${normalizedOrder.namaJalur ? `[${normalizedOrder.namaJalur}] ` : ''}${normalizedOrder.namaKontraktor || '-'} • ${normalizedOrder.mutuBeton || '-'} • ${normalizedOrder.volume} m³${normalizedTopup > 0 ? ` (Topup ${normalizedTopup} m³)` : ''} (${normalizedOrder.lokasiProyek || '-'}) — Menunggu klik TERIMA operator.`,
+              type: 'info',
+            },
+            ...prev.slice(0, 99),
+          ]);
+        }
+      } else if (data.type === 'TICKETING_CANCEL_DISPATCH' && data.dispatchId) {
+        if (ticketingIntegrationModeRef.current === 'NON_TIKETING') {
+          return;
+        }
+        const cancelId = String(data.dispatchId).trim();
+        if (cancelId && activeTicketingOrderRef.current?.dispatchId !== cancelId) {
+          let removedOrder: IncomingTicketingOrder | undefined;
+          setPendingTicketingOrders((prev) => {
+            removedOrder = prev.find((o) => o.dispatchId === cancelId);
+            if (!removedOrder) return prev;
+            return prev.filter((o) => o.dispatchId !== cancelId);
+          });
+          setRelayLogs((prev) => [
+            {
+              id: 'TKT-CXL-' + Math.random().toString(36).substring(7).toUpperCase(),
+              timestamp: new Date(),
+              message: `[TICKETING DIBATALKAN] Perintah antrian${removedOrder ? ` ${removedOrder.namaKontraktor || '-'} (${removedOrder.mutuBeton || '-'} • ${removedOrder.volume} m³)` : ` (${cancelId})`} dibatalkan oleh Admin Ticketing.`,
+              type: 'info',
+            },
+            ...prev.slice(0, 99),
+          ]);
+          triggerHmiToast('Perintah antrian dari Admin Ticketing telah dibatalkan.');
+        }
       }
     } catch (err) {
       console.error("Error processing sync message:", err);
@@ -21184,8 +22751,12 @@ export default function App() {
       if (typeof api.onHardwareButtonUpdate === 'function') {
         ipcUnsubs.push(
           api.onHardwareButtonUpdate((hwPayload: any) => {
-            if (hwPayload && handleTelemetryRef.current) {
-              handleTelemetryRef.current(hwPayload);
+            if (hwPayload) {
+              // Jalur IPC yang sama persis dengan Panel Mimic (Window 2)
+              ingestHardwareAggSignalsRef.current(hwPayload);
+              if (handleTelemetryRef.current) {
+                handleTelemetryRef.current(hwPayload);
+              }
             }
           })
         );
@@ -21489,6 +23060,8 @@ export default function App() {
           setWaitingHopperWaterPrecharge={setWaitingHopperWaterPrecharge}
           operationMode={operationMode}
           setOperationMode={setOperationMode}
+          ticketingIntegrationMode={ticketingIntegrationMode}
+          setTicketingIntegrationMode={setTicketingIntegrationMode}
           scaleCapacities={scaleCapacities}
           setScaleCapacities={setScaleCapacities}
           setActivePrintLog={setActivePrintLog}
@@ -22013,30 +23586,7 @@ export default function App() {
 
       // Selalu tangkap 4 sinyal tombol fisik Aggregate (Pin 3, 4, 5, 6) untuk Mode MANUAL SYSTEM 2,
       // independen dari Power On agar tetap merekam walau operator menjalankan panel fisik langsung.
-      const prevHwAgg = hwManualAggSignalsRef.current;
-      const nextHwAgg: ManualAggSignals = {
-        pasir1: btn.pasir1 !== undefined ? !!btn.pasir1 : prevHwAgg.pasir1,
-        pasir2: btn.pasir2 !== undefined ? !!btn.pasir2 : prevHwAgg.pasir2,
-        batu1: btn.batu1 !== undefined ? !!btn.batu1 : prevHwAgg.batu1,
-        batu2: btn.batu2 !== undefined ? !!btn.batu2 : prevHwAgg.batu2,
-      };
-      if (
-        nextHwAgg.pasir1 !== prevHwAgg.pasir1 ||
-        nextHwAgg.pasir2 !== prevHwAgg.pasir2 ||
-        nextHwAgg.batu1 !== prevHwAgg.batu1 ||
-        nextHwAgg.batu2 !== prevHwAgg.batu2
-      ) {
-        hwManualAggSignalsRef.current = nextHwAgg;
-        setHwManualAggSignals(nextHwAgg);
-        if (
-          isRunningRef.current &&
-          batchingModeRef.current === 'MANUAL' &&
-          batchingPlantModeRef.current === 'SYSTEM_2' &&
-          manualDumpTrackerRef.current.active
-        ) {
-          syncManualDumpTrackerNow();
-        }
-      }
+      ingestHardwareAggSignalsRef.current(data);
 
       // Tombol fisik POWER ON bersifat independen (tidak memicu start/stop maupun relay aktuator)
       if (hasEdge('power')) {
@@ -22216,6 +23766,7 @@ export default function App() {
         batchingPlantName={batchingPlantName}
         batchingPlantCode={batchingPlantCode}
         operationMode={operationMode}
+        ticketingIntegrationMode={ticketingIntegrationMode}
         onToggleOperationMode={IS_DEMO_MODE ? undefined : () => {
           const nextMode = operationModeRef.current === 'PRODUKSI' ? 'SIMULASI' : 'PRODUKSI';
           setOperationMode(nextMode);
@@ -22770,11 +24321,31 @@ export default function App() {
             jumlahSilo={jumlahSilo}
             maxMixingCapacity={scaleCapacities.mixerMaxMixing}
             standbyRfidArmada={standbyRfidArmada}
+            ticketingIntegrationMode={ticketingIntegrationMode}
             onClose={() => setIsBatchConfigOpen(false)}
             onConfirm={(config) => {
               setIsBatchConfigOpen(false);
               startBatch(config);
             }}
+          />
+        )}
+
+        {/* Notifikasi Perintah Loading Masuk dari Aplikasi Admin Ticketing (hanya aktif saat mode TIKETING) */}
+        {ticketingIntegrationMode === 'TIKETING' && pendingTicketingOrders.length > 0 && (
+          <TicketingOrderNotificationModal
+            orders={pendingTicketingOrders}
+            recipes={recipesList}
+            siloWeights={siloWeights}
+            jumlahSilo={jumlahSilo}
+            maxMixingCapacity={scaleCapacities.mixerMaxMixing}
+            defaultSiloSemen={activeSiloSemen}
+            defaultMixingTime={activeMixingTime}
+            defaultSlump={activeSlump}
+            batchingMode={batchingMode}
+            isRunning={isRunning}
+            standbyRfidArmada={standbyRfidArmada}
+            onAccept={handleAcceptTicketingOrder}
+            onReject={handleRejectTicketingOrder}
           />
         )}
 
@@ -23207,7 +24778,9 @@ export default function App() {
                   </h3>
                   <p className="text-[9.5px] font-mono text-slate-400 uppercase mt-0.5">
                     {editingScaleCapKey === 'aggregate_combined'
-                      ? 'AGGREGATE (SYSTEM 2: PASIR → BATU)'
+                      ? (system2WeighingMethod === 'kumulatif'
+                          ? 'AGGREGATE (SYSTEM 2: KUMULATIF)'
+                          : 'AGGREGATE (SYSTEM 2: PASIR → BATU)')
                       : editingScaleCapKey === 'pasir'
                         ? 'TIMBANGAN PASIR (SAND)'
                         : editingScaleCapKey === 'batu'
@@ -23226,7 +24799,31 @@ export default function App() {
                 </button>
               </div>
 
-              {editingScaleCapKey === 'aggregate_combined' ? (
+              {editingScaleCapKey === 'aggregate_combined' && system2WeighingMethod === 'kumulatif' ? (
+                <div className="flex flex-col gap-3">
+                  <div className="flex flex-col gap-1.5">
+                    <label className="text-[11px] font-sans font-extrabold text-[#00ffd0] uppercase">
+                      Kapasitas Timbangan Aggregate (kg)
+                    </label>
+                    <div className="relative flex items-center bg-[#070b13] border border-slate-800 focus-within:border-[#00ffd0] rounded-[8px] h-[40px] px-3">
+                      <input
+                        type="number"
+                        min="1"
+                        step="100"
+                        value={draftCapPrimary}
+                        onChange={(e) => setDraftCapPrimary(e.target.value)}
+                        onKeyDown={(e) => { if (e.key === 'Enter') handleSaveInlineScaleCapacity(); }}
+                        autoFocus
+                        className="w-full bg-transparent text-white text-[14px] font-mono font-bold focus:outline-none pr-8"
+                      />
+                      <span className="text-[10px] font-mono font-bold text-slate-500">KG</span>
+                    </div>
+                  </div>
+                  <div className="px-2.5 py-1.5 rounded bg-cyan-950/30 border border-cyan-500/25 text-[9.5px] font-mono text-cyan-300 leading-relaxed">
+                    Mode Kumulatif System 2: Pasir 1 → Pasir 2 → Batu 1 → Batu 2 ditimbang berurutan dalam 1 hopper hingga batas kapasitas Aggregate, lalu dump bersamaan.
+                  </div>
+                </div>
+              ) : editingScaleCapKey === 'aggregate_combined' ? (
                 <div className="flex flex-col gap-3">
                   <div className="flex flex-col gap-1.5">
                     <label className="text-[11px] font-sans font-extrabold text-[#00ffd0] uppercase">
@@ -23999,7 +25596,7 @@ export default function App() {
           </div>
           <div className={`grid gap-2 shrink-0 ${batchingPlantMode === 'SYSTEM_2' ? 'grid-cols-3' : 'grid-cols-4'}`}>
             {(batchingPlantMode === 'SYSTEM_2' ? [
-              { key: 'aggregate_combined', label: 'AGGREGATE (PASIR → BATU)', isCombined: true },
+              { key: 'aggregate_combined', label: system2WeighingMethod === 'kumulatif' ? 'AGGREGATE (KUMULATIF)' : 'AGGREGATE (PASIR → BATU)', isCombined: true },
               { key: 'semen', label: 'SEMEN (CEMENT)' },
               { key: 'air', label: 'AIR (WATER)' }
             ] : [
@@ -24058,7 +25655,9 @@ export default function App() {
                         <span className="text-slate-400">CAP:</span>
                         <span>
                           {itemConf.isCombined
-                            ? `P ${scaleCapacities.pasir.toLocaleString('id-ID')} / B ${scaleCapacities.batu.toLocaleString('id-ID')}`
+                            ? (system2WeighingMethod === 'kumulatif'
+                                ? `${getSystem2AggregateCapacity(scaleCapacities).toLocaleString('id-ID')} KG`
+                                : `P ${scaleCapacities.pasir.toLocaleString('id-ID')} / B ${scaleCapacities.batu.toLocaleString('id-ID')}`)
                             : `${(scaleCapacities[key as 'pasir' | 'batu' | 'semen' | 'air'] || 0).toLocaleString('id-ID')} KG`}
                         </span>
                       </button>
@@ -24166,7 +25765,7 @@ export default function App() {
                               </button>
                             )}
                             <span className={`w-2 h-2 rounded-full mt-1.5 transition-all duration-150 ${
-                              gatePasir1SiloOpen
+                              (gatePasir1SiloOpen || (batchingMode === 'MANUAL' && hwManualAggSignals.pasir1))
                                 ? 'bg-[#00ff9c] shadow-[0_0_6px_rgba(0,255,156,0.8)] animate-blink-fast'
                                 : 'bg-[#ef4444] shadow-[0_0_4px_rgba(239,68,68,0.6)]'
                             }`} />
@@ -24208,7 +25807,7 @@ export default function App() {
                               </button>
                             )}
                             <span className={`w-2 h-2 rounded-full mt-1.5 transition-all duration-150 ${
-                              gatePasir2SiloOpen
+                              (gatePasir2SiloOpen || (batchingMode === 'MANUAL' && hwManualAggSignals.pasir2))
                                 ? 'bg-[#00ff9c] shadow-[0_0_6px_rgba(0,255,156,0.8)] animate-blink-fast'
                                 : 'bg-[#ef4444] shadow-[0_0_4px_rgba(239,68,68,0.6)]'
                             }`} />
@@ -24250,7 +25849,7 @@ export default function App() {
                               </button>
                             )}
                             <span className={`w-2 h-2 rounded-full mt-1.5 transition-all duration-150 ${
-                              gateBatu1SiloOpen
+                              (gateBatu1SiloOpen || (batchingMode === 'MANUAL' && hwManualAggSignals.batu1))
                                 ? 'bg-[#00ff9c] shadow-[0_0_6px_rgba(0,255,156,0.8)] animate-blink-fast'
                                 : 'bg-[#ef4444] shadow-[0_0_4px_rgba(239,68,68,0.6)]'
                             }`} />
@@ -24292,7 +25891,7 @@ export default function App() {
                               </button>
                             )}
                             <span className={`w-2 h-2 rounded-full mt-1.5 transition-all duration-150 ${
-                              gateBatu2SiloOpen
+                              (gateBatu2SiloOpen || (batchingMode === 'MANUAL' && hwManualAggSignals.batu2))
                                 ? 'bg-[#00ff9c] shadow-[0_0_6px_rgba(0,255,156,0.8)] animate-blink-fast'
                                 : 'bg-[#ef4444] shadow-[0_0_4px_rgba(239,68,68,0.6)]'
                             }`} />
@@ -24670,6 +26269,29 @@ export default function App() {
                     </div>
                   </div>
                 )}
+                {manualOverJmfAlerts.length > 0 && (
+                  <div
+                    role="alert"
+                    className="pointer-events-none select-none absolute top-2 left-1/2 -translate-x-1/2 z-[35] flex flex-col items-center gap-1.5 w-full max-w-[540px] px-2"
+                  >
+                    {manualOverJmfAlerts.map((alert) => (
+                      <div
+                        key={alert.key}
+                        className="w-full bg-red-950/95 border-2 border-red-400 text-red-50 rounded-md px-3 py-1.5 shadow-[0_0_24px_rgba(239,68,68,0.65)] flex items-center justify-between gap-2 backdrop-blur-sm"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <AlertOctagon className="w-4 h-4 text-amber-300 shrink-0 animate-pulse" />
+                          <span className="font-mono text-[11px] md:text-[12px] font-black tracking-wide uppercase truncate">
+                            {alert.message}
+                          </span>
+                        </div>
+                        <span className="font-mono text-[9.5px] font-bold text-red-200 bg-red-900/80 border border-red-500/60 rounded px-1.5 py-0.5 shrink-0 whitespace-nowrap">
+                          TOTAL {alert.totalKg} / JMF {alert.targetKg} KG
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
                 <ScadaDiagram 
                   isRunning={isRunning} 
                   currentStep={currentStep} 
@@ -24715,11 +26337,11 @@ export default function App() {
                   siloWeights={siloWeights}
                   jumlahSilo={jumlahSilo}
                   gatePasirSiloOpen={gatePasirSiloOpen}
-                  gatePasir1SiloOpen={gatePasir1SiloOpen}
-                  gatePasir2SiloOpen={gatePasir2SiloOpen}
+                  gatePasir1SiloOpen={gatePasir1SiloOpen || (batchingMode === 'MANUAL' && hwManualAggSignals.pasir1)}
+                  gatePasir2SiloOpen={gatePasir2SiloOpen || (batchingMode === 'MANUAL' && hwManualAggSignals.pasir2)}
                   gateBatuSiloOpen={gateBatuSiloOpen}
-                  gateBatu1SiloOpen={gateBatu1SiloOpen}
-                  gateBatu2SiloOpen={gateBatu2SiloOpen}
+                  gateBatu1SiloOpen={gateBatu1SiloOpen || (batchingMode === 'MANUAL' && hwManualAggSignals.batu1)}
+                  gateBatu2SiloOpen={gateBatu2SiloOpen || (batchingMode === 'MANUAL' && hwManualAggSignals.batu2)}
                   screwSemenActive={screwSemenActive}
                   valveWaterActive={valveWaterActive}
                   gatePasirHopperOpen={gatePasirHopperOpen}
@@ -24780,6 +26402,7 @@ export default function App() {
                   todayDateLabel={todayDateLabel}
                   aggVibratorConfig={aggVibratorConfig}
                   onOpenVibratorConfig={openVibratorConfigModal}
+                  onToggleSystem2WeighingMethod={handleQuickToggleSystem2Method}
                   isTelegramUtilityActive={Boolean(telegramUtility)}
                 />
               </div>
@@ -24887,6 +26510,7 @@ export default function App() {
                   ).map((row) => {
                     const ch = manualDumpSummary[row.key];
                     const tgt = Math.round(scales[row.key]?.target || 0);
+                    const overAlert = manualOverJmfAlerts.find((a) => a.key === row.key);
                     const phaseTag =
                       ch.phase === 'DUMPING'
                         ? { text: 'BUANG', cls: 'text-emerald-300 bg-emerald-950/70 border-emerald-500/40' }
@@ -24894,25 +26518,54 @@ export default function App() {
                         ? { text: 'ISI', cls: 'text-amber-300 bg-amber-950/60 border-amber-500/35' }
                         : { text: 'SIAP', cls: 'text-slate-500 bg-slate-950 border-slate-800' };
                     return (
-                      <div key={row.key} className="bg-[#050914] border border-slate-800/90 rounded p-1.5 flex flex-col gap-0.5">
+                      <div
+                        key={row.key}
+                        className={`rounded p-1.5 flex flex-col gap-0.5 border transition-colors ${
+                          overAlert
+                            ? 'bg-red-950/50 border-red-500/90 shadow-[0_0_10px_rgba(239,68,68,0.35)]'
+                            : 'bg-[#050914] border-slate-800/90'
+                        }`}
+                      >
                         <div className="flex items-center justify-between">
-                          <span className="text-[7.5px] font-black text-slate-400">{row.label}</span>
+                          <span className={`text-[7.5px] font-black ${overAlert ? 'text-red-200' : 'text-slate-400'}`}>
+                            {row.label}
+                          </span>
                           <span className={`text-[6.5px] font-black px-1 rounded border ${phaseTag.cls}`}>
                             {phaseTag.text}
                           </span>
                         </div>
-                        <div className={`text-[10.5px] font-black leading-tight ${row.color}`}>
+                        <div className={`text-[10.5px] font-black leading-tight ${overAlert ? 'text-red-300' : row.color}`}>
                           {Math.round(ch.dumpedKg)}
                           <span className="text-[7.5px] text-slate-500 font-bold">/{tgt} {row.unit}</span>
                         </div>
-                        <div className="text-[6.8px] text-slate-500 flex justify-between">
-                          <span>{ch.cycles}x dump</span>
-                          <span>Pnk:{Math.round(ch.peakWeight)}</span>
-                        </div>
+                        {overAlert ? (
+                          <div className="text-[6.5px] font-black text-amber-200 bg-red-600/80 border border-red-400/70 rounded px-1 py-0.5 leading-tight text-center uppercase animate-pulse">
+                            OVER +{overAlert.overKg} KG
+                          </div>
+                        ) : (
+                          <div className="text-[6.8px] text-slate-500 flex justify-between">
+                            <span>{ch.cycles}x dump</span>
+                            <span>
+                              {Math.round(ch.cumulativeKg) !== Math.round(ch.dumpedKg)
+                                ? `Tot:${Math.round(ch.cumulativeKg)}`
+                                : `Pnk:${Math.round(ch.peakWeight)}`}
+                            </span>
+                          </div>
+                        )}
                       </div>
                     );
                   })}
                 </div>
+
+                {manualOverJmfAlerts.some((a) => a.key === 'aggregate') && (() => {
+                  const aggAlert = manualOverJmfAlerts.find((a) => a.key === 'aggregate')!;
+                  return (
+                    <div className="bg-red-950/70 border border-red-500 rounded px-2 py-1 text-[7.2px] font-mono font-black text-red-100 flex items-center justify-between animate-pulse">
+                      <span>{aggAlert.message}</span>
+                      <span className="text-amber-300">{aggAlert.totalKg}/{aggAlert.targetKg}</span>
+                    </div>
+                  );
+                })()}
 
                 {batchingPlantMode === 'SYSTEM_2' && (
                   <div className="bg-[#050914] border border-cyan-500/30 rounded p-1.5 flex flex-col gap-1 font-mono">
@@ -24924,10 +26577,20 @@ export default function App() {
                         className={`text-[6.2px] font-black px-1 py-0.2 rounded border uppercase ${
                           manualDumpSummary.agg4.used
                             ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/40'
+                            : hasArduinoBtnRx
+                            ? 'bg-cyan-500/20 text-cyan-300 border-cyan-400/40'
+                            : serialStatus === 'CONNECTED'
+                            ? 'bg-amber-500/20 text-amber-300 border-amber-400/40'
                             : 'bg-slate-900 text-slate-400 border-slate-700'
                         }`}
                       >
-                        {manualDumpSummary.agg4.used ? '4-SINYAL AKTIF' : 'SIAGA SINYAL'}
+                        {manualDumpSummary.agg4.used
+                          ? '4-SINYAL AKTIF'
+                          : hasArduinoBtnRx
+                          ? 'RX PIN OK'
+                          : serialStatus === 'CONNECTED'
+                          ? 'NO RX BTN'
+                          : 'USB OFF'}
                       </span>
                     </div>
                     <div className="grid grid-cols-4 gap-1">
@@ -24940,8 +26603,8 @@ export default function App() {
                             active: hwManualAggSignals.pasir1 || gatePasir1SiloOpen,
                             dumped: manualDumpSummary.agg4.pasir1,
                             inHop: manualDumpSummary.agg4.inHopperPasir1,
-                            activeCls: 'bg-amber-500/25 border-amber-400 text-amber-200',
-                            dotCls: 'bg-amber-400 shadow-[0_0_6px_#fbbf24]',
+                            activeCls: 'bg-amber-500/40 border-amber-300 text-amber-100 shadow-[0_0_10px_rgba(251,191,36,0.55)]',
+                            dotCls: 'bg-emerald-400 shadow-[0_0_8px_#34d399] animate-pulse',
                           },
                           {
                             key: 'pasir2',
@@ -24950,8 +26613,8 @@ export default function App() {
                             active: hwManualAggSignals.pasir2 || gatePasir2SiloOpen,
                             dumped: manualDumpSummary.agg4.pasir2,
                             inHop: manualDumpSummary.agg4.inHopperPasir2,
-                            activeCls: 'bg-amber-500/25 border-amber-400 text-amber-200',
-                            dotCls: 'bg-amber-400 shadow-[0_0_6px_#fbbf24]',
+                            activeCls: 'bg-amber-500/40 border-amber-300 text-amber-100 shadow-[0_0_10px_rgba(251,191,36,0.55)]',
+                            dotCls: 'bg-emerald-400 shadow-[0_0_8px_#34d399] animate-pulse',
                           },
                           {
                             key: 'batu1',
@@ -24960,8 +26623,8 @@ export default function App() {
                             active: hwManualAggSignals.batu1 || gateBatu1SiloOpen,
                             dumped: manualDumpSummary.agg4.batu1,
                             inHop: manualDumpSummary.agg4.inHopperBatu1,
-                            activeCls: 'bg-sky-500/25 border-sky-400 text-sky-200',
-                            dotCls: 'bg-sky-400 shadow-[0_0_6px_#38bdf8]',
+                            activeCls: 'bg-sky-500/40 border-sky-300 text-sky-100 shadow-[0_0_10px_rgba(56,189,248,0.55)]',
+                            dotCls: 'bg-emerald-400 shadow-[0_0_8px_#34d399] animate-pulse',
                           },
                           {
                             key: 'batu2',
@@ -24970,8 +26633,8 @@ export default function App() {
                             active: hwManualAggSignals.batu2 || gateBatu2SiloOpen,
                             dumped: manualDumpSummary.agg4.batu2,
                             inHop: manualDumpSummary.agg4.inHopperBatu2,
-                            activeCls: 'bg-sky-500/25 border-sky-400 text-sky-200',
-                            dotCls: 'bg-sky-400 shadow-[0_0_6px_#38bdf8]',
+                            activeCls: 'bg-sky-500/40 border-sky-300 text-sky-100 shadow-[0_0_10px_rgba(56,189,248,0.55)]',
+                            dotCls: 'bg-emerald-400 shadow-[0_0_8px_#34d399] animate-pulse',
                           },
                         ] as const
                       ).map((sig) => (
@@ -25249,6 +26912,8 @@ export default function App() {
           setWaitingHopperWaterPrecharge={setWaitingHopperWaterPrecharge}
           operationMode={operationMode}
           setOperationMode={setOperationMode}
+          ticketingIntegrationMode={ticketingIntegrationMode}
+          setTicketingIntegrationMode={setTicketingIntegrationMode}
           scaleCapacities={scaleCapacities}
           setScaleCapacities={setScaleCapacities}
           setActivePrintLog={setActivePrintLog}

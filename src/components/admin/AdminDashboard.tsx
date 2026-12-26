@@ -105,7 +105,9 @@ interface AdminDashboardProps {
   setWaitingHopperWaterPrecharge?: React.Dispatch<React.SetStateAction<number>>;
   operationMode?: 'SIMULASI' | 'PRODUKSI';
   setOperationMode?: (mode: 'SIMULASI' | 'PRODUKSI') => void;
-  scaleCapacities?: { pasir: number; batu: number; semen: number; air: number; mixerGeometris?: number; mixerMaxMixing?: number };
+  ticketingIntegrationMode?: 'TIKETING' | 'NON_TIKETING';
+  setTicketingIntegrationMode?: (mode: 'TIKETING' | 'NON_TIKETING') => void;
+  scaleCapacities?: { pasir: number; batu: number; aggregate?: number; semen: number; air: number; mixerGeometris?: number; mixerMaxMixing?: number };
   setScaleCapacities?: React.Dispatch<React.SetStateAction<any>>;
   companyName: string;
   setCompanyName: (name: string) => void;
@@ -150,7 +152,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   activePins,
   batchingPlantMode = 'SYSTEM_1',
   setBatchingPlantMode,
-  system2WeighingMethod = 'kumulatif',
+  system2WeighingMethod = 'independen',
   setSystem2WeighingMethod,
   flowControlGates,
   setFlowControlGates,
@@ -166,6 +168,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   setWaitingHopperWaterPrecharge,
   operationMode = 'PRODUKSI',
   setOperationMode,
+  ticketingIntegrationMode = 'TIKETING',
+  setTicketingIntegrationMode,
   scaleCapacities,
   setScaleCapacities,
   companyName,
@@ -240,6 +244,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [draftWaitingHopperWaterDelay, setDraftWaitingHopperWaterDelay] = useState<number>(waitingHopperWaterDelay);
   const [draftWaitingHopperWaterPrecharge, setDraftWaitingHopperWaterPrecharge] = useState<number>(waitingHopperWaterPrecharge);
   const [draftOperationMode, setDraftOperationMode] = useState<'SIMULASI' | 'PRODUKSI'>(operationMode);
+  const [draftTicketingIntegrationMode, setDraftTicketingIntegrationMode] = useState<'TIKETING' | 'NON_TIKETING'>(ticketingIntegrationMode);
   const [draftJumlahSilo, setDraftJumlahSilo] = useState<number>(jumlahSilo);
 
   useEffect(() => {
@@ -270,6 +275,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setDraftOperationMode(operationMode);
   }, [operationMode]);
   useEffect(() => {
+    setDraftTicketingIntegrationMode(ticketingIntegrationMode);
+  }, [ticketingIntegrationMode]);
+  useEffect(() => {
     setDraftJumlahSilo(jumlahSilo);
   }, [jumlahSilo]);
 
@@ -283,6 +291,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     draftWaitingHopperWaterDelay !== waitingHopperWaterDelay ||
     draftWaitingHopperWaterPrecharge !== waitingHopperWaterPrecharge ||
     draftOperationMode !== operationMode ||
+    draftTicketingIntegrationMode !== ticketingIntegrationMode ||
     draftJumlahSilo !== jumlahSilo;
 
   const handleSaveSystemSettings = () => {
@@ -295,6 +304,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setWaitingHopperWaterDelay?.(draftWaitingHopperWaterDelay);
     setWaitingHopperWaterPrecharge?.(draftWaitingHopperWaterPrecharge);
     setOperationMode?.(draftOperationMode);
+    setTicketingIntegrationMode?.(draftTicketingIntegrationMode);
     setJumlahSilo?.(draftJumlahSilo);
 
     localStorage.setItem('batching_plant_mode', draftBatchingMode);
@@ -306,6 +316,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     localStorage.setItem('waiting_hopper_water_delay', draftWaitingHopperWaterDelay.toString());
     localStorage.setItem('waiting_hopper_water_precharge', draftWaitingHopperWaterPrecharge.toString());
     localStorage.setItem('operation_mode', draftOperationMode);
+    localStorage.setItem('hmi_ticketing_integration_mode', draftTicketingIntegrationMode);
     localStorage.setItem('jumlah_silo', draftJumlahSilo.toString());
     window.dispatchEvent(new Event('batching_plant_mode_updated'));
 
@@ -320,6 +331,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const getFallbackCap = () => ({
     pasir: batchingPlantMode === 'SYSTEM_3' ? 15000 : 5000,
     batu: batchingPlantMode === 'SYSTEM_3' ? 20000 : 5000,
+    aggregate: 5000,
     semen: 2000,
     air: 1000,
     mixerGeometris: 4.0,
@@ -878,7 +890,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   )}
                   {draftBatchingMode === 'SYSTEM_2' && (
                     <p className="text-slate-400">
-                      Sistem 1 Timbangan Aggregate Serial (Tidak Tercampur). Penimbangan selalu mendahulukan Pasir saja sampai selesai total (mengacu Kapasitas Timbangan Pasir) dan di-discharge hingga kosong (0 kg), baru dilanjutkan menimbang Batu sampai selesai (mengacu Kapasitas Timbangan Batu).
+                      {draftSystem2WeighingMethod === 'kumulatif'
+                        ? 'Sistem 1 Timbangan Aggregate KUMULATIF (Pasir + Batu digabung dalam 1 hopper). Gate dibuka berurutan P1 → P2 → B1 → B2 hingga batas 1 Kapasitas Timbangan Aggregate lalu di-discharge sekaligus. Jika total melebihi kapasitas Aggregate, otomatis dipecah multi-tahap (Opsi A).'
+                        : 'Sistem 1 Timbangan Aggregate INDEPENDENT / Serial (Tidak Tercampur). Penimbangan selalu mendahulukan Pasir saja sampai selesai total (mengacu Kapasitas Timbangan Pasir) dan di-discharge hingga kosong (0 kg), baru dilanjutkan menimbang Batu sampai selesai (mengacu Kapasitas Timbangan Batu).'}
                     </p>
                   )}
                   {draftBatchingMode === 'SYSTEM_3' && (
@@ -889,20 +903,83 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </div>
               </div>
 
-              {/* Info box for System 2: Pasir-first -> Batu-second strictly separated */}
+              {/* Sub-mode selector EXCLUSIVELY for System 2: INDEPENDENT vs KUMULATIF */}
               {draftBatchingMode === 'SYSTEM_2' && (
-                <div className="bg-[#060a12]/80 border border-amber-500/35 rounded-[5px] p-4 space-y-2.5">
+                <div className="bg-[#060a12]/80 border border-amber-500/35 rounded-[5px] p-4 space-y-3">
                   <div className="flex items-center justify-between border-b border-amber-500/20 pb-2 flex-wrap gap-2">
                     <span className="text-[10px] font-sans font-black text-amber-300 uppercase tracking-wider">
-                      LOGIKA KERJA SYSTEM 2 (PASIR TUNTAS → BATU TUNTAS)
+                      METODE PENIMBANGAN AGGREGATE (KHUSUS SYSTEM 2)
                     </span>
-                    <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-400/40 text-[8.5px] font-mono font-black text-amber-300 uppercase">
-                      TIDAK BERCAMPUR • KAPASITAS TERPISAH
+                    <span className={`px-2 py-0.5 rounded border text-[8.5px] font-mono font-black uppercase ${
+                      draftSystem2WeighingMethod === 'kumulatif'
+                        ? 'bg-cyan-500/15 border-cyan-400/45 text-[#00ffd0]'
+                        : 'bg-amber-500/15 border-amber-400/40 text-amber-300'
+                    }`}>
+                      {draftSystem2WeighingMethod === 'kumulatif'
+                        ? 'KUMULATIF • 1 KAPASITAS AGGREGATE'
+                        : 'INDEPENDENT • KAPASITAS TERPISAH'}
                     </span>
                   </div>
-                  <p className="text-[10px] font-mono text-slate-300 normal-case leading-relaxed">
-                    Sistem selalu menimbang <strong className="text-[#00ffd0]">Pasir saja terlebih dahulu sampai 100% selesai</strong> (menggunakan referensi <strong>Kapasitas Timbangan Pasir</strong>; otomatis dipecah multi-tahap jika target Pasir melebihi kapasitas Pasir). Setelah seluruh Pasir selesai di-<em>discharge</em> hingga kosong (0 kg), barulah sistem menimbang <strong className="text-amber-300">Batu sampai selesai</strong> (menggunakan referensi <strong>Kapasitas Timbangan Batu</strong>). Kapasitas Pasir dan Batu berdiri sendiri, tidak pernah tertukar dan tidak pernah tercampur.
-                  </p>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDraftSystem2WeighingMethod('independen');
+                        setSystemSettingSavedMsg(null);
+                      }}
+                      className={`text-left p-3 rounded-[5px] border transition-all cursor-pointer space-y-1.5 ${
+                        draftSystem2WeighingMethod === 'independen'
+                          ? 'bg-amber-500/15 border-amber-400 shadow-[0_0_14px_rgba(245,158,11,0.2)]'
+                          : 'bg-[#080d18] border-slate-800 hover:border-slate-600 opacity-75 hover:opacity-100'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className={`text-[10.5px] font-sans font-black uppercase tracking-wider ${
+                          draftSystem2WeighingMethod === 'independen' ? 'text-amber-300' : 'text-slate-300'
+                        }`}>
+                          1. INDEPENDENT (TERPISAH)
+                        </span>
+                        <span className={`w-2.5 h-2.5 rounded-full border ${
+                          draftSystem2WeighingMethod === 'independen'
+                            ? 'bg-amber-400 border-amber-200 shadow-[0_0_8px_#fbbf24]'
+                            : 'bg-slate-900 border-slate-600'
+                        }`} />
+                      </div>
+                      <p className="text-[9.5px] font-mono text-slate-300 normal-case leading-relaxed">
+                        Seperti yang berjalan sekarang: <strong className="text-[#00ffd0]">Pasir ditimbang tuntas</strong> &rarr; dump hingga 0 kg &rarr; baru <strong className="text-amber-300">Batu ditimbang tuntas</strong> &rarr; dump hingga 0 kg. Kapasitas Pasir dan Batu tetap terpisah.
+                      </p>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDraftSystem2WeighingMethod('kumulatif');
+                        setSystemSettingSavedMsg(null);
+                      }}
+                      className={`text-left p-3 rounded-[5px] border transition-all cursor-pointer space-y-1.5 ${
+                        draftSystem2WeighingMethod === 'kumulatif'
+                          ? 'bg-cyan-500/15 border-[#00ffd0] shadow-[0_0_14px_rgba(0,255,208,0.2)]'
+                          : 'bg-[#080d18] border-slate-800 hover:border-slate-600 opacity-75 hover:opacity-100'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className={`text-[10.5px] font-sans font-black uppercase tracking-wider ${
+                          draftSystem2WeighingMethod === 'kumulatif' ? 'text-[#00ffd0]' : 'text-slate-300'
+                        }`}>
+                          2. KUMULATIF (GABUNG 1 TIMBANGAN)
+                        </span>
+                        <span className={`w-2.5 h-2.5 rounded-full border ${
+                          draftSystem2WeighingMethod === 'kumulatif'
+                            ? 'bg-[#00ffd0] border-cyan-200 shadow-[0_0_8px_#00ffd0]'
+                            : 'bg-slate-900 border-slate-600'
+                        }`} />
+                      </div>
+                      <p className="text-[9.5px] font-mono text-slate-300 normal-case leading-relaxed">
+                        <strong className="text-[#00ffd0]">Pasir (P1 &rarr; P2) &amp; Batu (B1 &rarr; B2)</strong> ditimbang berurutan ditumpuk di 1 timbangan yang sama memakai <strong className="text-amber-300">1 Kapasitas Aggregate</strong> lalu dump sekaligus. Jika total &gt; kapasitas, otomatis multi-tahap (isi penuh &rarr; dump &rarr; lanjut sisa).
+                      </p>
+                    </button>
+                  </div>
                 </div>
               )}
 
@@ -1208,6 +1285,89 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </div>
               </div>
 
+              {/* MODE INTEGRASI TICKETING (KHUSUS ADMIN) */}
+              {(() => {
+                const roleStr = (currentUser?.jabatan || "Operator").toUpperCase();
+                const canChangeTicketingMode =
+                  !onBackToHmi ||
+                  roleStr.includes("ADMIN") ||
+                  roleStr.includes("DIREKTUR") ||
+                  roleStr.includes("MANAGER") ||
+                  roleStr.includes("OWNER");
+                return (
+                  <div className="bg-[#060a12]/80 border border-slate-800/80 rounded-[5px] p-4 space-y-4">
+                    <div className="flex items-center justify-between border-b border-slate-800 pb-2 flex-wrap gap-2">
+                      <div className="flex flex-col">
+                        <div className="flex items-center gap-2">
+                          <span className="text-[10px] font-sans font-black text-cyan-400 uppercase tracking-wider">
+                            MODE INTEGRASI TICKETING
+                          </span>
+                          {!canChangeTicketingMode && (
+                            <span className="text-[8px] font-mono font-black px-1.5 py-0.5 rounded bg-rose-950/70 text-rose-300 border border-rose-500/40 uppercase">
+                              DIKUNCI • KHUSUS ADMIN
+                            </span>
+                          )}
+                        </div>
+                        <span className="text-[8.5px] font-mono text-slate-500 uppercase">
+                          PILIH APAKAH HMI TERHUBUNG DENGAN APLIKASI ADMIN TICKETING ATAU BERJALAN MANDIRI (NON-TIKETING).
+                        </span>
+                      </div>
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          disabled={!canChangeTicketingMode}
+                          onClick={() => {
+                            if (!canChangeTicketingMode) return;
+                            setDraftTicketingIntegrationMode('TIKETING');
+                            setSystemSettingSavedMsg(null);
+                          }}
+                          className={`text-[9.5px] font-black px-3 py-1 rounded transition-all select-none font-mono ${
+                            !canChangeTicketingMode ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'
+                          } ${
+                            draftTicketingIntegrationMode === 'TIKETING'
+                              ? 'bg-cyan-500 hover:bg-cyan-400 text-black font-black'
+                              : 'bg-[#121c32] hover:bg-slate-800 text-slate-400 border border-slate-800 font-bold'
+                          }`}
+                        >
+                          TIKETING (TERHUBUNG)
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!canChangeTicketingMode}
+                          onClick={() => {
+                            if (!canChangeTicketingMode) return;
+                            setDraftTicketingIntegrationMode('NON_TIKETING');
+                            setSystemSettingSavedMsg(null);
+                          }}
+                          className={`text-[9.5px] font-black px-3 py-1 rounded transition-all select-none font-mono ${
+                            !canChangeTicketingMode ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'
+                          } ${
+                            draftTicketingIntegrationMode === 'NON_TIKETING'
+                              ? 'bg-indigo-500 hover:bg-indigo-400 text-white font-black'
+                              : 'bg-[#121c32] hover:bg-slate-800 text-slate-400 border border-slate-800 font-bold'
+                          }`}
+                        >
+                          NON-TIKETING (MANDIRI)
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="p-3 bg-slate-900/30 border border-slate-850/55 rounded text-[10px] font-mono uppercase space-y-1.5 leading-relaxed">
+                      <span className="text-cyan-400 font-bold col-span-full">DESKRIPSI MODE INTEGRASI:</span>
+                      {draftTicketingIntegrationMode === 'TIKETING' ? (
+                        <p className="text-slate-400 normal-case leading-normal mt-1">
+                          HMI terhubung ke <strong className="text-cyan-300">Aplikasi Admin Ticketing</strong> melalui jaringan LAN lokal: menerima daftar <strong>Buka Jalur Aktif</strong>, perintah loading/antrian, serta mengirim balik status proses dan hasil timbang secara otomatis.
+                        </p>
+                      ) : (
+                        <p className="text-slate-400 normal-case leading-normal mt-1">
+                          HMI berjalan <strong className="text-indigo-300">100% Mandiri (Non-Tiketing)</strong>: operator bebas memilih semua resep JMF dan mengisi <strong>Nama Pelanggan &amp; Lokasi Proyek</strong> secara bebas atau dari daftar pelanggan lokal HMI tanpa perlu Buka Jalur Ticketing. Seluruh perintah masuk dan sinkronisasi status Ticketing dinonaktifkan.
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                );
+              })()}
+
               {/* PENGATURAN JUMLAH SILO BATCHING PLANT */}
               <div id="setting-jumlah-silo" className="bg-[#060a12]/80 border border-slate-800/80 rounded-[5px] p-4 space-y-4">
                 <div className="flex items-center justify-between border-b border-slate-800 pb-2 flex-wrap gap-2">
@@ -1300,7 +1460,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </div>
                 <div className="px-3 py-1.5 rounded bg-cyan-950/40 border border-cyan-800/60 text-[9.5px] font-mono font-black text-cyan-300 uppercase">
                   {batchingPlantMode === 'SYSTEM_2'
-                    ? `MODE 2 AKTIF — PASIR ${(draftCapacities?.pasir ?? 5000).toLocaleString('id-ID')} KG → BATU ${(draftCapacities?.batu ?? 5000).toLocaleString('id-ID')} KG`
+                    ? system2WeighingMethod === 'kumulatif'
+                      ? `MODE 2 KUMULATIF — AGGREGATE ${(draftCapacities?.aggregate ?? draftCapacities?.pasir ?? 5000).toLocaleString('id-ID')} KG (1 TIMBANGAN)`
+                      : `MODE 2 INDEPENDENT — PASIR ${(draftCapacities?.pasir ?? 5000).toLocaleString('id-ID')} KG → BATU ${(draftCapacities?.batu ?? 5000).toLocaleString('id-ID')} KG`
                     : batchingPlantMode === 'SYSTEM_3'
                       ? 'MODE 3 AKTIF — LOSS-IN-WEIGHT (PASIR 15.000 KG / BATU 20.000 KG)'
                       : 'MODE 1 AKTIF — TIMBANGAN TERPISAH'}
@@ -1312,75 +1474,111 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </p>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-                {/* Pasir */}
-                <div className="p-4 bg-[#060a12]/80 border border-slate-800/80 rounded-[5px] flex flex-col justify-between gap-3 shadow-lg">
-                  <div className="flex justify-between items-center border-b border-slate-800 pb-2">
-                    <span className="text-[10px] font-sans font-black text-[#00ffd0] uppercase flex items-center gap-1.5">
-                      <span className="w-1.5 h-1.5 rounded-full bg-[#00ffd0] animate-pulse"></span>
-                      1. KAPASITAS TIMBANGAN PASIR
-                    </span>
-                    <span className="text-[7.5px] font-mono text-slate-500 font-bold uppercase">SAND SCALE</span>
-                  </div>
-                  <div className="space-y-2">
-                    <label className="text-[8.5px] font-mono text-slate-400 uppercase font-black block">Spesifikasi Kapasitas Maksimal (kg)</label>
-                    <div className="relative">
-                      <input
-                        type="number"
-                        min="1"
-                        step="100"
-                        value={draftCapacities?.pasir ?? (batchingPlantMode === 'SYSTEM_3' ? 15000 : 5000)}
-                        onChange={(e) => {
-                          const val = Math.max(1, parseInt(e.target.value) || 0);
-                          setDraftCapacities(prev => ({ ...prev, pasir: val }));
-                          setCapacitySavedMsg(null);
-                        }}
-                        className="bg-[#05080e] border border-cyan-900/40 hover:border-[#00ffd0]/45 focus:border-[#00ffd0] text-cyan-405 text-xs font-mono font-extrabold p-2 px-3 pr-10 rounded outline-none w-full transition-all"
-                      />
-                      <span className="absolute right-3 top-2.5 text-[8.5px] font-mono text-slate-500 font-extrabold">KG</span>
+                {batchingPlantMode === 'SYSTEM_2' && system2WeighingMethod === 'kumulatif' ? (
+                  /* SYSTEM 2 KUMULATIF: Hanya 1 Kapasitas Timbangan Aggregate (Pasir + Batu gabung) */
+                  <div className="md:col-span-2 p-4 bg-[#060a12]/80 border border-cyan-500/45 rounded-[5px] flex flex-col justify-between gap-3 shadow-lg">
+                    <div className="flex justify-between items-center border-b border-slate-800 pb-2">
+                      <span className="text-[10px] font-sans font-black text-[#00ffd0] uppercase flex items-center gap-1.5">
+                        <span className="w-1.5 h-1.5 rounded-full bg-[#00ffd0] animate-pulse"></span>
+                        1. KAPASITAS TIMBANGAN AGGREGATE (PASIR + BATU — KUMULATIF)
+                      </span>
+                      <span className="text-[7.5px] font-mono text-amber-300 font-bold uppercase">SINGLE AGGREGATE SCALE</span>
                     </div>
+                    <div className="space-y-2 max-w-md">
+                      <label className="text-[8.5px] font-mono text-slate-400 uppercase font-black block">Spesifikasi Kapasitas Maksimal Sekali Timbang Aggregate (kg)</label>
+                      <div className="relative">
+                        <input
+                          type="number"
+                          min="1"
+                          step="100"
+                          value={draftCapacities?.aggregate ?? draftCapacities?.pasir ?? 5000}
+                          onChange={(e) => {
+                            const val = Math.max(1, parseInt(e.target.value) || 0);
+                            setDraftCapacities(prev => ({ ...prev, aggregate: val }));
+                            setCapacitySavedMsg(null);
+                          }}
+                          className="bg-[#05080e] border border-cyan-900/40 hover:border-[#00ffd0]/45 focus:border-[#00ffd0] text-cyan-405 text-xs font-mono font-extrabold p-2 px-3 pr-10 rounded outline-none w-full transition-all"
+                        />
+                        <span className="absolute right-3 top-2.5 text-[8.5px] font-mono text-slate-500 font-extrabold">KG</span>
+                      </div>
+                    </div>
+                    <p className="text-[8px] font-mono text-slate-400 normal-case leading-relaxed">
+                      Khusus SYSTEM 2 mode <strong className="text-[#00ffd0]">KUMULATIF</strong>: Pasir (P1 &rarr; P2) dan Batu (B1 &rarr; B2) ditimbang ditumpuk dalam 1 hopper timbangan yang sama hingga batas kapasitas ini lalu di-discharge sekaligus. Jika total Pasir + Batu melebihi kapasitas ini (misal total 3.000 kg &gt; kapasitas 2.000 kg), sistem otomatis mengisi penuh Tahap 1 (2.000 kg) &rarr; dump hingga 0 kg &rarr; lanjut menimbang sisa Tahap 2 (1.000 kg) &rarr; dump.
+                    </p>
                   </div>
-                  <p className="text-[8px] font-mono text-slate-500 normal-case leading-relaxed">
-                    {batchingPlantMode === 'SYSTEM_3'
-                      ? 'Kapasitas total grup bin pasir pada Mode 3 Loss-In-Weight (Default: 15.000 kg).'
-                      : 'Referensi batas atas sekali timbang pasir. Contoh: jika 1 mixing butuh 2.700 kg dan kapasitas 2.000 kg, sistem menimbang 2.000 kg lalu discharge, lalu menimbang sisa 700 kg dan discharge sebelum mixing.'}
-                  </p>
-                </div>
+                ) : (
+                  <>
+                    {/* Pasir */}
+                    <div className="p-4 bg-[#060a12]/80 border border-slate-800/80 rounded-[5px] flex flex-col justify-between gap-3 shadow-lg">
+                      <div className="flex justify-between items-center border-b border-slate-800 pb-2">
+                        <span className="text-[10px] font-sans font-black text-[#00ffd0] uppercase flex items-center gap-1.5">
+                          <span className="w-1.5 h-1.5 rounded-full bg-[#00ffd0] animate-pulse"></span>
+                          1. KAPASITAS TIMBANGAN PASIR
+                        </span>
+                        <span className="text-[7.5px] font-mono text-slate-500 font-bold uppercase">SAND SCALE</span>
+                      </div>
+                      <div className="space-y-2">
+                        <label className="text-[8.5px] font-mono text-slate-400 uppercase font-black block">Spesifikasi Kapasitas Maksimal (kg)</label>
+                        <div className="relative">
+                          <input
+                            type="number"
+                            min="1"
+                            step="100"
+                            value={draftCapacities?.pasir ?? (batchingPlantMode === 'SYSTEM_3' ? 15000 : 5000)}
+                            onChange={(e) => {
+                              const val = Math.max(1, parseInt(e.target.value) || 0);
+                              setDraftCapacities(prev => ({ ...prev, pasir: val }));
+                              setCapacitySavedMsg(null);
+                            }}
+                            className="bg-[#05080e] border border-cyan-900/40 hover:border-[#00ffd0]/45 focus:border-[#00ffd0] text-cyan-405 text-xs font-mono font-extrabold p-2 px-3 pr-10 rounded outline-none w-full transition-all"
+                          />
+                          <span className="absolute right-3 top-2.5 text-[8.5px] font-mono text-slate-500 font-extrabold">KG</span>
+                        </div>
+                      </div>
+                      <p className="text-[8px] font-mono text-slate-500 normal-case leading-relaxed">
+                        {batchingPlantMode === 'SYSTEM_3'
+                          ? 'Kapasitas total grup bin pasir pada Mode 3 Loss-In-Weight (Default: 15.000 kg).'
+                          : 'Referensi batas atas sekali timbang pasir. Contoh: jika 1 mixing butuh 2.700 kg dan kapasitas 2.000 kg, sistem menimbang 2.000 kg lalu discharge, lalu menimbang sisa 700 kg dan discharge sebelum mixing.'}
+                      </p>
+                    </div>
 
-                {/* Batu */}
-                <div className="p-4 bg-[#060a12]/80 border border-slate-800/80 rounded-[5px] flex flex-col justify-between gap-3 shadow-lg">
-                  <div className="flex justify-between items-center border-b border-slate-800 pb-2">
-                    <span className="text-[10px] font-sans font-black text-amber-450 uppercase flex items-center gap-1.5">
-                      <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse"></span>
-                      2. KAPASITAS TIMBANGAN BATU
-                    </span>
-                    <span className="text-[7.5px] font-mono text-slate-500 font-bold uppercase">STONE SCALE</span>
-                  </div>
-                  <div className="space-y-2">
-                    <label className="text-[8.5px] font-mono text-slate-404 uppercase font-black block">Spesifikasi Kapasitas Maksimal (kg)</label>
-                    <div className="relative">
-                      <input
-                        type="number"
-                        min="1"
-                        step="100"
-                        value={draftCapacities?.batu ?? (batchingPlantMode === 'SYSTEM_3' ? 20000 : 5000)}
-                        onChange={(e) => {
-                          const val = Math.max(1, parseInt(e.target.value) || 0);
-                          setDraftCapacities(prev => ({ ...prev, batu: val }));
-                          setCapacitySavedMsg(null);
-                        }}
-                        className="bg-[#05080e] border border-cyan-900/40 hover:border-[#00ffd0]/45 focus:border-[#00ffd0] text-cyan-405 text-xs font-mono font-extrabold p-2 px-3 pr-10 rounded outline-none w-full transition-all"
-                      />
-                      <span className="absolute right-3 top-2.5 text-[8.5px] font-mono text-slate-500 font-extrabold">KG</span>
+                    {/* Batu */}
+                    <div className="p-4 bg-[#060a12]/80 border border-slate-800/80 rounded-[5px] flex flex-col justify-between gap-3 shadow-lg">
+                      <div className="flex justify-between items-center border-b border-slate-800 pb-2">
+                        <span className="text-[10px] font-sans font-black text-amber-450 uppercase flex items-center gap-1.5">
+                          <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse"></span>
+                          2. KAPASITAS TIMBANGAN BATU
+                        </span>
+                        <span className="text-[7.5px] font-mono text-slate-500 font-bold uppercase">STONE SCALE</span>
+                      </div>
+                      <div className="space-y-2">
+                        <label className="text-[8.5px] font-mono text-slate-404 uppercase font-black block">Spesifikasi Kapasitas Maksimal (kg)</label>
+                        <div className="relative">
+                          <input
+                            type="number"
+                            min="1"
+                            step="100"
+                            value={draftCapacities?.batu ?? (batchingPlantMode === 'SYSTEM_3' ? 20000 : 5000)}
+                            onChange={(e) => {
+                              const val = Math.max(1, parseInt(e.target.value) || 0);
+                              setDraftCapacities(prev => ({ ...prev, batu: val }));
+                              setCapacitySavedMsg(null);
+                            }}
+                            className="bg-[#05080e] border border-cyan-900/40 hover:border-[#00ffd0]/45 focus:border-[#00ffd0] text-cyan-405 text-xs font-mono font-extrabold p-2 px-3 pr-10 rounded outline-none w-full transition-all"
+                          />
+                          <span className="absolute right-3 top-2.5 text-[8.5px] font-mono text-slate-500 font-extrabold">KG</span>
+                        </div>
+                      </div>
+                      <p className="text-[8px] font-mono text-slate-500 normal-case leading-relaxed">
+                        {batchingPlantMode === 'SYSTEM_3'
+                          ? 'Kapasitas total grup bin batu pada Mode 3 Loss-In-Weight (Default: 20.000 kg).'
+                          : (batchingPlantMode === 'SYSTEM_2'
+                              ? 'Referensi batas atas sekali timbang batu/split khusus pada SYSTEM 2 setelah seluruh Pasir selesai ditimbang & di-discharge hingga kosong. Otomatis multi-timbang jika target Batu melebihi kapasitas ini (tidak tertukar dengan kapasitas Pasir).'
+                              : 'Referensi batas atas sekali timbang batu/split. Otomatis multi-timbang jika target melebihi kapasitas ini.')}
+                      </p>
                     </div>
-                  </div>
-                  <p className="text-[8px] font-mono text-slate-500 normal-case leading-relaxed">
-                    {batchingPlantMode === 'SYSTEM_3'
-                      ? 'Kapasitas total grup bin batu pada Mode 3 Loss-In-Weight (Default: 20.000 kg).'
-                      : (batchingPlantMode === 'SYSTEM_2'
-                          ? 'Referensi batas atas sekali timbang batu/split khusus pada SYSTEM 2 setelah seluruh Pasir selesai ditimbang & di-discharge hingga kosong. Otomatis multi-timbang jika target Batu melebihi kapasitas ini (tidak tertukar dengan kapasitas Pasir).'
-                          : 'Referensi batas atas sekali timbang batu/split. Otomatis multi-timbang jika target melebihi kapasitas ini.')}
-                  </p>
-                </div>
+                  </>
+                )}
 
                 {/* Semen */}
                 <div className="p-4 bg-[#060a12]/80 border border-slate-800/80 rounded-[5px] flex flex-col justify-between gap-3 shadow-lg">

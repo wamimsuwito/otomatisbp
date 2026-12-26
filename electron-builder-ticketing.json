@@ -1,0 +1,60 @@
+{
+  "appId": "com.farika.batchingplant.ticketing",
+  "productName": "FRP Admin Ticketing",
+  "extraMetadata": {
+    "name": "frp-admin-ticketing",
+    "main": "electron-ticketing.cjs"
+  },
+  "npmRebuild": false,
+  "buildDependenciesFromSource": false,
+  "electronDownload": {
+    "mirror": "https://cdn.npmmirror.com/binaries/electron/"
+  },
+  "directories": {
+    "output": "dist-ticketing-package"
+  },
+  "files": [
+    "dist-ticketing-web/**/*",
+    "electron-ticketing.cjs",
+    "preload.cjs",
+    "package.json",
+    "build/icon.png",
+    "build/icon.ico",
+    "!dist/**/*",
+    "!electron.cjs",
+    "!license-generator/**/*"
+  ],
+  "win": {
+    "target": [
+      {
+        "target": "nsis",
+        "arch": [
+          "x64"
+        ]
+      }
+    ],
+    "icon": "build/icon.ico",
+    "publisherName": "Wamin Suwito"
+  },
+  "nsis": {
+    "oneClick": false,
+    "allowToChangeInstallationDirectory": true,
+    "createDesktopShortcut": "always",
+    "createStartMenuShortcut": true,
+    "shortcutName": "FRP Admin Ticketing",
+    "artifactName": "FRP Admin Ticketing_Setup_${arch}.exe",
+    "uninstallDisplayName": "FRP Admin Ticketing",
+    "installerIcon": "build/icon.ico",
+    "uninstallerIcon": "build/icon.ico",
+    "installerHeaderIcon": "build/icon.ico",
+    "runAfterFinish": true
+  },
+  "mac": {
+    "target": "dmg",
+    "icon": "build/icon.png"
+  },
+  "linux": {
+    "target": "AppImage",
+    "icon": "build/icon.png"
+  }
+}

@@ -63,6 +63,9 @@ export interface ArchivedBatchRecord {
   plantId?: string;
   plantName?: string;
   plantCompany?: string;
+  ticketingDispatchId?: string;
+  ticketingJalurId?: string;
+  ticketingNamaJalur?: string;
 }
 
 const IDB_NAME = "FarikaBPPermanentArchive";

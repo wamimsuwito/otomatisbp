@@ -66,6 +66,7 @@ export interface ManualDumpTrackerState {
 
 export interface ManualDumpChannelLive {
   dumpedKg: number;
+  cumulativeKg: number;
   cycles: number;
   phase: ManualScalePhase;
   currentWeight: number;
@@ -498,9 +499,14 @@ export function getManualDumpSummary(state: ManualDumpTrackerState): ManualDumpS
     const ch = state.channels[key];
     const activeDrop = ch.phase === "DUMPING" ? Math.max(0, ch.peak - ch.trough) : 0;
     const totalDumped = Math.round((ch.committedDumped + activeDrop) * 10) / 10;
+    // Total akumulasi real-time (yang sudah di-dump + yang sedang di hopper saat ini) tanpa double-count saat dumping
+    const activeCycleWeight =
+      ch.phase === "DUMPING" ? Math.max(ch.peak, ch.lastWeight) : ch.lastWeight;
+    const cumulativeKg = Math.round((ch.committedDumped + activeCycleWeight) * 10) / 10;
     const cycles = ch.dumpCycles + (ch.phase === "DUMPING" && activeDrop > 0 ? 1 : 0);
     return {
       dumpedKg: totalDumped,
+      cumulativeKg,
       cycles,
       phase: ch.phase,
       currentWeight: Math.round(ch.lastWeight * 10) / 10,
@@ -516,16 +522,35 @@ export function getManualDumpSummary(state: ManualDumpTrackerState): ManualDumpS
   let liveUnattr = agg4.committed.unattributed;
   let aggActiveDrop = 0;
 
+  let cumP1 = agg4.committed.pasir1 + agg4.inHopper.pasir1;
+  let cumP2 = agg4.committed.pasir2 + agg4.inHopper.pasir2;
+  let cumB1 = agg4.committed.batu1 + agg4.inHopper.batu1;
+  let cumB2 = agg4.committed.batu2 + agg4.inHopper.batu2;
+
   if (agg4.enabled && agg4.phase === "DUMPING") {
     aggActiveDrop = Math.max(0, agg4.dumpStartPeak - agg4.trough);
+    const startSum =
+      agg4.dumpStartInHopper.pasir1 +
+      agg4.dumpStartInHopper.pasir2 +
+      agg4.dumpStartInHopper.batu1 +
+      agg4.dumpStartInHopper.batu2 +
+      agg4.dumpStartInHopper.unattributed;
+
+    if (startSum > 0 && agg4.dumpStartPeak > 0) {
+      const fullFactor = agg4.dumpStartPeak / startSum;
+      cumP1 = agg4.committed.pasir1 + agg4.dumpStartInHopper.pasir1 * fullFactor;
+      cumP2 = agg4.committed.pasir2 + agg4.dumpStartInHopper.pasir2 * fullFactor;
+      cumB1 = agg4.committed.batu1 + agg4.dumpStartInHopper.batu1 * fullFactor;
+      cumB2 = agg4.committed.batu2 + agg4.dumpStartInHopper.batu2 * fullFactor;
+    } else {
+      cumP1 = agg4.committed.pasir1 + agg4.dumpStartInHopper.pasir1;
+      cumP2 = agg4.committed.pasir2 + agg4.dumpStartInHopper.pasir2;
+      cumB1 = agg4.committed.batu1 + agg4.dumpStartInHopper.batu1;
+      cumB2 = agg4.committed.batu2 + agg4.dumpStartInHopper.batu2;
+    }
+
     if (aggActiveDrop > 0 && agg4.dumpStartPeak > 0) {
       const ratio = Math.min(1, aggActiveDrop / agg4.dumpStartPeak);
-      const startSum =
-        agg4.dumpStartInHopper.pasir1 +
-        agg4.dumpStartInHopper.pasir2 +
-        agg4.dumpStartInHopper.batu1 +
-        agg4.dumpStartInHopper.batu2 +
-        agg4.dumpStartInHopper.unattributed;
 
       if (startSum > 0) {
         const scaleFactor = (agg4.dumpStartPeak / startSum) * ratio;
@@ -561,12 +586,13 @@ export function getManualDumpSummary(state: ManualDumpTrackerState): ManualDumpS
   let batuLive = build("batu");
 
   // Pada SYSTEM 2 saat 4-sinyal aktif dipakai, tampilkan total Pasir (P1+P2) dan Batu (B1+B2)
-  // yang sesungguhnya sudah ter-dumping agar kartu ringkasan live langsung akurat.
+  // yang sesungguhnya sudah ter-dumping serta akumulasi kumulatif (dumped + isi hopper).
   if (agg4.enabled && agg4.used) {
     const aggCycles =
       agg4.dumpCycles + (agg4.phase === "DUMPING" && aggActiveDrop > 0 ? 1 : 0);
     pasirLive = {
       dumpedKg: r1(agg4Summary.pasir1 + agg4Summary.pasir2),
+      cumulativeKg: r1(cumP1 + cumP2),
       cycles: aggCycles,
       phase: agg4.phase,
       currentWeight: r1(agg4Summary.inHopperPasir1 + agg4Summary.inHopperPasir2),
@@ -574,6 +600,7 @@ export function getManualDumpSummary(state: ManualDumpTrackerState): ManualDumpS
     };
     batuLive = {
       dumpedKg: r1(agg4Summary.batu1 + agg4Summary.batu2),
+      cumulativeKg: r1(cumB1 + cumB2),
       cycles: aggCycles,
       phase: agg4.phase,
       currentWeight: r1(agg4Summary.inHopperBatu1 + agg4Summary.inHopperBatu2),
@@ -594,6 +621,7 @@ export function isManualDumpSummaryEqual(a: ManualDumpSummary, b: ManualDumpSumm
   for (const k of SCALE_KEYS) {
     if (
       a[k].dumpedKg !== b[k].dumpedKg ||
+      a[k].cumulativeKg !== b[k].cumulativeKg ||
       a[k].cycles !== b[k].cycles ||
       a[k].phase !== b[k].phase
     ) {
@@ -674,23 +702,128 @@ export function resolveAgg4FinalActuals(
 export function allocateManualAggregateSplit(
   totalDumpedKg: number,
   _target1Kg: number,
-  target2Kg: number
+  target2Kg: number,
+  stepKg = 1
 ): { actual1: number; actual2: number } {
-  const total = Math.max(0, Math.round(Number(totalDumpedKg) || 0));
-  const spec2 = Math.max(0, Math.round(Number(target2Kg) || 0));
+  const step = Number.isFinite(stepKg) && stepKg > 1 ? Math.round(stepKg) : 1;
+  const snapStep = (v: number) => Math.max(0, Math.round(v / step) * step);
+  const total = snapStep(Number(totalDumpedKg) || 0);
+  const rawSpec2 = Math.max(0, Number(target2Kg) || 0);
+  const spec2 = snapStep(rawSpec2);
 
   if (total <= 0) {
     return { actual1: 0, actual2: 0 };
   }
-  if (spec2 <= 0) {
+  if (rawSpec2 <= 0) {
     return { actual1: total, actual2: 0 };
   }
 
-  // Offset acak integer -20 .. +20 kg
-  const offset = Math.floor(Math.random() * 41) - 20;
+  // Offset acak -20 .. +20 kg sesuai divisi step (kelipatan 5 kg di Mode SIMULASI, 1 kg di Mode PRODUKSI)
+  const maxStepOffset = Math.max(1, Math.floor(20 / step));
+  const offsetSteps = Math.floor(Math.random() * (maxStepOffset * 2 + 1)) - maxStepOffset;
+  const offset = offsetSteps * step;
   const desired2 = Math.max(0, spec2 + offset);
   const actual2 = Math.min(total, desired2);
   const actual1 = Math.max(0, total - actual2);
 
   return { actual1, actual2 };
 }
+
+/**
+ * Ambang batas peringatan kelebihan berat (Over JMF) pada Mode MANUAL:
+ * - Pasir & Batu: warning muncul jika kelebihan > 50 kg
+ * - Semen & Air: warning muncul jika kelebihan > 5 kg
+ */
+export const MANUAL_OVER_JMF_THRESHOLD_KG: Record<ManualScaleKey, number> = {
+  pasir: 50,
+  batu: 50,
+  semen: 5,
+  air: 5,
+};
+
+export interface ManualOverJmfAlert {
+  key: ManualScaleKey | "aggregate";
+  label: string;
+  totalKg: number;
+  targetKg: number;
+  overKg: number;
+  thresholdKg: number;
+  message: string;
+}
+
+const formatOverKgLabel = (val: number, isFineMaterial: boolean): string => {
+  if (!isFineMaterial) {
+    return `${Math.round(val)}`;
+  }
+  const rounded = Math.round(val * 10) / 10;
+  return Number.isInteger(rounded) ? `${rounded}` : rounded.toFixed(1);
+};
+
+/**
+ * Evaluasi real-time kelebihan penimbangan Mode MANUAL terhadap target JMF total order.
+ * Memperhitungkan akumulasi seluruh penimbangan (yang sudah di-dump + yang sedang di hopper).
+ * Pada SYSTEM 2:
+ * - Jika 4-sinyal (P1/P2/B1/B2) aktif, Pasir & Batu dievaluasi masing-masing secara akurat
+ *   (contoh: timbang Pasir 400 kg lalu dump, timbang Pasir lagi 300 kg -> total 700 kg vs JMF 600 kg -> Over 100 kg).
+ * - Jika 4-sinyal tidak dipakai, total Aggregate dibandingkan terhadap total JMF (Pasir + Batu).
+ */
+export function evaluateManualOverJmfWarnings(
+  summary: ManualDumpSummary,
+  targets: Record<ManualScaleKey, number>,
+  isSystem2: boolean
+): ManualOverJmfAlert[] {
+  const alerts: ManualOverJmfAlert[] = [];
+
+  const checkChannel = (key: ManualScaleKey, label: string, isFine: boolean) => {
+    const target = Math.max(0, Number(targets[key]) || 0);
+    if (target <= 0) return;
+    const total = Math.max(0, Number(summary[key].cumulativeKg) || 0);
+    const overRaw = isFine
+      ? Math.round((total - target) * 10) / 10
+      : Math.round(total - target);
+    const threshold = MANUAL_OVER_JMF_THRESHOLD_KG[key];
+    if (overRaw > threshold) {
+      const overText = formatOverKgLabel(overRaw, isFine);
+      alerts.push({
+        key,
+        label,
+        totalKg: isFine ? Math.round(total * 10) / 10 : Math.round(total),
+        targetKg: isFine ? Math.round(target * 10) / 10 : Math.round(target),
+        overKg: overRaw,
+        thresholdKg: threshold,
+        message: `${label} OVER DARI JMF ${overText} KG`,
+      });
+    }
+  };
+
+  if (isSystem2 && !summary.agg4.used) {
+    // SYSTEM 2 tanpa sinyal P1/P2/B1/B2: bandingkan total aggregate terhadap total target (Pasir + Batu)
+    const targetAgg = Math.max(0, Number(targets.pasir) || 0) + Math.max(0, Number(targets.batu) || 0);
+    if (targetAgg > 0) {
+      const totalAgg =
+        Math.max(0, Number(summary.pasir.cumulativeKg) || 0) +
+        Math.max(0, Number(summary.batu.cumulativeKg) || 0);
+      const overAgg = Math.round(totalAgg - targetAgg);
+      if (overAgg > MANUAL_OVER_JMF_THRESHOLD_KG.pasir) {
+        alerts.push({
+          key: "aggregate",
+          label: "AGGREGATE",
+          totalKg: Math.round(totalAgg),
+          targetKg: Math.round(targetAgg),
+          overKg: overAgg,
+          thresholdKg: MANUAL_OVER_JMF_THRESHOLD_KG.pasir,
+          message: `AGGREGATE OVER DARI JMF ${overAgg} KG`,
+        });
+      }
+    }
+  } else {
+    checkChannel("pasir", "PASIR", false);
+    checkChannel("batu", "BATU", false);
+  }
+
+  checkChannel("semen", "SEMEN", true);
+  checkChannel("air", "AIR", true);
+
+  return alerts;
+}
+

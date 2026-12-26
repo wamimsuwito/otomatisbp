@@ -894,7 +894,7 @@ export const SettingComPort: React.FC = () => {
 
             <div className="flex-1 font-mono text-[8.2px] text-slate-400 space-y-1 overflow-y-auto pr-1 select-text max-h-[180px]">
               {consoleLogs.map((log, i) => (
-                <div key={i} className="leading-tight truncate hover:bg-slate-900/55 rounded py-0.5 px-1" title={log}>
+                <div key={i} className="leading-tight break-all whitespace-pre-wrap hover:bg-slate-900/55 rounded py-0.5 px-1" title={log}>
                   <span className="text-cyan-500/80 mr-1">&gt;&gt;</span>
                   {log}
                 </div>

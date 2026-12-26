@@ -118,6 +118,12 @@ class WebSerialManager {
   private hasBootSynced: boolean = false;
   private bootFlushTimer: any = null;
   private lastTelemetryLogTime: number = 0;
+  private lastLoggedAggBtns: Record<"pasir1" | "pasir2" | "batu1" | "batu2", boolean> = {
+    pasir1: false,
+    pasir2: false,
+    batu1: false,
+    batu2: false,
+  };
 
   // Heartbeat and Reconnect handles (pakai Web Worker timer agar kebal terhadap throttling tab/jendela)
   private heartbeatInterval: any = null;
@@ -1072,6 +1078,26 @@ class WebSerialManager {
             console.error("Error in telemetry delivery:", telemetryErr);
           }
         });
+        if (parsed?.btn && typeof parsed.btn === "object") {
+          const aggDefs: Array<{ key: "pasir1" | "pasir2" | "batu1" | "batu2"; label: string }> = [
+            { key: "pasir1", label: "PASIR 1 (Pin D3)" },
+            { key: "pasir2", label: "PASIR 2 (Pin D4)" },
+            { key: "batu1", label: "BATU 1 (Pin D5)" },
+            { key: "batu2", label: "BATU 2 (Pin D6)" },
+          ];
+          for (const item of aggDefs) {
+            const rawVal = parsed.btn[item.key];
+            if (rawVal === undefined) continue;
+            const isOn = rawVal === true || rawVal === 1 || rawVal === "1";
+            if (isOn !== this.lastLoggedAggBtns[item.key]) {
+              this.lastLoggedAggBtns[item.key] = isOn;
+              this.addLog(
+                `RX INPUT PIN -> ${item.label}: ${isOn ? "ON (AKTIF)" : "OFF"}`,
+                isOn ? "success" : "info"
+              );
+            }
+          }
+        }
         const now = Date.now();
         if (now - this.lastTelemetryLogTime >= 3000) {
           this.lastTelemetryLogTime = now;

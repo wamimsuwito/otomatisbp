@@ -26,7 +26,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   moveMimicToDisplay: (displayId) => ipcRenderer.send('move-mimic-to-display', displayId),
   toggleMimicFullscreen: () => ipcRenderer.send('toggle-mimic-fullscreen'),
   restoreMainWindow: () => ipcRenderer.send('restore-main-window'),
-  printTicketSilent: (htmlContent) => ipcRenderer.invoke('print:silent-ticket', htmlContent),
+  printTicketSilent: (htmlContent, options) => ipcRenderer.invoke('print:silent-ticket', htmlContent, options),
 
   // Sinkronisasi State Real-Time (Window 1 -> Main -> Window 2)
   syncHmiState: (state) => ipcRenderer.send('hmi:sync-state', state),
@@ -37,6 +37,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Aksi Kontrol Manual dari Mimic Panel (Window 2 -> Main -> Window 1)
   sendMimicAction: (action) => ipcRenderer.send('mimic:control-action', action),
   onRemoteAction: (callback) => subscribeChannel('hmi:remote-action', callback),
+  updateTicketingDispatchStatus: (payload) => ipcRenderer.send('ticketing:update-dispatch-status', payload),
+  reportHmiActiveBatch: (payload) => ipcRenderer.send('ticketing:active-batch', payload),
+  setTicketingIntegrationMode: (mode) => ipcRenderer.send('ticketing:set-integration-mode', mode),
 
   // Sinyal Input Hardware / Arduino Mega 2560 USB Serial (Main -> Kedua Window serentak)
   sendHardwareSignal: (payload) => ipcRenderer.send('hardware:button-event', payload),
@@ -103,7 +106,34 @@ contextBridge.exposeInMainWorld('electronAPI', {
   telegramClearLogs: () => ipcRenderer.invoke('telegram:clear-logs'),
   onTelegramCommand: (callback) => subscribeChannel('telegram:incoming-command', callback),
   onTelegramStatusUpdate: (callback) => subscribeChannel('telegram:status-update', callback),
-  onTelegramDiscoveredSender: (callback) => subscribeChannel('telegram:discovered-sender', callback)
+  onTelegramDiscoveredSender: (callback) => subscribeChannel('telegram:discovered-sender', callback),
+
+  // Bot Telegram Khusus FRP Admin Ticketing (Terpisah 100% dari Bot HMI)
+  ticketingTelegramGetConfig: () => ipcRenderer.invoke('ticketing-telegram:get-config'),
+  ticketingTelegramSaveConfig: (config) => ipcRenderer.invoke('ticketing-telegram:save-config', config),
+  ticketingTelegramTestConnection: (token) => ipcRenderer.invoke('ticketing-telegram:test-connection', token),
+  ticketingTelegramSendMessage: (chatId, text) =>
+    ipcRenderer.invoke('ticketing-telegram:send-message', { chatId, text }),
+  ticketingTelegramBroadcastWhitelist: (text) =>
+    ipcRenderer.invoke('ticketing-telegram:broadcast-whitelist', { text }),
+  ticketingTelegramGetStatus: () => ipcRenderer.invoke('ticketing-telegram:get-status'),
+  ticketingTelegramClearLogs: () => ipcRenderer.invoke('ticketing-telegram:clear-logs'),
+  ticketingTelegramAppendLog: (entry) => ipcRenderer.invoke('ticketing-telegram:append-log', entry),
+  onTicketingTelegramCommand: (callback) => subscribeChannel('ticketing-telegram:incoming-command', callback),
+  onTicketingTelegramStatusUpdate: (callback) => subscribeChannel('ticketing-telegram:status-update', callback),
+  onTicketingTelegramDiscoveredSender: (callback) =>
+    subscribeChannel('ticketing-telegram:discovered-sender', callback),
+
+  // Hybrid Cloud Firestore + Wi-Fi LAN Sync untuk Aplikasi Android "FRP QC Lapangan"
+  qcSyncGetStatus: () => ipcRenderer.invoke('qcSync:get-status'),
+  qcSyncSaveConfig: (payload) => ipcRenderer.invoke('qcSync:save-config', payload),
+  qcSyncClearCredentials: () => ipcRenderer.invoke('qcSync:clear-credentials'),
+  qcSyncPublishLocations: (payload) => ipcRenderer.invoke('qcSync:publish-locations', payload),
+  qcSyncPullReports: (payload) => ipcRenderer.invoke('qcSync:pull-reports', payload),
+  qcSyncPushWebReport: (report) => ipcRenderer.invoke('qcSync:push-web-report', report),
+  qcSyncDeleteLanReport: (reportId) => ipcRenderer.invoke('qcSync:delete-lan-report', reportId),
+  onQcSyncStatusUpdated: (callback) => subscribeChannel('qcSync:status-updated', callback),
+  onQcSyncReportReceived: (callback) => subscribeChannel('qcSync:report-received', callback)
 });
 
 window.addEventListener('DOMContentLoaded', () => {
