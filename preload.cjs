@@ -81,6 +81,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
   cloudSyncFetchAllLivePlants: () => ipcRenderer.invoke('cloudSync:fetch-all-live-plants'),
   onCloudSyncStatusUpdated: (callback) => subscribeChannel('cloudSync:status-updated', callback),
 
+  // Cloud Remote Control Bridge (FRP Command Center Kantor Pusat <-> HMI Cabang)
+  cloudRemoteSendCommand: (cmd) => ipcRenderer.invoke('cloudRemote:send-command', cmd),
+  cloudRemotePollCommands: (targetDocId) => ipcRenderer.invoke('cloudRemote:poll-commands', targetDocId),
+  cloudRemoteAckCommand: (payload) => ipcRenderer.invoke('cloudRemote:ack-command', payload),
+  cloudRemoteListCommands: (params) => ipcRenderer.invoke('cloudRemote:list-commands', params),
+  cloudRemoteSaveRegistry: (units) => ipcRenderer.invoke('cloudRemote:save-registry', units),
+  cloudRemoteFetchRegistry: () => ipcRenderer.invoke('cloudRemote:fetch-registry'),
+
   // Permanent Append-Only Local Archive Storage (Drive D:, E:, F:, dll.)
   archiveGetConfig: () => ipcRenderer.invoke('archive:get-config'),
   archiveSelectFolder: () => ipcRenderer.invoke('archive:select-folder'),

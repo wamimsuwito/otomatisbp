@@ -26,6 +26,12 @@ import {
   saveCloudSyncConfig,
   saveLiveMirroringConfig
 } from "../../lib/cloudMonitoring";
+import {
+  HmiRemoteAgentConfig,
+  REMOTE_AGENT_CONFIG_EVENT,
+  loadHmiRemoteAgentConfig,
+  saveHmiRemoteAgentConfig
+} from "../../lib/remoteCommandProtocol";
 
 interface CloudSyncPanelProps {
   logs: BatchLogSummaryInput[];
@@ -47,6 +53,7 @@ export const CloudSyncPanel: React.FC<CloudSyncPanelProps> = ({
   const [databaseIdInput, setDatabaseIdInput] = useState(DEFAULT_FIREBASE_DATABASE_ID);
   const [enabledToggle, setEnabledToggle] = useState(true);
   const [liveMirrorConfig, setLiveMirrorConfig] = useState<LiveMirroringConfig>(() => loadLiveMirroringConfig());
+  const [remoteAgentConfig, setRemoteAgentConfig] = useState<HmiRemoteAgentConfig>(() => loadHmiRemoteAgentConfig());
   const [serviceAccountPaste, setServiceAccountPaste] = useState("");
   const [showKeyEditor, setShowKeyEditor] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
@@ -84,7 +91,9 @@ export const CloudSyncPanel: React.FC<CloudSyncPanelProps> = ({
   useEffect(() => {
     refreshStatus();
     const syncMirror = () => setLiveMirrorConfig(loadLiveMirroringConfig());
+    const syncRemote = () => setRemoteAgentConfig(loadHmiRemoteAgentConfig());
     window.addEventListener(LIVE_MIRRORING_CONFIG_EVENT, syncMirror);
+    window.addEventListener(REMOTE_AGENT_CONFIG_EVENT, syncRemote);
     const api = (window as any).electronAPI;
     let unsub: any = null;
     if (api && typeof api.onCloudSyncStatusUpdated === "function") {
@@ -94,6 +103,7 @@ export const CloudSyncPanel: React.FC<CloudSyncPanelProps> = ({
     }
     return () => {
       window.removeEventListener(LIVE_MIRRORING_CONFIG_EVENT, syncMirror);
+      window.removeEventListener(REMOTE_AGENT_CONFIG_EVENT, syncRemote);
       if (typeof unsub === "function") unsub();
     };
   }, []);
@@ -464,6 +474,104 @@ export const CloudSyncPanel: React.FC<CloudSyncPanelProps> = ({
               </p>
             </div>
           )}
+        </div>
+
+        {/* SAKLAR KEAMANAN LOCAL / REMOTE — FRP COMMAND CENTER KANTOR PUSAT */}
+        <div
+          className={`rounded border p-3 space-y-2.5 transition-all ${
+            remoteAgentConfig.remoteControlEnabled
+              ? "bg-emerald-950/35 border-emerald-500/50"
+              : "bg-amber-950/20 border-amber-500/35"
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-2">
+              <Radio
+                size={15}
+                className={remoteAgentConfig.remoteControlEnabled ? "text-emerald-400 animate-pulse" : "text-amber-400"}
+              />
+              <div>
+                <div className="text-[10px] font-sans font-black uppercase text-slate-100">
+                  KENDALI JARAK JAUH — FRP COMMAND CENTER (SAKLAR LOCAL / REMOTE)
+                </div>
+                <div className="text-[8.5px] font-mono text-slate-400">
+                  {remoteAgentConfig.remoteControlEnabled
+                    ? "MODE REMOTE AKTIF — Operator Kantor Pusat dapat mengendalikan unit BP ini sesuai izin di bawah."
+                    : "MODE LOCAL ONLY (AMAN) — Kantor pusat hanya dapat memantau, tidak bisa menjalankan mesin."}
+                </div>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                const next = saveHmiRemoteAgentConfig({
+                  ...remoteAgentConfig,
+                  remoteControlEnabled: !remoteAgentConfig.remoteControlEnabled,
+                });
+                setRemoteAgentConfig(next);
+                appendLog(
+                  next.remoteControlEnabled
+                    ? "Saklar REMOTE Command Center DINYALAKAN (siap menerima perintah pusat)."
+                    : "Saklar REMOTE dimatikan — Plant kembali ke mode LOCAL ONLY."
+                );
+              }}
+              className={`px-3 py-1.5 rounded text-[9.5px] font-mono font-black uppercase border cursor-pointer ${
+                remoteAgentConfig.remoteControlEnabled
+                  ? "bg-emerald-500 hover:bg-emerald-400 text-slate-950 border-emerald-300"
+                  : "bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border-amber-400/50"
+              }`}
+            >
+              {remoteAgentConfig.remoteControlEnabled ? "REMOTE: ON" : "LOCAL ONLY (OFF)"}
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-1 text-[9px] font-mono text-slate-300">
+            {(
+              [
+                { key: "allowStartStop", label: "Izinkan Start / Pause / Stop Mixing" },
+                { key: "allowMixerDoor", label: "Izinkan Buka / Tutup Pintu Mixer" },
+                { key: "allowMoisture", label: "Izinkan Koreksi Air / Moisture (%)" },
+                { key: "allowSiloSwitch", label: "Izinkan Pindah Silo Semen Aktif" },
+                { key: "allowManualOutput", label: "Izinkan Kontrol Output Manual" },
+              ] as const
+            ).map((perm) => (
+              <label key={perm.key} className="flex items-center gap-1.5 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={Boolean(remoteAgentConfig.allowedActions[perm.key])}
+                  onChange={(e) => {
+                    const next = saveHmiRemoteAgentConfig({
+                      ...remoteAgentConfig,
+                      allowedActions: {
+                        ...remoteAgentConfig.allowedActions,
+                        [perm.key]: e.target.checked,
+                      },
+                    });
+                    setRemoteAgentConfig(next);
+                  }}
+                  className="accent-emerald-400"
+                />
+                <span>{perm.label}</span>
+              </label>
+            ))}
+
+            <label className="flex items-center gap-1.5 cursor-pointer select-none text-amber-300">
+              <input
+                type="checkbox"
+                checked={remoteAgentConfig.requireTruckConfirmForDoor}
+                onChange={(e) => {
+                  const next = saveHmiRemoteAgentConfig({
+                    ...remoteAgentConfig,
+                    requireTruckConfirmForDoor: e.target.checked,
+                  });
+                  setRemoteAgentConfig(next);
+                }}
+                className="accent-amber-400"
+              />
+              <span>Wajib Konfirmasi Truk Sebelum Buka Pintu</span>
+            </label>
+          </div>
         </div>
 
         {/* Status Terakhir */}

@@ -78,6 +78,19 @@ import {
   LIVE_MIRRORING_CONFIG_EVENT,
   loadLiveMirroringConfig
 } from "./lib/cloudMonitoring";
+import { buildPlantDocId } from "./lib/commandCenterRegistry";
+import {
+  CloudRemoteCommandDoc,
+  HmiRemoteAgentConfig,
+  REMOTE_AGENT_CONFIG_EVENT,
+  REMOTE_CONTROL_LOCK_TTL_MS,
+  RemoteCommandAckSummary,
+  RemoteControlLockInfo,
+  ackRemoteCommandOnCloud,
+  loadHmiRemoteAgentConfig,
+  pollPendingRemoteCommandsForPlant,
+  saveHmiRemoteAgentConfig
+} from "./lib/remoteCommandProtocol";
 import { buildLocalPlantDailyReport, buildTelegramProductionSummaryReply, formatIndonesianDateUpper, recalculatePlantSectionTotals, PlantDailyReportSection, DailyGradeSummary, DailySiloStockEntry } from "./lib/dailyProductionReport";
 import {
   ManualAgg4Targets,
@@ -549,6 +562,7 @@ const ScadaDiagram = ({
   aggregateInMixer = 0,
   semenInMixer = 0,
   waterInMixer = 0,
+  mixerBatchTargets,
   activeVolume = 0,
   activeTopupVolume = 0,
   compressorActive = false,
@@ -672,6 +686,7 @@ const ScadaDiagram = ({
   aggregateInMixer?: number;
   semenInMixer?: number;
   waterInMixer?: number;
+  mixerBatchTargets?: { pasir: number; batu: number; semen: number; air: number; volume?: number };
   activeVolume?: number;
   activeTopupVolume?: number;
   compressorActive?: boolean;
@@ -853,36 +868,8 @@ const ScadaDiagram = ({
     };
   };
 
-  // Lock-in and remember targets of the currently processing batch
-  const currentBatchTargetAggRef = useRef<number>(0);
-  const currentBatchTargetSemenRef = useRef<number>(0);
-  const currentBatchTargetAirRef = useRef<number>(0);
   const manualDrainFractionRef = useRef<number>(0);
   const lastMaterialWeightRef = useRef<number>(0);
-
-  const fallbackAgg = (multiStageInfo ? (multiStageInfo.pasir.fullTotal + multiStageInfo.batu.fullTotal) : 0) || (scales.pasir.target + scales.batu.target);
-  const fallbackSemen = (multiStageInfo ? multiStageInfo.semen.fullTotal : 0) || scales.semen.target;
-  const fallbackAir = (multiStageInfo ? multiStageInfo.air.fullTotal : 0) || scales.air.target;
-
-  const currentAggTarget = fallbackAgg || (selectedRecipe ? (selectedRecipe.targets.pasir + selectedRecipe.targets.batu) * volumePerBatch : 800);
-  const currentSemenTarget = fallbackSemen || (selectedRecipe ? selectedRecipe.targets.semen * volumePerBatch : 300);
-  const currentAirTarget = fallbackAir || (selectedRecipe ? selectedRecipe.targets.air * volumePerBatch : 150);
-
-  if (isRunning || mixerState === 'discharging_hoppers' || mixerState === 'mixing' || !isAuto) {
-    if (currentBatchTargetAggRef.current === 0 && currentAggTarget > 0) {
-      currentBatchTargetAggRef.current = currentAggTarget;
-    }
-    if (currentBatchTargetSemenRef.current === 0 && currentSemenTarget > 0) {
-      currentBatchTargetSemenRef.current = currentSemenTarget;
-    }
-    if (currentBatchTargetAirRef.current === 0 && currentAirTarget > 0) {
-      currentBatchTargetAirRef.current = currentAirTarget;
-    }
-  } else if (!isDone && mixerState === 'waiting') {
-    currentBatchTargetAggRef.current = 0;
-    currentBatchTargetSemenRef.current = 0;
-    currentBatchTargetAirRef.current = 0;
-  }
 
   const scaleCapacitiesAccumulative = scaleCapacities.pasir + scaleCapacities.batu;
   const scaleCapacitiesWaitingHopper = scaleCapacities.pasir + scaleCapacities.batu;
@@ -890,27 +877,48 @@ const ScadaDiagram = ({
   // Mixer settings capacities
   const mixerGeometris = scaleCapacities.mixerGeometris ?? 4.0;
   const mixerMaxMixing = scaleCapacities.mixerMaxMixing ?? 3.5;
+  const safeMixerMaxMixing = mixerMaxMixing > 0 ? mixerMaxMixing : 3.5;
 
-  const targetAggLocked = currentBatchTargetAggRef.current || currentAggTarget || 800;
-  const targetSemenLocked = currentBatchTargetSemenRef.current || currentSemenTarget || 300;
-  const targetAirLocked = currentBatchTargetAirRef.current || currentAirTarget || 150;
+  // Total berat target 4 material (Pasir + Batu + Semen + Air) untuk 1 batch penuh yang sedang/akan di-mixing.
+  // Tidak pernah mengunci target batch lama / 1 tahap saja, agar animasi isi mixer 100% akurat untuk multi-stage & ganti volume (mis. 3,5 m³).
+  const activeBatchVol = Math.max(0, Number(mixerBatchTargets?.volume ?? volumePerBatch) || 0);
+  const jmfAggPerM3 = resolveRecipeAggregateTargets(selectedRecipe);
+  const recipePasirBatch = (jmfAggPerM3.pasir1 + jmfAggPerM3.pasir2) * activeBatchVol;
+  const recipeBatuBatch = (jmfAggPerM3.batu1 + jmfAggPerM3.batu2) * activeBatchVol;
+  const recipeSemenBatch = Math.max(0, Number(selectedRecipe?.targets?.semen) || 0) * activeBatchVol;
+  const recipeAirBatch = Math.max(0, Number(selectedRecipe?.targets?.air) || 0) * activeBatchVol;
 
-  // Real-time material in mixer calculation based strictly on actual dumped/entered material
+  const targetPasirBatch =
+    (mixerBatchTargets && mixerBatchTargets.pasir > 0 ? mixerBatchTargets.pasir : 0) ||
+    (multiStageInfo && multiStageInfo.pasir.fullTotal > 0 ? multiStageInfo.pasir.fullTotal : 0) ||
+    recipePasirBatch ||
+    Math.max(0, scales.pasir.target || 0);
+  const targetBatuBatch =
+    (mixerBatchTargets && mixerBatchTargets.batu > 0 ? mixerBatchTargets.batu : 0) ||
+    (multiStageInfo && multiStageInfo.batu.fullTotal > 0 ? multiStageInfo.batu.fullTotal : 0) ||
+    recipeBatuBatch ||
+    Math.max(0, scales.batu.target || 0);
+  const targetSemenBatch =
+    (mixerBatchTargets && mixerBatchTargets.semen > 0 ? mixerBatchTargets.semen : 0) ||
+    (multiStageInfo && multiStageInfo.semen.fullTotal > 0 ? multiStageInfo.semen.fullTotal : 0) ||
+    recipeSemenBatch ||
+    Math.max(0, scales.semen.target || 0);
+  const targetAirBatch =
+    (mixerBatchTargets && mixerBatchTargets.air > 0 ? mixerBatchTargets.air : 0) ||
+    (multiStageInfo && multiStageInfo.air.fullTotal > 0 ? multiStageInfo.air.fullTotal : 0) ||
+    recipeAirBatch ||
+    Math.max(0, scales.air.target || 0);
+
+  const targetAirLocked = targetAirBatch || 150;
+  const totalBatchTargetWeight = targetPasirBatch + targetBatuBatch + targetSemenBatch + targetAirBatch;
+
+  // Berat aktual material yang BENAR-BENAR sudah ter-discharge masuk ke dalam mixer twinshaft (Pasir+Batu, Semen, Air)
   let currentMixerVolume = 0;
-  let w_agg = aggregateInMixer || 0;
-  let w_cement = semenInMixer || 0;
-  let w_water = waterInMixer || 0;
-
-  // Only in AUTO mode once mixing/concrete-discharge has legitimately started (all hoppers finished dumping),
-  // apply a safety floor if any individual ref missed target weight. Never pre-fill on START, conveyor prestart, or motor-on.
-  if (isAuto && (mixerState === 'mixing' || mixerState === 'discharging_concrete')) {
-    if (w_agg === 0 && targetAggLocked > 0) w_agg = targetAggLocked;
-    if (w_cement === 0 && targetSemenLocked > 0) w_cement = targetSemenLocked;
-    if (w_water === 0 && targetAirLocked > 0) w_water = targetAirLocked;
-  }
+  let w_agg = Math.max(0, Number(aggregateInMixer) || 0);
+  let w_cement = Math.max(0, Number(semenInMixer) || 0);
+  let w_water = Math.max(0, Number(waterInMixer) || 0);
 
   const rawMaterialWeight = w_agg + w_cement + w_water;
-  const totalBatchTargetWeight = targetAggLocked + targetSemenLocked + targetAirLocked;
 
   // Reset drain fraction when fresh material is introduced with door closed
   if (mixerDoorPercent === 0 && !concreteDischargeActive && mixerState !== 'discharging_concrete' && mixerDoorStateText !== 'OPENED') {
@@ -923,9 +931,9 @@ const ScadaDiagram = ({
   // Material discharge / drain calculation accounting for mixerDoorPercent and elapsed drain time
   const relayConfigForVol = loadRelayConfig();
   let selectedRelayId = 14;
-  if (volumePerBatch > 1.5 && volumePerBatch <= 2.5) {
+  if (activeBatchVol > 1.5 && activeBatchVol <= 2.5) {
     selectedRelayId = 28;
-  } else if (volumePerBatch > 2.5) {
+  } else if (activeBatchVol > 2.5) {
     selectedRelayId = 29;
   }
   const row14ForVol = relayConfigForVol.find(r => r.relay === selectedRelayId) || relayConfigForVol.find(r => r.relay === 14);
@@ -972,7 +980,11 @@ const ScadaDiagram = ({
   }
 
   const remainingRatio = Math.max(0, 1 - dischargeRatio);
-  const baseFillRatio = totalBatchTargetWeight > 0 ? (rawMaterialWeight / totalBatchTargetWeight) : (rawMaterialWeight / 2350);
+  // Rasio ter-discharge murni: (Berat Aktual Masuk Mixer / Total Berat Target 4 Material)
+  const dischargedWeightRatio =
+    totalBatchTargetWeight > 0
+      ? Math.max(0, Math.min(1, rawMaterialWeight / totalBatchTargetWeight))
+      : Math.max(0, Math.min(1, rawMaterialWeight / (safeMixerMaxMixing * 2350)));
 
   if (mixerState === 'complete') {
     currentMixerVolume = 0;
@@ -985,17 +997,20 @@ const ScadaDiagram = ({
     w_cement = 0;
     w_water = 0;
   } else {
-    currentMixerVolume = baseFillRatio * volumePerBatch * remainingRatio;
+    const effectiveVolTarget = activeBatchVol > 0 ? Math.min(safeMixerMaxMixing, activeBatchVol) : safeMixerMaxMixing;
+    currentMixerVolume = dischargedWeightRatio * effectiveVolTarget * remainingRatio;
     w_agg *= remainingRatio;
     w_cement *= remainingRatio;
     w_water *= remainingRatio;
   }
 
-  // Force bounds
-  currentMixerVolume = Math.min(volumePerBatch, Math.max(0, currentMixerVolume));
+  // Force bounds against kapasitas maksimal mixer & volume batch aktif
+  const maxAllowedVol = activeBatchVol > 0 ? Math.min(safeMixerMaxMixing, activeBatchVol) : safeMixerMaxMixing;
+  currentMixerVolume = Math.min(maxAllowedVol, Math.max(0, currentMixerVolume));
+  const currentMixerWeightKg = Math.max(0, w_agg + w_cement + w_water);
 
-  // Fill percent for display
-  const mixerFillPercent = mixerMaxMixing > 0 ? (currentMixerVolume / mixerMaxMixing) * 100 : 0;
+  // Fill percent strictly proportional to kapasitas maksimal mixer (mis. 3,5 m³)
+  const mixerFillPercent = Math.min(100, Math.max(0, (currentMixerVolume / safeMixerMaxMixing) * 100));
 
   // Material proportions inside the mixer for color blending (clamped strictly to [0, 1] so RGB never overflows/turns black)
   const safeAgg = Number.isFinite(w_agg) ? Math.max(0, w_agg) : 0;
@@ -1053,11 +1068,21 @@ const ScadaDiagram = ({
   const isBottomConvRunning = conveyorBottomActive;
   const isUpperConvRunning = conveyorUpperActive;
 
+  // Sinkronisasi fisik kecepatan belt konveyor bawah & atas (dash + roller) dengan laju material agregat saat dumping
+  const BOTTOM_BELT_SPEED_PX_PER_SEC = 115;
+  const UPPER_BELT_LENGTH_PX = Math.hypot(612.5 - 400, 290 - 450); // ~266 SVG px
+  const UPPER_BELT_PROGRESS_PER_SEC = 0.45; // ~119.7 SVG px/detik (sedikit lebih cepat dari belt bawah agar tidak menumpuk di transfer)
+  const UPPER_BELT_SPEED_PX_PER_SEC = UPPER_BELT_LENGTH_PX * UPPER_BELT_PROGRESS_PER_SEC;
+  const BOTTOM_BELT_DASH_DURATION_SEC = 20 / BOTTOM_BELT_SPEED_PX_PER_SEC;
+  const UPPER_BELT_DASH_DURATION_SEC = 20 / UPPER_BELT_SPEED_PX_PER_SEC;
+  const BOTTOM_ROLLER_SPIN_DURATION_SEC = (2 * Math.PI * 7) / BOTTOM_BELT_SPEED_PX_PER_SEC;
+  const UPPER_ROLLER_SPIN_DURATION_SEC = (2 * Math.PI * 8) / UPPER_BELT_SPEED_PX_PER_SEC;
+
   // Single-source of truth variables for concrete level
   const mixerCurrentVolume = currentMixerVolume;
-  const fillPercent = Math.min(1.0, Math.max(0, mixerCurrentVolume / 3.5));
-  const hasMaterial = mixerCurrentVolume > 0.001;
-  // Maximum visual height is exactly 82px within 96px inside height (leaves 14px headroom empty at top for 3.5m³)
+  const fillPercent = Math.min(1.0, Math.max(0, mixerCurrentVolume / safeMixerMaxMixing));
+  const hasMaterial = currentMixerWeightKg > 1 && mixerCurrentVolume > 0.001;
+  // Maximum visual height is exactly 82px within 96px inside height (leaves 14px headroom empty at top for kapasitas maks mixer)
   const visualConcreteHeight = hasMaterial ? Math.max(2, fillPercent * 82) : 0;
   const surfaceY = 448 - visualConcreteHeight;
 
@@ -1146,7 +1171,7 @@ const ScadaDiagram = ({
         let nextParticles = prevParticles.map((p) => {
           if (p.stage === 'flat') {
             if (sim.conveyorBottomActive) {
-              const nextX = Math.max(76, p.x + p.speed * 115 * delta);
+              const nextX = Math.max(76, p.x + p.speed * BOTTOM_BELT_SPEED_PX_PER_SEC * delta);
               // Transition to transition_drop near the end of flat conveyor (wheels centered at 378, extends to 385+)
               if (nextX >= 383) {
                 return {
@@ -1154,7 +1179,7 @@ const ScadaDiagram = ({
                   stage: 'drop_flat_to_inclined',
                   x: nextX,
                   y: p.y,
-                  vx: p.speed * 115,
+                  vx: p.speed * BOTTOM_BELT_SPEED_PX_PER_SEC,
                   vy: 5, // slight downward start velocity
                 };
               }
@@ -1201,7 +1226,7 @@ const ScadaDiagram = ({
             };
           } else if (p.stage === 'inclined') {
             if (sim.conveyorUpperActive) {
-              const nextProgress = Math.max(0, (p.progress ?? 0) + (p.speed * 0.45 * delta));
+              const nextProgress = Math.max(0, (p.progress ?? 0) + (p.speed * UPPER_BELT_PROGRESS_PER_SEC * delta));
               if (nextProgress >= 1.0) {
                 // Reach the end of inclined conveyor pulley (612.5, 290)
                 return {
@@ -1414,17 +1439,17 @@ const ScadaDiagram = ({
           acc.sand2 = 0;
         }
         if (sim.gateBatuHopperOpen) {
-          acc.stone1 += 24 * delta;
+          acc.stone1 += 92 * delta;
         } else {
           acc.stone1 = 0;
         }
         if (sim.gateBatu2HopperOpen && sim.batchingPlantMode === 'SYSTEM_1') {
-          acc.stone2 += 24 * delta;
+          acc.stone2 += 92 * delta;
         } else {
           acc.stone2 = 0;
         }
 
-        if (nextParticles.length < 950 && (sim.gatePasirHopperOpen || sim.gatePasir2HopperOpen || sim.gateBatuHopperOpen || sim.gateBatu2HopperOpen)) {
+        if (nextParticles.length < 1150 && (sim.gatePasirHopperOpen || sim.gatePasir2HopperOpen || sim.gateBatuHopperOpen || sim.gateBatu2HopperOpen)) {
           const sandPalette = ['#f5e3c6', '#e6c89e', '#d6b688', '#c4a272', '#a88759'];
           const stonePalette = ['#9ca3af', '#7f8996', '#66717e', '#525b66', '#aeb7c2'];
 
@@ -1440,7 +1465,7 @@ const ScadaDiagram = ({
                 type: 'sand',
                 x: sandX1 + (Math.random() - 0.5) * 18,
                 y: 410.5 + (Math.random() - 0.5) * 6.5,
-                speed: 0.90 + Math.random() * 0.36,
+                speed: 0.97 + Math.random() * 0.06,
                 stage: 'flat',
                 beltOffset: 0.6 + Math.random() * 6.4,
                 size: 1.15 + Math.random() * 1.05,
@@ -1460,7 +1485,7 @@ const ScadaDiagram = ({
                 type: 'sand',
                 x: 163 + (Math.random() - 0.5) * 18,
                 y: 410.5 + (Math.random() - 0.5) * 6.5,
-                speed: 0.90 + Math.random() * 0.36,
+                speed: 0.97 + Math.random() * 0.06,
                 stage: 'flat',
                 beltOffset: 0.6 + Math.random() * 6.4,
                 size: 1.15 + Math.random() * 1.05,
@@ -1470,8 +1495,8 @@ const ScadaDiagram = ({
             }
           }
 
-          // Stone (BATU) stream under TIMBANGAN BATU (System 1 twin gates: cx1=283, cx2=323; else cx=303)
-          const stone1Count = Math.min(3, Math.floor(acc.stone1));
+          // Stone (BATU) stream under TIMBANGAN BATU (ketebalan & kepadatan disamakan dengan aliran pasir)
+          const stone1Count = Math.min(8, Math.floor(acc.stone1));
           acc.stone1 -= stone1Count;
           if (stone1Count > 0) {
             const stoneX1 = sim.batchingPlantMode === 'SYSTEM_2' ? 223 : (sim.batchingPlantMode === 'SYSTEM_1' ? 283 : 303);
@@ -1480,12 +1505,12 @@ const ScadaDiagram = ({
               nextParticles.push({
                 id: particleIdRef.current,
                 type: 'stone',
-                x: stoneX1 + (Math.random() - 0.5) * 12,
-                y: 410 + (Math.random() - 0.5) * 4.5,
-                speed: 0.92 + Math.random() * 0.36,
+                x: stoneX1 + (Math.random() - 0.5) * 18,
+                y: 410.5 + (Math.random() - 0.5) * 6.5,
+                speed: 0.97 + Math.random() * 0.06,
                 stage: 'flat',
-                beltOffset: 1.0 + Math.random() * 4.0,
-                size: 2.0 + Math.random() * 1.7,
+                beltOffset: 0.6 + Math.random() * 6.4,
+                size: 1.85 + Math.random() * 1.45,
                 color: stonePalette[Math.floor(Math.random() * stonePalette.length)],
                 opacity: 0.92 + Math.random() * 0.08,
                 shapeIdx: Math.floor(Math.random() * 4),
@@ -1494,7 +1519,7 @@ const ScadaDiagram = ({
             }
           }
 
-          const stone2Count = Math.min(3, Math.floor(acc.stone2));
+          const stone2Count = Math.min(8, Math.floor(acc.stone2));
           acc.stone2 -= stone2Count;
           if (stone2Count > 0) {
             for (let i = 0; i < stone2Count; i++) {
@@ -1502,12 +1527,12 @@ const ScadaDiagram = ({
               nextParticles.push({
                 id: particleIdRef.current,
                 type: 'stone',
-                x: 323 + (Math.random() - 0.5) * 12,
-                y: 410 + (Math.random() - 0.5) * 4.5,
-                speed: 0.92 + Math.random() * 0.36,
+                x: 323 + (Math.random() - 0.5) * 18,
+                y: 410.5 + (Math.random() - 0.5) * 6.5,
+                speed: 0.97 + Math.random() * 0.06,
                 stage: 'flat',
-                beltOffset: 1.0 + Math.random() * 4.0,
-                size: 2.0 + Math.random() * 1.7,
+                beltOffset: 0.6 + Math.random() * 6.4,
+                size: 1.85 + Math.random() * 1.45,
                 color: stonePalette[Math.floor(Math.random() * stonePalette.length)],
                 opacity: 0.92 + Math.random() * 0.08,
                 shapeIdx: Math.floor(Math.random() * 4),
@@ -1518,8 +1543,8 @@ const ScadaDiagram = ({
         }
 
         // Keep total particles bounded without deleting grains already traveling on the upper inclined conveyor
-        if (nextParticles.length > 560) {
-          nextParticles = nextParticles.slice(nextParticles.length - 560);
+        if (nextParticles.length > 980) {
+          nextParticles = nextParticles.slice(nextParticles.length - 980);
         }
 
         return nextParticles;
@@ -1647,6 +1672,11 @@ const ScadaDiagram = ({
             <stop offset="0%" stopColor="#ebd5b3" stopOpacity="0.88" />
             <stop offset="55%" stopColor="#d2b48c" stopOpacity="0.72" />
             <stop offset="100%" stopColor="#a8885e" stopOpacity="0.18" />
+          </linearGradient>
+          <linearGradient id="stone-stream-grad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="#94a3b8" stopOpacity="0.82" />
+            <stop offset="55%" stopColor="#64748b" stopOpacity="0.68" />
+            <stop offset="100%" stopColor="#475569" stopOpacity="0.18" />
           </linearGradient>
           <linearGradient id="sand-hopper-grad" x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%" stopColor="#e3c9a4" />
@@ -2115,7 +2145,13 @@ const ScadaDiagram = ({
                       )}
                       {isStoneDumpingSys2 && (
                         <>
-                          {/* Angular crushed stone pieces */}
+                          {/* Core crushed stone curtain matching sand flow thickness */}
+                          <path
+                            d={`M${cx - 12} 388 L${cx + 12} 388 L${cx + 18} 415 L${cx - 18} 415 Z`}
+                            fill="url(#stone-stream-grad)"
+                            opacity={0.58}
+                          />
+                          {/* Dense angular crushed stone pieces */}
                           {(() => {
                             const stoneColors = ['#9ca3af', '#7f8996', '#66717e', '#525b66', '#aeb7c2'];
                             const stoneShapes = [
@@ -2124,12 +2160,12 @@ const ScadaDiagram = ({
                               '-2.1,-1.8 1.3,-2.4 2.7,0.5 0.5,2.6 -2.4,1.3',
                               '-1.6,-2.4 1.9,-1.6 2.5,1.1 0.0,2.7 -2.7,0.5'
                             ];
-                            return [...Array(10)].map((_, idx) => {
-                              const seed = ((idx * 3) % 7) / 6 - 0.5;
+                            return [...Array(18)].map((_, idx) => {
+                              const seed = ((idx * 5) % 11) / 10 - 0.5;
                               const startX = cx + seed * 22;
-                              const endX = cx + seed * 32;
+                              const endX = cx + seed * 34;
                               const startRot = (idx * 53) % 360;
-                              const scale = 0.78 + (idx % 3) * 0.2;
+                              const scale = 0.8 + (idx % 3) * 0.2;
                               return (
                                 <motion.g
                                   key={`accum-stone-${idx}`}
@@ -2142,9 +2178,9 @@ const ScadaDiagram = ({
                                     opacity: [1, 0.95, 0.2]
                                   }}
                                   transition={{
-                                    duration: 0.22 + ((idx % 4) * 0.03),
+                                    duration: 0.21 + ((idx % 4) * 0.025),
                                     repeat: Infinity,
-                                    delay: idx * 0.03,
+                                    delay: idx * 0.016,
                                     ease: 'easeIn'
                                   }}
                                 >
@@ -2386,6 +2422,7 @@ const ScadaDiagram = ({
                         ) : (
                           <g>
                             {(() => {
+                              const spread = vibratorActive ? 10 : 7.5;
                               const stoneColors = ['#9ca3af', '#7f8996', '#66717e', '#525b66', '#aeb7c2'];
                               const stoneShapes = [
                                 '-2.4,-0.8 0.3,-2.6 2.6,-0.5 1.5,2.3 -1.8,2.0',
@@ -2395,13 +2432,19 @@ const ScadaDiagram = ({
                               ];
                               return (
                                 <>
-                                  {/* 12 angular tumbling crushed stones pouring out of hopper gate */}
-                                  {[...Array(12)].map((_, idx) => {
-                                    const seed = ((idx * 5) % 11) / 10 - 0.5;
+                                  {/* Tapered core crushed stone curtain matching sand flow thickness */}
+                                  <path
+                                    d={`M${g.gcx - 5.5} 388 L${g.gcx + 5.5} 388 L${g.gcx + spread} 415 L${g.gcx - spread} 415 Z`}
+                                    fill="url(#stone-stream-grad)"
+                                    opacity={vibratorActive ? 0.85 : 0.74}
+                                  />
+                                  {/* 18 dense angular tumbling crushed stones pouring out of hopper gate */}
+                                  {[...Array(18)].map((_, idx) => {
+                                    const seed = ((idx * 7) % 13) / 12 - 0.5;
                                     const startX = g.gcx + seed * 10;
-                                    const endX = g.gcx + seed * (vibratorActive ? 21 : 15);
+                                    const endX = g.gcx + seed * (vibratorActive ? 20 : 15);
                                     const startRot = (idx * 43) % 360;
-                                    const scale = 0.75 + (idx % 4) * 0.18;
+                                    const scale = 0.78 + (idx % 4) * 0.18;
                                     return (
                                       <motion.g
                                         key={`hopper-stone-rock-${g.label}-${idx}`}
@@ -2414,9 +2457,9 @@ const ScadaDiagram = ({
                                           opacity: [1, 0.95, 0.2]
                                         }}
                                         transition={{
-                                          duration: (vibratorActive ? 0.19 : 0.23) + ((idx % 4) * 0.025),
+                                          duration: (vibratorActive ? 0.18 : 0.22) + ((idx % 4) * 0.022),
                                           repeat: Infinity,
-                                          delay: idx * 0.022,
+                                          delay: idx * 0.015,
                                           ease: 'easeIn'
                                         }}
                                       >
@@ -2435,13 +2478,13 @@ const ScadaDiagram = ({
                                     cx={g.gcx}
                                     cy={413.5}
                                     rx={vibratorActive ? 12 : 9}
-                                    ry={2.2}
+                                    ry={2.4}
                                     fill="#94a3b8"
                                     animate={{
                                       rx: vibratorActive ? [9, 15, 9] : [7, 11, 7],
-                                      opacity: vibratorActive ? [0.16, 0.36, 0.16] : [0.1, 0.24, 0.1]
+                                      opacity: vibratorActive ? [0.22, 0.46, 0.22] : [0.16, 0.34, 0.16]
                                     }}
-                                    transition={{ duration: vibratorActive ? 0.28 : 0.44, repeat: Infinity, ease: 'easeInOut' }}
+                                    transition={{ duration: vibratorActive ? 0.26 : 0.42, repeat: Infinity, ease: 'easeInOut' }}
                                   />
                                 </>
                               );
@@ -2479,7 +2522,10 @@ const ScadaDiagram = ({
           {/* Left Roller with Rotating Dynamo Fan Blades */}
           <g transform="translate(83, 422.5)">
             <circle cx="0" cy="0" r="7" fill="#111" stroke={theme.outline} strokeWidth="1" />
-            <g className={isBottomConvRunning ? "spin-cw-active" : ""}>
+            <g
+              className={isBottomConvRunning ? "spin-cw-active" : ""}
+              style={isBottomConvRunning ? { animationDuration: `${BOTTOM_ROLLER_SPIN_DURATION_SEC.toFixed(3)}s` } : undefined}
+            >
               <path d="M 0 0 L -2 -5 A 5 5 0 0 1 2 -5 Z" fill="#00ffd0" opacity="0.85" />
               <path d="M 0 0 L 5 -2 A 5 5 0 0 1 5 2 Z" fill="#00ffd0" opacity="0.85" />
               <path d="M 0 0 L 2 5 A 5 5 0 0 1 -2 5 Z" fill="#00ffd0" opacity="0.85" />
@@ -2491,7 +2537,10 @@ const ScadaDiagram = ({
           {/* Right Roller with Rotating Dynamo Fan Blades */}
           <g transform="translate(378, 422.5)">
             <circle cx="0" cy="0" r="7" fill="#111" stroke={theme.outline} strokeWidth="1" />
-            <g className={isBottomConvRunning ? "spin-cw-active" : ""}>
+            <g
+              className={isBottomConvRunning ? "spin-cw-active" : ""}
+              style={isBottomConvRunning ? { animationDuration: `${BOTTOM_ROLLER_SPIN_DURATION_SEC.toFixed(3)}s` } : undefined}
+            >
               <path d="M 0 0 L -2 -5 A 5 5 0 0 1 2 -5 Z" fill="#00ffd0" opacity="0.85" />
               <path d="M 0 0 L 5 -2 A 5 5 0 0 1 5 2 Z" fill="#00ffd0" opacity="0.85" />
               <path d="M 0 0 L 2 5 A 5 5 0 0 1 -2 5 Z" fill="#00ffd0" opacity="0.85" />
@@ -2506,7 +2555,7 @@ const ScadaDiagram = ({
             strokeWidth="3" 
             strokeDasharray="5 5"
             animate={{ strokeDashoffset: isBottomConvRunning ? [20, 0] : [0, 0] }}
-            transition={isBottomConvRunning ? { duration: 0.5, repeat: Infinity, ease: "linear" } : { duration: 0 }}
+            transition={isBottomConvRunning ? { duration: BOTTOM_BELT_DASH_DURATION_SEC, repeat: Infinity, ease: "linear" } : { duration: 0 }}
           />
         </g>
 
@@ -2525,7 +2574,10 @@ const ScadaDiagram = ({
           {/* Bottom-Left Roller with Rotating Dynamo Fan Blades */}
           <g transform="translate(400, 450)">
             <circle cx="0" cy="0" r="8" fill="#111" stroke={theme.outline} strokeWidth="1" />
-            <g className={isUpperConvRunning ? "spin-cw-active" : ""}>
+            <g
+              className={isUpperConvRunning ? "spin-cw-active" : ""}
+              style={isUpperConvRunning ? { animationDuration: `${UPPER_ROLLER_SPIN_DURATION_SEC.toFixed(3)}s` } : undefined}
+            >
               <path d="M 0 0 L -2.5 -5.8 A 6 6 0 0 1 2.5 -5.8 Z" fill="#00ffd0" opacity="0.85" />
               <path d="M 0 0 L 5.8 -2.5 A 6 6 0 0 1 5.8 2.5 Z" fill="#00ffd0" opacity="0.85" />
               <path d="M 0 0 L 2.5 5.8 A 6 6 0 0 1 -2.5 5.8 Z" fill="#00ffd0" opacity="0.85" />
@@ -2537,7 +2589,10 @@ const ScadaDiagram = ({
           {/* Top-Right Roller with Rotating Dynamo Fan Blades */}
           <g transform="translate(612.5, 290)">
             <circle cx="0" cy="0" r="8" fill="#111" stroke={theme.outline} strokeWidth="1" />
-            <g className={isUpperConvRunning ? "spin-cw-active" : ""}>
+            <g
+              className={isUpperConvRunning ? "spin-cw-active" : ""}
+              style={isUpperConvRunning ? { animationDuration: `${UPPER_ROLLER_SPIN_DURATION_SEC.toFixed(3)}s` } : undefined}
+            >
               <path d="M 0 0 L -2.5 -5.8 A 6 6 0 0 1 2.5 -5.8 Z" fill="#00ffd0" opacity="0.85" />
               <path d="M 0 0 L 5.8 -2.5 A 6 6 0 0 1 5.8 2.5 Z" fill="#00ffd0" opacity="0.85" />
               <path d="M 0 0 L 2.5 5.8 A 6 6 0 0 1 -2.5 5.8 Z" fill="#00ffd0" opacity="0.85" />
@@ -2552,7 +2607,7 @@ const ScadaDiagram = ({
             strokeWidth="3" 
             strokeDasharray="5 5"
             animate={{ strokeDashoffset: isUpperConvRunning ? [20, 0] : [0, 0] }}
-            transition={isUpperConvRunning ? { duration: 0.5, repeat: Infinity, ease: "linear" } : { duration: 0 }}
+            transition={isUpperConvRunning ? { duration: UPPER_BELT_DASH_DURATION_SEC, repeat: Infinity, ease: "linear" } : { duration: 0 }}
           />
         </g>
 
@@ -3779,12 +3834,14 @@ const ScadaDiagram = ({
 
           {/* Real-time Mixer Volume Digital HMI Segment Label */}
           <g transform="translate(677.5, 368)">
-            <rect x="-48" y="-10" width="96" height="15" rx="3.5" fill="rgba(6, 11, 23, 0.85)" stroke="rgba(0, 229, 255, 0.45)" strokeWidth="0.85" />
+            <rect x="-58" y="-10" width="116" height="16" rx="3.5" fill="rgba(6, 11, 23, 0.85)" stroke="rgba(0, 229, 255, 0.45)" strokeWidth="0.85" />
             <text textAnchor="middle" y="0" fill="#00ffd0" className="font-mono text-[7.5px] font-bold">
-              {currentMixerVolume.toFixed(2)} m³ / {mixerMaxMixing.toFixed(1)} m³
+              {currentMixerVolume.toFixed(2)} m³ / {safeMixerMaxMixing.toFixed(1)} m³
             </text>
-            <text textAnchor="middle" y="8" fill="#8892b0" className="font-sans text-[5.5px] font-bold tracking-wide">
-              MIXER FILL LEVEL: {Math.round(mixerFillPercent)}%
+            <text textAnchor="middle" y="8.5" fill="#94a3b8" className="font-mono text-[5.3px] font-bold tracking-wide">
+              {totalBatchTargetWeight > 0
+                ? `${Math.round(currentMixerWeightKg)} / ${Math.round(totalBatchTargetWeight)} kg • ${Math.round(mixerFillPercent)}%`
+                : `MIXER FILL LEVEL: ${Math.round(mixerFillPercent)}%`}
             </text>
           </g>
           
@@ -9230,7 +9287,22 @@ export default function App() {
   // Saklar Live Mirroring Layar Produksi (Default OFF = 0 beban & 0 traffic ekstra)
   const [liveMirrorConfig, setLiveMirrorConfig] = useState<LiveMirroringConfig>(() => loadLiveMirroringConfig());
 
-  // Sinkronisasi Otomatis Cloud Monitoring (Desktop HMI Electron -> Firebase Firestore -> Android 10 Cabang & Mirroring Kantor Pusat)
+  // Agen Remote Control FRP Command Center (Default OFF = LOCAL ONLY demi keselamatan kerja)
+  const [remoteAgentConfig, setRemoteAgentConfig] = useState<HmiRemoteAgentConfig>(() => loadHmiRemoteAgentConfig());
+  const remoteAgentConfigRef = useRef<HmiRemoteAgentConfig>(remoteAgentConfig);
+  remoteAgentConfigRef.current = remoteAgentConfig;
+  const [remoteControlLock, setRemoteControlLock] = useState<RemoteControlLockInfo | null>(null);
+  const remoteControlLockRef = useRef<RemoteControlLockInfo | null>(null);
+  remoteControlLockRef.current = remoteControlLock;
+  const [remoteTruckReady, setRemoteTruckReady] = useState<boolean>(false);
+  const remoteTruckReadyRef = useRef<boolean>(false);
+  remoteTruckReadyRef.current = remoteTruckReady;
+  const [lastRemoteAck, setLastRemoteAck] = useState<RemoteCommandAckSummary | null>(null);
+  const lastRemoteAckRef = useRef<RemoteCommandAckSummary | null>(null);
+  lastRemoteAckRef.current = lastRemoteAck;
+  const handledRemoteCommandIdsRef = useRef<Set<string>>(new Set());
+
+  // Sinkronisasi Otomatis Cloud Monitoring (Desktop HMI Electron -> Firebase Firestore -> Android 10 Cabang & Command Center Kantor Pusat)
   const cloudSyncLatestInputsRef = useRef({
     plantName,
     batchingPlantCode,
@@ -9243,6 +9315,7 @@ export default function App() {
     siloWeights,
     jumlahSilo,
     liveMirrorEnabled: liveMirrorConfig.enabled,
+    remoteControlEnabled: remoteAgentConfig.remoteControlEnabled,
     productionState,
     operationMode,
     batchingMode,
@@ -9281,7 +9354,15 @@ export default function App() {
     gateSemenHopperOpen,
     gateSemen2HopperOpen,
     gateWaterHopperOpen,
-    waitingHopperGateOpen
+    waitingHopperGateOpen,
+    alarmMessage,
+    pendingTicketingCount: pendingTicketingOrders.length,
+    moistureControl,
+    pasirMoisture,
+    batuMoisture,
+    airAdjustment,
+    mixerCapacityM3: scaleCapacities.mixerMaxMixing ?? 3.5,
+    recipesList
   });
   cloudSyncLatestInputsRef.current = {
     plantName,
@@ -9295,6 +9376,7 @@ export default function App() {
     siloWeights,
     jumlahSilo,
     liveMirrorEnabled: liveMirrorConfig.enabled,
+    remoteControlEnabled: remoteAgentConfig.remoteControlEnabled,
     productionState,
     operationMode,
     batchingMode,
@@ -9333,18 +9415,32 @@ export default function App() {
     gateSemenHopperOpen,
     gateSemen2HopperOpen,
     gateWaterHopperOpen,
-    waitingHopperGateOpen
+    waitingHopperGateOpen,
+    alarmMessage,
+    pendingTicketingCount: pendingTicketingOrders.length,
+    moistureControl,
+    pasirMoisture,
+    batuMoisture,
+    airAdjustment,
+    mixerCapacityM3: scaleCapacities.mixerMaxMixing ?? 3.5,
+    recipesList
   };
 
   const buildCurrentLiveMirrorPayload = (): LiveMirrorPayload => {
     const cur = cloudSyncLatestInputsRef.current;
+    const rCfg = remoteAgentConfigRef.current;
+    const now = Date.now();
+    const validLock =
+      remoteControlLockRef.current && remoteControlLockRef.current.expiresAtMs > now
+        ? remoteControlLockRef.current
+        : null;
     return {
-      v: 1,
-      updatedAt: Date.now(),
+      v: 2,
+      updatedAt: now,
       isRunning: Boolean(cur.isRunning),
       isPaused: Boolean(cur.isPaused),
       productionState: String(cur.productionState || 'IDLE'),
-      operationMode: 'PRODUKSI',
+      operationMode: cur.operationMode === 'SIMULASI' ? 'SIMULASI' : 'PRODUKSI',
       batchingMode: cur.batchingMode,
       recipeName: cur.recipeName || '',
       volume: Number(cur.activeVolume) || 0,
@@ -9399,6 +9495,26 @@ export default function App() {
         gateSemenHopper: Boolean(cur.gateSemenHopperOpen || cur.gateSemen2HopperOpen),
         gateWaterHopper: Boolean(cur.gateWaterHopperOpen),
         waitingHopper: Boolean(cur.waitingHopperGateOpen)
+      },
+      remote: {
+        remoteControlEnabled: Boolean(rCfg.remoteControlEnabled),
+        requireTruckConfirmForDoor: Boolean(rCfg.requireTruckConfirmForDoor),
+        truckReadyConfirmed: Boolean(remoteTruckReadyRef.current),
+        allowedActions: { ...rCfg.allowedActions },
+        activeLock: validLock,
+        alarmMessage: String(cur.alarmMessage || '').slice(0, 140),
+        pendingTicketingCount: Number(cur.pendingTicketingCount) || 0,
+        moisture: {
+          enabled: Boolean(cur.moistureControl),
+          pasir: Number(cur.pasirMoisture) || 0,
+          batu: Number(cur.batuMoisture) || 0,
+          air: Number(cur.airAdjustment) || 0
+        },
+        mixerCapacityM3: Number(cur.mixerCapacityM3) || 3.5,
+        availableRecipes: Array.isArray(cur.recipesList)
+          ? cur.recipesList.slice(0, 30).map((r) => ({ id: String(r.id), name: String(r.name) }))
+          : [],
+        lastAck: lastRemoteAckRef.current
       }
     };
   };
@@ -9413,6 +9529,7 @@ export default function App() {
       if (!(window as any).electronAPI?.cloudSyncPushSnapshot) return;
 
       const cur = cloudSyncLatestInputsRef.current;
+      const includeLiveMirror = Boolean(cur.liveMirrorEnabled || cur.remoteControlEnabled);
       const snapshot = buildPlantCloudSnapshot({
         branchName: cur.plantName,
         bpCodeFull: cur.batchingPlantCode,
@@ -9425,8 +9542,8 @@ export default function App() {
         activeOperatorName: cur.activeOperatorName,
         siloWeights: cur.siloWeights,
         jumlahSilo: cur.jumlahSilo,
-        // Hanya sertakan liveMirrorPayload jika saklar ON (jika OFF, 0 byte ekstra)
-        ...(cur.liveMirrorEnabled ? { liveMirrorPayload: buildCurrentLiveMirrorPayload() } : {})
+        // Sertakan liveMirrorPayload jika saklar Live Mirroring ATAU Remote Command Center ON
+        ...(includeLiveMirror ? { liveMirrorPayload: buildCurrentLiveMirrorPayload() } : {})
       });
       void pushPlantCloudSnapshot(snapshot);
     } catch {
@@ -9434,7 +9551,7 @@ export default function App() {
     }
   };
 
-  // Dengarkan perubahan Saklar ON/OFF Live Mirroring dari Menu Mirroring Cabang / Cloud Sync
+  // Dengarkan perubahan Saklar ON/OFF Live Mirroring & Saklar LOCAL/REMOTE Command Center
   useEffect(() => {
     const onMirrorConfigUpdated = () => {
       const next = loadLiveMirroringConfig();
@@ -9444,21 +9561,45 @@ export default function App() {
         setTimeout(() => triggerCloudMonitoringPush.current(), 250);
       }
     };
+    const onRemoteAgentUpdated = () => {
+      const next = loadHmiRemoteAgentConfig();
+      setRemoteAgentConfig(next);
+      remoteAgentConfigRef.current = next;
+      cloudSyncLatestInputsRef.current.remoteControlEnabled = next.remoteControlEnabled;
+      if (!next.remoteControlEnabled) {
+        setRemoteControlLock(null);
+        remoteControlLockRef.current = null;
+      }
+      setTimeout(() => triggerCloudMonitoringPush.current(), 250);
+    };
     window.addEventListener(LIVE_MIRRORING_CONFIG_EVENT, onMirrorConfigUpdated);
-    return () => window.removeEventListener(LIVE_MIRRORING_CONFIG_EVENT, onMirrorConfigUpdated);
+    window.addEventListener(REMOTE_AGENT_CONFIG_EVENT, onRemoteAgentUpdated);
+    return () => {
+      window.removeEventListener(LIVE_MIRRORING_CONFIG_EVENT, onMirrorConfigUpdated);
+      window.removeEventListener(REMOTE_AGENT_CONFIG_EVENT, onRemoteAgentUpdated);
+    };
   }, []);
 
-  // Interval Live Mirroring: HANYA aktif ketika saklar ON & mesin sedang produksi (0 beban saat OFF / Standby)
+  // Interval Live Mirroring / Remote Telemetry:
+  // - Saat Remote Control ON: kirim telemetri tiap 2 dtk saat produksi, atau 4 dtk saat standby agar Command Center selalu segar
+  // - Saat Remote OFF & Live Mirroring ON: hanya jalan saat mesin produksi (0 beban saat standby)
   useEffect(() => {
-    if (!liveMirrorConfig.enabled || !isRunning) return;
     const viewParam = new URLSearchParams(window.location.search).get('view');
     if (viewParam) return;
+    if (remoteAgentConfig.remoteControlEnabled) {
+      const intervalMs = isRunning ? 2000 : 4000;
+      const timer = window.setInterval(() => {
+        triggerCloudMonitoringPush.current();
+      }, intervalMs);
+      return () => window.clearInterval(timer);
+    }
+    if (!liveMirrorConfig.enabled || !isRunning) return;
     const intervalMs = Math.max(3, liveMirrorConfig.intervalSec) * 1000;
     const timer = window.setInterval(() => {
       triggerCloudMonitoringPush.current();
     }, intervalMs);
     return () => window.clearInterval(timer);
-  }, [liveMirrorConfig.enabled, liveMirrorConfig.intervalSec, isRunning]);
+  }, [liveMirrorConfig.enabled, liveMirrorConfig.intervalSec, remoteAgentConfig.remoteControlEnabled, isRunning]);
 
   // Kirim snapshot saat terjadi perubahan batch selesai, status produksi, atau penamaan BP (debounce 1.5 detik)
   useEffect(() => {
@@ -9468,7 +9609,7 @@ export default function App() {
       triggerCloudMonitoringPush.current();
     }, 1500);
     return () => clearTimeout(timer);
-  }, [logs, isRunning, isPaused, activeVolume, activeOperator?.nama, plantName, batchingPlantCode, batchingPlantName, selectedRecipe?.name, siloWeights, jumlahSilo]);
+  }, [logs, isRunning, isPaused, activeVolume, activeOperator?.nama, plantName, batchingPlantCode, batchingPlantName, selectedRecipe?.name, siloWeights, jumlahSilo, remoteAgentConfig.remoteControlEnabled, remoteControlLock, remoteTruckReady]);
 
   // Heartbeat berkala tiap 45 detik agar status ACTIVE/IDLE selalu segar di Android & otomatis reset jam 00:00 WIB
   useEffect(() => {
@@ -16366,7 +16507,7 @@ export default function App() {
         // 3. Cement (Semen) - Interlock: tidak boleh dosing saat Discharge Semen ON
         const isSemenDosing = !isSemenAuto && !(gateSemenHopperOpenRef.current || gateSemen2HopperOpenRef.current) && (screwSemenActive || joggingSemenRef.current);
         if (isSemenDosing) {
-          const inc = (18.9 + Math.random() * 9.45) * 0.1; // +40% simulasi
+          const inc = (28.35 + Math.random() * 14.175) * 0.1; // +50% simulasi penimbangan semen
           const limit = next.semen.target > 0 ? next.semen.target : (scaleCapacities.semen || 2000);
           next.semen.actual = parseFloat(Math.min(limit, next.semen.actual + inc).toFixed(1));
           next.semen.isActive = true;
@@ -16382,7 +16523,7 @@ export default function App() {
         // 4. Water (Air)
         const isAirDosing = !isAirAuto && (valveWaterActive || joggingAirRef.current);
         if (isAirDosing) {
-          const inc = (12.6 + Math.random() * 6.3) * 0.1; // +40% simulasi
+          const inc = (18.9 + Math.random() * 9.45) * 0.1; // +50% simulasi penimbangan air
           const limit = next.air.target > 0 ? next.air.target : (scaleCapacities.air || 1000);
           next.air.actual = parseFloat(Math.min(limit, next.air.actual + inc).toFixed(1));
           next.air.isActive = true;
@@ -16397,7 +16538,7 @@ export default function App() {
 
         // 5. Semen discharge (<= 5 kg dianggap kosong / zero; mendukung Dump Semen 1 & 2)
         if (!isSemenAuto && (gateSemenHopperOpen || gateSemen2HopperOpen)) {
-          const dec = (47.25 + Math.random() * 25.2) * 0.1;
+          const dec = (70.875 + Math.random() * 37.8) * 0.1; // +50% simulasi dumping semen
           const nextSemenVal = parseFloat(Math.max(0, next.semen.actual - dec).toFixed(1));
           next.semen.actual = nextSemenVal <= EMPTY_THRESHOLD_SEMEN ? 0 : nextSemenVal;
           if (next.semen.actual === 0 && batchingModeRef.current === 'SEMI_AUTO' && multiStageRef.current && !multiStageRef.current.semen.isFinalStageForMat) {
@@ -16413,7 +16554,7 @@ export default function App() {
 
         // 6. Water discharge (<= 5 L dianggap kosong / zero)
         if (!isAirAuto && gateWaterHopperOpen) {
-          const dec = (31.5 + Math.random() * 15.75) * 0.1;
+          const dec = (47.25 + Math.random() * 23.625) * 0.1; // +50% simulasi dumping air
           const nextAirVal = parseFloat(Math.max(0, next.air.actual - dec).toFixed(1));
           next.air.actual = nextAirVal <= EMPTY_THRESHOLD_AIR ? 0 : nextAirVal;
           if (next.air.actual === 0 && batchingModeRef.current === 'SEMI_AUTO' && multiStageRef.current && !multiStageRef.current.air.isFinalStageForMat) {
@@ -17711,7 +17852,7 @@ export default function App() {
                   setScrewSemenActive(true);
                   
                   // Increment Cement weight smoothly
-                  const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (7.875 + Math.random() * 4.725) * 0.1; // +40% simulasi semen
+                  const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (11.8125 + Math.random() * 7.0875) * 0.1; // +50% simulasi semen
                   updated.semen.actual = Math.min(semenTarget, updated.semen.actual + inc);
                   
                   if (updated.semen.actual >= semenTarget) {
@@ -17744,7 +17885,7 @@ export default function App() {
                       const semenTol = semenTrig.toleranceKg;
                       const predSem = stepFastFeedPrediction('semen', updated.semen.actual, 0, semenTarget, fastLimit_semen, semenTol, isSemenJogActive);
                       const semenCutoff = !isSemenJogActive ? predSem.effectiveNoJogCutoff : semenTarget;
-                      const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (25.2 + Math.random() * 12.6) * 0.1;
+                      const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (37.8 + Math.random() * 18.9) * 0.1; // +50% simulasi semen
                       updated.semen.actual = Math.min(semenCutoff, updated.semen.actual + inc);
 
                       if (!isSemenJogActive) {
@@ -17819,7 +17960,7 @@ export default function App() {
                       }
                     }
                     else if (jogState_semen.phase === 'jog_on') {
-                      const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (7.875 + Math.random() * 4.725) * 0.1;
+                      const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (11.8125 + Math.random() * 7.0875) * 0.1; // +50% simulasi semen
                       updated.semen.actual = Math.min(semenTarget, updated.semen.actual + inc);
 
                       jogState_semen.timer += 100;
@@ -17923,7 +18064,7 @@ export default function App() {
                   setValveWaterActive(true);
                   
                   // Increment Water weight smoothly
-                  const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (4.725 + Math.random() * 3.15) * 0.1; // +40% simulasi air
+                  const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (7.0875 + Math.random() * 4.725) * 0.1; // +50% simulasi air
                   updated.air.actual = Math.min(airTarget, updated.air.actual + inc);
                   
                   if (updated.air.actual >= airTarget) {
@@ -17951,7 +18092,7 @@ export default function App() {
                       const airTol = airTrig.toleranceKg;
                       const predAir = stepFastFeedPrediction('air', updated.air.actual, 0, airTarget, fastLimit_air, airTol, isAirJogActive);
                       const airCutoff = !isAirJogActive ? predAir.effectiveNoJogCutoff : airTarget;
-                      const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (15.75 + Math.random() * 6.3) * 0.1;
+                      const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (23.625 + Math.random() * 9.45) * 0.1; // +50% simulasi air
                       updated.air.actual = Math.min(airCutoff, updated.air.actual + inc);
 
                       if (!isAirJogActive) {
@@ -18026,7 +18167,7 @@ export default function App() {
                     else if (jogState_air.phase === 'jog_on') {
                       setValveWaterActive(true);
 
-                      const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (4.725 + Math.random() * 3.15) * 0.1;
+                      const inc = operationModeRef.current === 'PRODUKSI' ? 0 : (7.0875 + Math.random() * 4.725) * 0.1; // +50% simulasi air
                       updated.air.actual = Math.min(airTarget, updated.air.actual + inc);
 
                       jogState_air.timer += 100;
@@ -18336,21 +18477,27 @@ export default function App() {
         }).filter(Boolean) as any[];
 
         if (newlyArrivedWeight > 0) {
-          const sandTarget = multiStageRef.current ? multiStageRef.current.pasir.fullTotal : scalesRef.current.pasir.target;
-          const stoneTarget = multiStageRef.current ? multiStageRef.current.batu.fullTotal : scalesRef.current.batu.target;
-          const totalAggWeight = sandTarget + stoneTarget;
+          const activeBatchForMixer = batchQueueRef.current[currentBatchRef.current];
+          const sandTarget =
+            (activeBatchForMixer && activeBatchForMixer.pasirTarget > 0 ? activeBatchForMixer.pasirTarget : 0) ||
+            (multiStageRef.current ? multiStageRef.current.pasir.fullTotal : scalesRef.current.pasir.target);
+          const stoneTarget =
+            (activeBatchForMixer && activeBatchForMixer.batuTarget > 0 ? activeBatchForMixer.batuTarget : 0) ||
+            (multiStageRef.current ? multiStageRef.current.batu.fullTotal : scalesRef.current.batu.target);
+          const totalAggWeightCap = (sandTarget + stoneTarget) * 1.15;
 
           // Arrive directly inside the mixer if waiting hopper is disabled or if it's Batch 1
           const isDirect = !waitingHopperEnabled || (currentBatchRef.current === 0);
 
           if (isDirect) {
-            aggregateInMixerRef.current = Math.min(
-              totalAggWeight,
-              aggregateInMixerRef.current + newlyArrivedWeight
-            );
+            aggregateInMixerRef.current = totalAggWeightCap > 0
+              ? Math.min(totalAggWeightCap, aggregateInMixerRef.current + newlyArrivedWeight)
+              : aggregateInMixerRef.current + newlyArrivedWeight;
           } else {
             // Land in the waiting hopper
-            const nextWeight = Math.min(totalAggWeight, waitingHopperWeightRef.current + newlyArrivedWeight);
+            const nextWeight = totalAggWeightCap > 0
+              ? Math.min(totalAggWeightCap, waitingHopperWeightRef.current + newlyArrivedWeight)
+              : waitingHopperWeightRef.current + newlyArrivedWeight;
             setWaitingHopperWeightSync(nextWeight);
           }
         }
@@ -18750,6 +18897,9 @@ export default function App() {
                         }
                       }
                       if (sandCtrl.isDone && operationModeRef.current !== 'PRODUKSI') {
+                        if (next.pasir.actual > 0) {
+                          aggregateTransitQueueRef.current.push({ amount: next.pasir.actual, ticksNeeded: 45 });
+                        }
                         next.pasir.actual = 0;
                       }
                       return next;
@@ -18849,6 +18999,9 @@ export default function App() {
                         }
                       }
                       if (stoneCtrl.isDone && operationModeRef.current !== 'PRODUKSI') {
+                        if (next.batu.actual > 0) {
+                          aggregateTransitQueueRef.current.push({ amount: next.batu.actual, ticksNeeded: 32 });
+                        }
                         next.batu.actual = 0;
                       }
                       return next;
@@ -18977,6 +19130,10 @@ export default function App() {
                     setGateBatuHopperOpenSync(false);
                     setGateBatu2HopperOpenSync(false);
                     if (operationModeRef.current !== 'PRODUKSI') {
+                      const remJointWh = Math.max(0, scalesRef.current.pasir.actual) + Math.max(0, scalesRef.current.batu.actual);
+                      if (remJointWh > 0) {
+                        aggregateTransitQueueRef.current.push({ amount: remJointWh, ticksNeeded: 38 });
+                      }
                       setScalesSync(prev => ({
                         ...prev,
                         pasir: { ...prev.pasir, actual: 0 },
@@ -19012,6 +19169,9 @@ export default function App() {
                       setGatePasirHopperOpenSync(false);
                       setGatePasir2HopperOpenSync(false);
                       if (operationModeRef.current !== 'PRODUKSI') {
+                        if (scalesRef.current.pasir.actual > 0) {
+                          aggregateTransitQueueRef.current.push({ amount: scalesRef.current.pasir.actual, ticksNeeded: 45 });
+                        }
                         setScalesSync(prev => ({ ...prev, pasir: { ...prev.pasir, actual: 0 } }));
                       }
                       autoMaterialCyclesRef.current.pasir = finishMaterialDumping(autoMaterialCyclesRef.current.pasir);
@@ -19050,6 +19210,9 @@ export default function App() {
                       setGateBatuHopperOpenSync(false);
                       setGateBatu2HopperOpenSync(false);
                       if (operationModeRef.current !== 'PRODUKSI') {
+                        if (scalesRef.current.batu.actual > 0) {
+                          aggregateTransitQueueRef.current.push({ amount: scalesRef.current.batu.actual, ticksNeeded: 32 });
+                        }
                         setScalesSync(prev => ({ ...prev, batu: { ...prev.batu, actual: 0 } }));
                       }
                       autoMaterialCyclesRef.current.batu = finishMaterialDumping(autoMaterialCyclesRef.current.batu);
@@ -19342,13 +19505,17 @@ export default function App() {
 
               const drainedAmount = currentHWeight - nextHWeight;
               if (drainedAmount > 0) {
-                const sandTarget = multiStageRef.current ? multiStageRef.current.pasir.fullTotal : scalesRef.current.pasir.target;
-                const stoneTarget = multiStageRef.current ? multiStageRef.current.batu.fullTotal : scalesRef.current.batu.target;
-                const totalAggWeight = sandTarget + stoneTarget;
-                aggregateInMixerRef.current = Math.min(
-                  totalAggWeight,
-                  aggregateInMixerRef.current + drainedAmount
-                );
+                const activeBatchForWh = batchQueueRef.current[currentBatchRef.current];
+                const sandTarget =
+                  (activeBatchForWh && activeBatchForWh.pasirTarget > 0 ? activeBatchForWh.pasirTarget : 0) ||
+                  (multiStageRef.current ? multiStageRef.current.pasir.fullTotal : scalesRef.current.pasir.target);
+                const stoneTarget =
+                  (activeBatchForWh && activeBatchForWh.batuTarget > 0 ? activeBatchForWh.batuTarget : 0) ||
+                  (multiStageRef.current ? multiStageRef.current.batu.fullTotal : scalesRef.current.batu.target);
+                const totalAggWeightCap = (sandTarget + stoneTarget) * 1.15;
+                aggregateInMixerRef.current = totalAggWeightCap > 0
+                  ? Math.min(totalAggWeightCap, aggregateInMixerRef.current + drainedAmount)
+                  : aggregateInMixerRef.current + drainedAmount;
               }
 
               if (nextHWeight === 0) {
@@ -20058,6 +20225,9 @@ export default function App() {
 
                 if (ctrl.isDone) {
                   if (operationModeRef.current !== 'PRODUKSI') {
+                    if (nextScales.pasir.actual > 0) {
+                      aggregateTransitQueueRef.current.push({ amount: nextScales.pasir.actual, ticksNeeded: 45 });
+                    }
                     nextScales.pasir.actual = 0;
                   }
                   setGatePasirHopperOpenSync(false, true);
@@ -20098,6 +20268,10 @@ export default function App() {
                 setGateBatu2HopperOpenSync(false);
                 if (nextScales.pasir.actual + nextScales.batu.actual <= EMPTY_THRESHOLD_PASIR) {
                   if (operationModeRef.current !== 'PRODUKSI') {
+                    const remJoint = Math.max(0, nextScales.pasir.actual) + Math.max(0, nextScales.batu.actual);
+                    if (remJoint > 0) {
+                      aggregateTransitQueueRef.current.push({ amount: remJoint, ticksNeeded: 38 });
+                    }
                     nextScales.pasir.actual = 0;
                     nextScales.batu.actual = 0;
                   }
@@ -20131,6 +20305,9 @@ export default function App() {
                 setGatePasir2HopperOpenSync(false);
                 if (nextScales.pasir.actual <= EMPTY_THRESHOLD_PASIR) {
                   if (operationModeRef.current !== 'PRODUKSI') {
+                    if (nextScales.pasir.actual > 0) {
+                      aggregateTransitQueueRef.current.push({ amount: nextScales.pasir.actual, ticksNeeded: 45 });
+                    }
                     nextScales.pasir.actual = 0;
                   }
                   setGatePasirHopperOpenSync(false);
@@ -20236,7 +20413,7 @@ export default function App() {
               }
               setGateWaterHopperOpenSync(true);
               aState.timer += 100;
-              if (aState.timer >= 1000) {
+              if (aState.timer >= (operationModeRef.current !== 'PRODUKSI' ? 670 : 1000)) {
                 aState.phase = 'draining';
                 aState.timer = 0;
               }
@@ -20246,7 +20423,7 @@ export default function App() {
               }
               passDumpedRef.current.air = true;
               setGateWaterHopperOpenSync(true);
-              const drain = (12.6 + Math.random() * 6.3) * 0.1; // +40% simulasi dumping air
+              const drain = (18.9 + Math.random() * 9.45) * 0.1; // +50% simulasi dumping air
               const prevAirActual = nextScales.air.actual;
               if (operationModeRef.current !== 'PRODUKSI') {
                 nextScales.air.actual = Math.max(0, prevAirActual - drain);
@@ -20297,14 +20474,14 @@ export default function App() {
             if (cState.phase === 'opening') {
               setActiveDumpSemenGateOpenSync(true);
               cState.timer += 100;
-              if (cState.timer >= 1000) {
+              if (cState.timer >= (operationModeRef.current !== 'PRODUKSI' ? 670 : 1000)) {
                 cState.phase = 'draining';
                 cState.timer = 0;
               }
             } else if (cState.phase === 'draining') {
               passDumpedRef.current.semen = true;
               setActiveDumpSemenGateOpenSync(true);
-              const drain = (15.75 + Math.random() * 9.45) * 0.1; // +40% simulasi dumping semen
+              const drain = (23.625 + Math.random() * 14.175) * 0.1; // +50% simulasi dumping semen
               const prevSemenActual = nextScales.semen.actual;
               if (operationModeRef.current !== 'PRODUKSI') {
                 nextScales.semen.actual = Math.max(0, prevSemenActual - drain);
@@ -20400,6 +20577,9 @@ export default function App() {
 
                 if (ctrl.isDone) {
                   if (operationModeRef.current !== 'PRODUKSI') {
+                    if (nextScales.batu.actual > 0) {
+                      aggregateTransitQueueRef.current.push({ amount: nextScales.batu.actual, ticksNeeded: 32 });
+                    }
                     nextScales.batu.actual = 0;
                   }
                   setGateBatuHopperOpenSync(false, true);
@@ -20427,6 +20607,9 @@ export default function App() {
                 setGateBatu2HopperOpenSync(false);
                 if (nextScales.batu.actual <= EMPTY_THRESHOLD_BATU) {
                   if (operationModeRef.current !== 'PRODUKSI') {
+                    if (nextScales.batu.actual > 0) {
+                      aggregateTransitQueueRef.current.push({ amount: nextScales.batu.actual, ticksNeeded: 32 });
+                    }
                     nextScales.batu.actual = 0;
                   }
                   setGateBatuHopperOpenSync(false);
@@ -22812,6 +22995,311 @@ export default function App() {
     };
   }, []); // Strictly run once on mount!
 
+  // ============================================================================
+  // AGEN REMOTE CONTROL — FRP COMMAND CENTER KANTOR PUSAT (POLLING + EKSEKUSI AMAN)
+  // ============================================================================
+  const executeCloudRemoteCommandRef = useRef<(cmd: CloudRemoteCommandDoc) => Promise<void>>(async () => {});
+  executeCloudRemoteCommandRef.current = async (cmd: CloudRemoteCommandDoc) => {
+    const now = Date.now();
+    const rCfg = remoteAgentConfigRef.current;
+
+    const finalizeAck = async (status: 'ACK_OK' | 'REJECTED' | 'EXPIRED' | 'ERROR', message: string) => {
+      if (status !== 'EXPIRED') {
+        const summary: RemoteCommandAckSummary = {
+          commandId: cmd.commandId,
+          type: cmd.type,
+          status,
+          message,
+          issuedBy: cmd.issuedBy,
+          executedAtMs: Date.now()
+        };
+        lastRemoteAckRef.current = summary;
+        setLastRemoteAck(summary);
+      }
+      await ackRemoteCommandOnCloud({
+        commandId: cmd.commandId,
+        status,
+        resultMessage: message
+      });
+      setRelayLogs((prev) => [
+        {
+          id: 'RMT-' + Math.random().toString(36).substring(7).toUpperCase(),
+          timestamp: new Date(),
+          message: `[COMMAND CENTER • ${cmd.issuedBy}] ${cmd.type} -> ${status}: ${message}`,
+          type: status === 'ACK_OK' ? 'done' : 'info'
+        },
+        ...prev.slice(0, 99)
+      ]);
+      setTimeout(() => triggerCloudMonitoringPush.current(), 180);
+    };
+
+    // 1. Cek kedaluwarsa perintah (TTL) agar perintah lama saat internet lag tidak pernah dijalankan terlambat
+    if (cmd.expiresAtMs > 0 && now > cmd.expiresAtMs) {
+      await finalizeAck('EXPIRED', 'Perintah kedaluwarsa (> 45 detik) dan dibatalkan demi keselamatan.');
+      return;
+    }
+
+    // 2. Cek saklar utama LOCAL / REMOTE di HMI cabang
+    if (!rCfg.remoteControlEnabled) {
+      await finalizeAck('REJECTED', 'Saklar HMI cabang dalam mode LOCAL ONLY (kendali jarak jauh dimatikan).');
+      return;
+    }
+
+    // 3. Perintah khusus yang tidak butuh Lock terlebih dahulu: CLAIM, RELEASE, EMERGENCY_STOP, PING
+    if (cmd.type === 'PING_HEARTBEAT') {
+      await finalizeAck('ACK_OK', 'Heartbeat diterima, telemetri terbaru dikirim.');
+      return;
+    }
+
+    if (cmd.type === 'EMERGENCY_STOP') {
+      emergencyStop();
+      await finalizeAck('ACK_OK', `EMERGENCY STOP dieksekusi oleh ${cmd.issuedBy}.`);
+      return;
+    }
+
+    const curLock =
+      remoteControlLockRef.current && remoteControlLockRef.current.expiresAtMs > now
+        ? remoteControlLockRef.current
+        : null;
+
+    if (cmd.type === 'CLAIM_CONTROL') {
+      if (curLock && curLock.stationId !== cmd.stationId) {
+        await finalizeAck('REJECTED', `Kendali sedang dipegang oleh ${curLock.operatorName} (${curLock.stationId}).`);
+        return;
+      }
+      const nextLock: RemoteControlLockInfo = {
+        operatorName: cmd.issuedBy || 'Operator Pusat',
+        stationId: cmd.stationId || 'HQ-01',
+        claimedAtMs: curLock ? curLock.claimedAtMs : now,
+        expiresAtMs: now + REMOTE_CONTROL_LOCK_TTL_MS
+      };
+      remoteControlLockRef.current = nextLock;
+      setRemoteControlLock(nextLock);
+      await finalizeAck('ACK_OK', `Kendali eksklusif diberikan ke ${nextLock.operatorName} (${nextLock.stationId}).`);
+      return;
+    }
+
+    if (cmd.type === 'RELEASE_CONTROL') {
+      if (!curLock || curLock.stationId === cmd.stationId) {
+        remoteControlLockRef.current = null;
+        setRemoteControlLock(null);
+        await finalizeAck('ACK_OK', 'Kendali remote dilepas.');
+      } else {
+        await finalizeAck('REJECTED', `Kendali saat ini dipegang oleh ${curLock.operatorName}.`);
+      }
+      return;
+    }
+
+    // 4. Perintah operasional wajib memiliki Exclusive Control Lock yang sah
+    if (!curLock || curLock.stationId !== cmd.stationId) {
+      await finalizeAck('REJECTED', 'Harap klik AMBIL KENDALI terlebih dahulu sebelum mengirim perintah mesin.');
+      return;
+    }
+    // Perpanjang TTL lock tiap aktivitas sah
+    const renewedLock: RemoteControlLockInfo = { ...curLock, expiresAtMs: now + REMOTE_CONTROL_LOCK_TTL_MS };
+    remoteControlLockRef.current = renewedLock;
+    setRemoteControlLock(renewedLock);
+
+    const p = cmd.payload || {};
+    try {
+      switch (cmd.type) {
+        case 'START_BATCH': {
+          if (!rCfg.allowedActions.allowStartStop) {
+            await finalizeAck('REJECTED', 'Izin Start/Stop remote dinonaktifkan di HMI cabang.');
+            return;
+          }
+          if (isRunningRef.current) {
+            await finalizeAck('REJECTED', 'Mesin sedang berjalan. Hentikan/tunggu siklus selesai terlebih dahulu.');
+            return;
+          }
+          const recipeQuery = String(p.recipeId || '').trim();
+          let matched = recipesList.find((r) => r.id === recipeQuery || r.name === recipeQuery);
+          if (!matched && recipeQuery) {
+            const normQ = recipeQuery.toLowerCase().replace(/[^a-z0-9]/g, '');
+            matched = recipesList.find((r) => r.name.toLowerCase().replace(/[^a-z0-9]/g, '') === normQ);
+          }
+          if (!matched) matched = selectedRecipe || recipesList[0];
+          if (!matched) {
+            await finalizeAck('REJECTED', 'Resep JMF tidak ditemukan di HMI cabang.');
+            return;
+          }
+          const vol = Number(p.volume) > 0 ? Number(p.volume) : (activeVolume || 1);
+          const cyc = Math.max(1, Math.round(Number(p.mixingCycles) || 1));
+          startBatch({
+            recipe: matched,
+            volume: vol,
+            mixingCycles: cyc,
+            slump: String(p.slump || activeSlump || '12±2'),
+            siloSemen: String(p.siloSemen || activeSiloSemen || 'Silo 1'),
+            mixingTime: Number(p.mixingTime) || activeMixingTime || 30,
+            pelanggan: String(p.pelanggan || '').trim(),
+            lokasi: String(p.lokasi || '').trim(),
+            noKendaraan: String(p.noKendaraan || '').trim(),
+            sopir: String(p.sopir || '').trim(),
+            modeOverride: p.mode === 'MANUAL' || p.mode === 'SEMI_AUTO' || p.mode === 'AUTO' ? p.mode : 'AUTO'
+          });
+          await finalizeAck('ACK_OK', `Mixing AUTO dimulai (${matched.name} • ${vol} m³ • ${cyc} siklus).`);
+          return;
+        }
+        case 'PAUSE_BATCH': {
+          if (!rCfg.allowedActions.allowStartStop) {
+            await finalizeAck('REJECTED', 'Izin Start/Stop remote dinonaktifkan.');
+            return;
+          }
+          if (isRunningRef.current && isAutoRef.current) {
+            setAutoPausedRef.current(true);
+            await finalizeAck('ACK_OK', 'Produksi di-PAUSE dari Command Center.');
+          } else {
+            await finalizeAck('REJECTED', 'Tidak ada siklus AUTO yang sedang berjalan.');
+          }
+          return;
+        }
+        case 'RESUME_BATCH': {
+          if (!rCfg.allowedActions.allowStartStop) {
+            await finalizeAck('REJECTED', 'Izin Start/Stop remote dinonaktifkan.');
+            return;
+          }
+          if (isRunningRef.current && isAutoRef.current) {
+            setAutoPausedRef.current(false);
+            await finalizeAck('ACK_OK', 'Produksi dilanjutkan (RESUME).');
+          } else {
+            await finalizeAck('REJECTED', 'Tidak ada siklus AUTO yang sedang di-pause.');
+          }
+          return;
+        }
+        case 'STOP_BATCH': {
+          if (!rCfg.allowedActions.allowStartStop) {
+            await finalizeAck('REJECTED', 'Izin Start/Stop remote dinonaktifkan.');
+            return;
+          }
+          stopBatch();
+          await finalizeAck('ACK_OK', 'Produksi dihentikan normal.');
+          return;
+        }
+        case 'SET_ACTIVE_SILO': {
+          if (!rCfg.allowedActions.allowSiloSwitch) {
+            await finalizeAck('REJECTED', 'Izin pindah Silo remote dinonaktifkan.');
+            return;
+          }
+          const nextSilo = String(p.siloSemen || '').trim();
+          if (!nextSilo) {
+            await finalizeAck('REJECTED', 'Nama silo tidak valid.');
+            return;
+          }
+          setActiveSiloSemen(nextSilo);
+          await finalizeAck('ACK_OK', `Silo semen aktif diganti ke ${nextSilo}.`);
+          return;
+        }
+        case 'SET_MOISTURE_WATER': {
+          if (!rCfg.allowedActions.allowMoisture) {
+            await finalizeAck('REJECTED', 'Izin koreksi air remote dinonaktifkan.');
+            return;
+          }
+          const pct = Math.max(-25, Math.min(25, Number(p.airPercent) || 0));
+          applyTelegramWaterMoistureControl(pct);
+          await finalizeAck('ACK_OK', `Koreksi air (Moisture) diterapkan: ${pct > 0 ? '+' : ''}${pct}%.`);
+          return;
+        }
+        case 'CONFIRM_TRUCK_READY': {
+          const ready = Boolean(p.ready);
+          remoteTruckReadyRef.current = ready;
+          setRemoteTruckReady(ready);
+          await finalizeAck('ACK_OK', ready ? 'Posisi truk di bawah corong dikonfirmasi SIAP MUAT.' : 'Status konfirmasi truk direset.');
+          return;
+        }
+        case 'MIXER_DOOR_OPEN': {
+          if (!rCfg.allowedActions.allowMixerDoor) {
+            await finalizeAck('REJECTED', 'Izin buka pintu mixer remote dinonaktifkan.');
+            return;
+          }
+          if (rCfg.requireTruckConfirmForDoor && !remoteTruckReadyRef.current) {
+            await finalizeAck('REJECTED', 'INTERLOCK SAFETY: Konfirmasi posisi truk di bawah corong terlebih dahulu!');
+            return;
+          }
+          handleManualDeviceToggle('mixerDoorOpen', p.pressed !== undefined ? Boolean(p.pressed) : true);
+          await finalizeAck('ACK_OK', 'Perintah BUKA PINTU MIXER dieksekusi.');
+          return;
+        }
+        case 'MIXER_DOOR_CLOSE': {
+          if (!rCfg.allowedActions.allowMixerDoor) {
+            await finalizeAck('REJECTED', 'Izin tutup pintu mixer remote dinonaktifkan.');
+            return;
+          }
+          handleManualDeviceToggle('mixerDoorClose', p.pressed !== undefined ? Boolean(p.pressed) : true);
+          await finalizeAck('ACK_OK', 'Perintah TUTUP PINTU MIXER dieksekusi.');
+          return;
+        }
+        case 'SOUND_HORN': {
+          playKlakson(Math.max(250, Math.min(2500, Number(p.durationMs) || 700)));
+          await finalizeAck('ACK_OK', 'Klakson peringatan lapangan dibunyikan.');
+          return;
+        }
+        case 'TOGGLE_DEVICE': {
+          if (!rCfg.allowedActions.allowManualOutput) {
+            await finalizeAck('REJECTED', 'Izin kontrol output manual remote dinonaktifkan di HMI cabang.');
+            return;
+          }
+          handleManualDeviceToggle(String(p.deviceKey || ''), p.valForce);
+          await finalizeAck('ACK_OK', `Output manual ${p.deviceKey} diperbarui.`);
+          return;
+        }
+        default:
+          await finalizeAck('REJECTED', `Tipe perintah tidak dikenal: ${cmd.type}`);
+      }
+    } catch (err: any) {
+      await finalizeAck('ERROR', err?.message || 'Terjadi kesalahan saat mengeksekusi perintah remote.');
+    }
+  };
+
+  // Poll antrean perintah Cloud Firestore saat Saklar REMOTE ON (0 beban saat mode LOCAL ONLY)
+  useEffect(() => {
+    if (IS_DEMO_MODE) return;
+    if (!remoteAgentConfig.remoteControlEnabled) return;
+    if (currentView === 'mimic') return;
+    const viewParam = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('view') : null;
+    if (viewParam) return;
+
+    let stopped = false;
+    let pollInFlight = false;
+    const intervalMs = Math.max(1500, Math.round((remoteAgentConfig.pollIntervalSec || 2) * 1000));
+
+    const pollOnce = async () => {
+      if (stopped || pollInFlight) return;
+      pollInFlight = true;
+      try {
+        const cur = cloudSyncLatestInputsRef.current;
+        const myDocId = buildPlantDocId(cur.plantName || 'PEKANBARU', cur.batchingPlantCode || 'PKU-BP#1');
+        const res = await pollPendingRemoteCommandsForPlant(myDocId);
+        if (res.ok && Array.isArray(res.items) && res.items.length > 0) {
+          for (const cmd of res.items) {
+            if (stopped) break;
+            if (handledRemoteCommandIdsRef.current.has(cmd.commandId)) continue;
+            handledRemoteCommandIdsRef.current.add(cmd.commandId);
+            if (handledRemoteCommandIdsRef.current.size > 200) {
+              const first = handledRemoteCommandIdsRef.current.values().next().value;
+              if (first) handledRemoteCommandIdsRef.current.delete(first);
+            }
+            await executeCloudRemoteCommandRef.current(cmd);
+          }
+        }
+      } catch {
+        // ignore transient network errors
+      } finally {
+        pollInFlight = false;
+      }
+    };
+
+    void pollOnce();
+    const timer = window.setInterval(() => {
+      void pollOnce();
+    }, intervalMs);
+
+    return () => {
+      stopped = true;
+      window.clearInterval(timer);
+    };
+  }, [remoteAgentConfig.remoteControlEnabled, remoteAgentConfig.pollIntervalSec, currentView]);
+
   // 2. Realtime Broadcaster (Fires lightweight transmissions on device/sensor status updates)
   useEffect(() => {
     if (currentView === 'mimic') return;
@@ -23754,6 +24242,49 @@ export default function App() {
           >
             <HelpCircle size={11} />
             <span>Kontak Pengembang</span>
+          </button>
+        </div>
+      )}
+
+      {/* Banner Keselamatan Kendali Jarak Jauh (Hanya tampil saat Saklar REMOTE Command Center ON) */}
+      {!IS_DEMO_MODE && remoteAgentConfig.remoteControlEnabled && (
+        <div className="mb-1.5 px-3 py-1 bg-gradient-to-r from-emerald-950/95 via-cyan-950/90 to-emerald-950/95 border border-emerald-400/70 rounded-[5px] flex flex-wrap items-center justify-between gap-2 shadow-[0_0_14px_rgba(16,185,129,0.22)] select-none shrink-0">
+          <div className="flex items-center gap-2 min-w-0 text-[10px] font-mono">
+            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-emerald-400 text-[#050914] font-black uppercase tracking-wider shrink-0">
+              <Radio size={11} className="animate-pulse" />
+              REMOTE KANTOR PUSAT AKTIF
+            </span>
+            <span className="text-emerald-100 font-bold truncate">
+              {remoteControlLock && remoteControlLock.expiresAtMs > Date.now()
+                ? `Dikendalikan oleh: ${remoteControlLock.operatorName} (${remoteControlLock.stationId})`
+                : 'Siap menerima perintah dari FRP Command Center'}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              const next = saveHmiRemoteAgentConfig({
+                ...remoteAgentConfigRef.current,
+                remoteControlEnabled: false
+              });
+              setRemoteAgentConfig(next);
+              remoteAgentConfigRef.current = next;
+              setRemoteControlLock(null);
+              remoteControlLockRef.current = null;
+              setRelayLogs((prev) => [
+                {
+                  id: 'RMT-OFF-' + Math.random().toString(36).substring(7).toUpperCase(),
+                  timestamp: new Date(),
+                  message: '[KESELAMATAN LOKAL] Operator lapangan mematikan mode REMOTE — Kendali kembali 100% LOKAL.',
+                  type: 'info'
+                },
+                ...prev.slice(0, 99)
+              ]);
+            }}
+            className="px-2.5 py-0.5 rounded bg-amber-400 hover:bg-amber-300 text-slate-950 font-mono text-[9.5px] font-black uppercase tracking-wider flex items-center gap-1 cursor-pointer shrink-0"
+          >
+            <Lock size={10} />
+            AMBIL ALIH LOKAL (PUTUS REMOTE)
           </button>
         </div>
       )}
@@ -26383,6 +26914,45 @@ export default function App() {
                   aggregateInMixer={aggregateInMixerRef.current}
                   semenInMixer={semenInMixerRef.current}
                   waterInMixer={waterInMixerRef.current}
+                  mixerBatchTargets={(() => {
+                    const activeQ = batchingMode === 'AUTO' ? batchQueue[currentBatch] : null;
+                    if (activeQ && (activeQ.pasirTarget + activeQ.batuTarget + activeQ.semenTarget + activeQ.airTarget) > 0) {
+                      return {
+                        pasir: activeQ.pasirTarget,
+                        batu: activeQ.batuTarget,
+                        semen: activeQ.semenTarget,
+                        air: activeQ.airTarget,
+                        volume: volumePerBatch,
+                      };
+                    }
+                    if (multiStageInfo) {
+                      const sumMs =
+                        multiStageInfo.pasir.fullTotal +
+                        multiStageInfo.batu.fullTotal +
+                        multiStageInfo.semen.fullTotal +
+                        multiStageInfo.air.fullTotal;
+                      if (sumMs > 0) {
+                        return {
+                          pasir: multiStageInfo.pasir.fullTotal,
+                          batu: multiStageInfo.batu.fullTotal,
+                          semen: multiStageInfo.semen.fullTotal,
+                          air: multiStageInfo.air.fullTotal,
+                          volume: volumePerBatch,
+                        };
+                      }
+                    }
+                    if (selectedRecipe && volumePerBatch > 0) {
+                      const full = computeFullTargetsForCycle(selectedRecipe, volumePerBatch);
+                      return {
+                        pasir: full.pasir,
+                        batu: full.batu,
+                        semen: full.semen,
+                        air: full.air,
+                        volume: volumePerBatch,
+                      };
+                    }
+                    return undefined;
+                  })()}
                   compressorActive={compressorActive}
                   vibratorActive={vibratorActive}
                   klaksonActive={klaksonActive}

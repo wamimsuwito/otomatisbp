@@ -3582,8 +3582,10 @@ async function pushPlantSnapshotToFirestore(snapshot) {
 
     const liveMirrorJsonStr =
       typeof snapshot?.liveMirrorJson === 'string' && snapshot.liveMirrorJson.trim()
-        ? snapshot.liveMirrorJson.trim().slice(0, 6000)
+        ? snapshot.liveMirrorJson.trim().slice(0, 14000)
         : '';
+    const remoteControlEnabled = Boolean(snapshot?.remoteControlEnabled);
+    const remoteLockOperator = String(snapshot?.remoteLockOperator || '').trim().slice(0, 60);
 
     const liveFields = {
       branchName: { stringValue: branchName },
@@ -3599,6 +3601,8 @@ async function pushPlantSnapshotToFirestore(snapshot) {
       operatorName: { stringValue: activeOperatorName },
       status: { stringValue: statusStr },
       lastUpdatedMillis: { integerValue: String(lastUpdatedMillis) },
+      remoteControlEnabled: { booleanValue: remoteControlEnabled },
+      remoteLockOperator: { stringValue: remoteLockOperator },
       ...(dailyReportJsonStr ? { dailyReportJson: { stringValue: dailyReportJsonStr } } : {}),
       ...(liveMirrorJsonStr ? { liveMirrorJson: { stringValue: liveMirrorJsonStr } } : {})
     };
@@ -3842,7 +3846,9 @@ function setupCloudSyncIpcHandlers() {
           status: String(f.status?.stringValue || 'IDLE').toUpperCase() === 'ACTIVE' ? 'ACTIVE' : 'IDLE',
           lastUpdatedMillis: Number(f.lastUpdatedMillis?.integerValue ?? 0) || 0,
           dailyReportJson: f.dailyReportJson?.stringValue || undefined,
-          liveMirrorJson: f.liveMirrorJson?.stringValue || undefined
+          liveMirrorJson: f.liveMirrorJson?.stringValue || undefined,
+          remoteControlEnabled: Boolean(f.remoteControlEnabled?.booleanValue),
+          remoteLockOperator: String(f.remoteLockOperator?.stringValue || '').trim()
         });
       }
 
@@ -3858,6 +3864,304 @@ function setupCloudSyncIpcHandlers() {
         cloudSyncState.tokenCache = { accessToken: null, expiresAt: 0 };
       }
       return { ok: false, items: [], error: errMsg };
+    }
+  });
+
+  // ============================================================================
+  // CLOUD REMOTE COMMAND BRIDGE (FRP Command Center Kantor Pusat <-> HMI Cabang)
+  // ============================================================================
+  function parseRemoteCommandDocument(doc) {
+    if (!doc || !doc.fields) return null;
+    const f = doc.fields;
+    const nameParts = String(doc.name || '').split('/');
+    const commandId = String(f.commandId?.stringValue || nameParts[nameParts.length - 1] || '').trim();
+    if (!commandId) return null;
+    let payload = {};
+    try {
+      const rawP = f.payloadJson?.stringValue || '';
+      if (rawP) payload = JSON.parse(rawP);
+    } catch {
+      payload = {};
+    }
+    const execRaw = Number(f.executedAtMs?.integerValue ?? 0);
+    return {
+      commandId,
+      targetDocId: String(f.targetDocId?.stringValue || '').trim(),
+      targetBranch: String(f.targetBranch?.stringValue || '').trim().toUpperCase(),
+      targetBpCode: String(f.targetBpCode?.stringValue || '').trim().toUpperCase(),
+      type: String(f.type?.stringValue || 'PING_HEARTBEAT').trim().toUpperCase(),
+      payload,
+      issuedBy: String(f.issuedBy?.stringValue || 'Operator Pusat').trim(),
+      stationId: String(f.stationId?.stringValue || 'HQ-01').trim(),
+      createdAtMs: Number(f.createdAtMs?.integerValue ?? 0) || 0,
+      expiresAtMs: Number(f.expiresAtMs?.integerValue ?? 0) || 0,
+      status: String(f.status?.stringValue || 'PENDING').trim().toUpperCase(),
+      resultMessage: String(f.resultMessage?.stringValue || '').trim(),
+      executedAtMs: Number.isFinite(execRaw) && execRaw > 0 ? execRaw : null
+    };
+  }
+
+  ipcMain.handle('cloudRemote:send-command', async (_event, cmd) => {
+    if (!cloudSyncState.credentials) {
+      return { ok: false, error: 'Kunci Service Account Firebase belum terpasang.' };
+    }
+    try {
+      const commandId = sanitizeFirestoreDocSegment(cmd?.commandId || `CMD_${Date.now()}`, `CMD_${Date.now()}`);
+      const targetDocId = String(cmd?.targetDocId || '').trim();
+      if (!targetDocId) {
+        return { ok: false, error: 'Target unit BP tidak valid.' };
+      }
+      const now = Date.now();
+      const createdAtMs = Number(cmd?.createdAtMs) || now;
+      const expiresAtMs = Number(cmd?.expiresAtMs) || (now + 45000);
+      const payloadJson = JSON.stringify(cmd?.payload && typeof cmd.payload === 'object' ? cmd.payload : {}).slice(0, 6000);
+      const fields = {
+        commandId: { stringValue: commandId },
+        targetDocId: { stringValue: targetDocId },
+        targetBranch: { stringValue: String(cmd?.targetBranch || '').trim().toUpperCase() },
+        targetBpCode: { stringValue: String(cmd?.targetBpCode || '').trim().toUpperCase() },
+        type: { stringValue: String(cmd?.type || 'PING_HEARTBEAT').trim().toUpperCase() },
+        payloadJson: { stringValue: payloadJson },
+        issuedBy: { stringValue: String(cmd?.issuedBy || 'Operator Pusat').trim().slice(0, 60) },
+        stationId: { stringValue: String(cmd?.stationId || 'HQ-01').trim().slice(0, 40) },
+        createdAtMs: { integerValue: String(createdAtMs) },
+        expiresAtMs: { integerValue: String(expiresAtMs) },
+        status: { stringValue: 'PENDING' },
+        resultMessage: { stringValue: '' },
+        executedAtMs: { integerValue: '0' }
+      };
+
+      const accessToken = await getGoogleOAuthAccessToken();
+      await patchFirestoreDocument('plant_remote_commands', commandId, fields, accessToken);
+      return {
+        ok: true,
+        command: {
+          commandId,
+          targetDocId,
+          targetBranch: fields.targetBranch.stringValue,
+          targetBpCode: fields.targetBpCode.stringValue,
+          type: fields.type.stringValue,
+          payload: cmd?.payload || {},
+          issuedBy: fields.issuedBy.stringValue,
+          stationId: fields.stationId.stringValue,
+          createdAtMs,
+          expiresAtMs,
+          status: 'PENDING',
+          resultMessage: '',
+          executedAtMs: null
+        }
+      };
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) };
+    }
+  });
+
+  ipcMain.handle('cloudRemote:poll-commands', async (_event, targetDocIdRaw) => {
+    if (!cloudSyncState.credentials) {
+      return { ok: false, items: [], error: 'Kunci Service Account Firebase belum terpasang.' };
+    }
+    const targetDocId = String(targetDocIdRaw || '').trim();
+    if (!targetDocId) {
+      return { ok: false, items: [], error: 'targetDocId kosong.' };
+    }
+    try {
+      const accessToken = await getGoogleOAuthAccessToken();
+      const safeProject = encodeURIComponent(cloudSyncState.projectId);
+      const safeDatabase = encodeURIComponent(cloudSyncState.databaseId);
+      const reqPath = `/v1/projects/${safeProject}/databases/${safeDatabase}/documents:runQuery`;
+      const queryBody = JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId: 'plant_remote_commands' }],
+          where: {
+            fieldFilter: {
+              field: { fieldPath: 'targetDocId' },
+              op: 'EQUAL',
+              value: { stringValue: targetDocId }
+            }
+          },
+          limit: 40
+        }
+      });
+
+      const { data } = await httpsJsonRequest({
+        hostname: FIRESTORE_API_HOST,
+        path: reqPath,
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+          'Content-Length': Buffer.byteLength(queryBody)
+        },
+        body: queryBody,
+        timeoutMs: 8000
+      });
+
+      const rows = Array.isArray(data) ? data : [];
+      const items = [];
+      for (const row of rows) {
+        const parsed = parseRemoteCommandDocument(row?.document);
+        if (!parsed) continue;
+        if (parsed.status !== 'PENDING') continue;
+        items.push(parsed);
+      }
+      items.sort((a, b) => a.createdAtMs - b.createdAtMs);
+      return { ok: true, items };
+    } catch (err) {
+      return { ok: false, items: [], error: err?.message || String(err) };
+    }
+  });
+
+  ipcMain.handle('cloudRemote:ack-command', async (_event, payload) => {
+    if (!cloudSyncState.credentials) {
+      return { ok: false, error: 'Kunci Service Account Firebase belum terpasang.' };
+    }
+    try {
+      const commandId = String(payload?.commandId || '').trim();
+      if (!commandId) return { ok: false, error: 'commandId kosong.' };
+      const status = String(payload?.status || 'ACK_OK').trim().toUpperCase();
+      const resultMessage = String(payload?.resultMessage || '').trim().slice(0, 300);
+      const executedAtMs = Number(payload?.executedAtMs) || Date.now();
+
+      const accessToken = await getGoogleOAuthAccessToken();
+      const safeProject = encodeURIComponent(cloudSyncState.projectId);
+      const safeDatabase = encodeURIComponent(cloudSyncState.databaseId);
+      const safeDocId = encodeURIComponent(commandId);
+      const maskQuery = 'updateMask.fieldPaths=status&updateMask.fieldPaths=resultMessage&updateMask.fieldPaths=executedAtMs';
+      const reqPath = `/v1/projects/${safeProject}/databases/${safeDatabase}/documents/plant_remote_commands/${safeDocId}?${maskQuery}`;
+      const body = JSON.stringify({
+        fields: {
+          status: { stringValue: status },
+          resultMessage: { stringValue: resultMessage },
+          executedAtMs: { integerValue: String(executedAtMs) }
+        }
+      });
+
+      await httpsJsonRequest({
+        hostname: FIRESTORE_API_HOST,
+        path: reqPath,
+        method: 'PATCH',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+          'Content-Length': Buffer.byteLength(body)
+        },
+        body
+      });
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) };
+    }
+  });
+
+  ipcMain.handle('cloudRemote:list-commands', async (_event, params) => {
+    if (!cloudSyncState.credentials) {
+      return { ok: false, items: [], error: 'Kunci Service Account Firebase belum terpasang.' };
+    }
+    try {
+      const targetDocId = String(params?.targetDocId || '').trim();
+      const limit = Math.max(10, Math.min(120, Number(params?.limit) || 60));
+      const accessToken = await getGoogleOAuthAccessToken();
+      const safeProject = encodeURIComponent(cloudSyncState.projectId);
+      const safeDatabase = encodeURIComponent(cloudSyncState.databaseId);
+
+      let items = [];
+      if (targetDocId) {
+        const reqPath = `/v1/projects/${safeProject}/databases/${safeDatabase}/documents:runQuery`;
+        const queryBody = JSON.stringify({
+          structuredQuery: {
+            from: [{ collectionId: 'plant_remote_commands' }],
+            where: {
+              fieldFilter: {
+                field: { fieldPath: 'targetDocId' },
+                op: 'EQUAL',
+                value: { stringValue: targetDocId }
+              }
+            },
+            limit
+          }
+        });
+        const { data } = await httpsJsonRequest({
+          hostname: FIRESTORE_API_HOST,
+          path: reqPath,
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': 'application/json',
+            'Content-Length': Buffer.byteLength(queryBody)
+          },
+          body: queryBody
+        });
+        for (const row of (Array.isArray(data) ? data : [])) {
+          const parsed = parseRemoteCommandDocument(row?.document);
+          if (parsed) items.push(parsed);
+        }
+      } else {
+        const reqPath = `/v1/projects/${safeProject}/databases/${safeDatabase}/documents/plant_remote_commands?pageSize=${limit}`;
+        const { data } = await httpsJsonRequest({
+          hostname: FIRESTORE_API_HOST,
+          path: reqPath,
+          method: 'GET',
+          headers: { Authorization: `Bearer ${accessToken}` }
+        });
+        for (const doc of (Array.isArray(data?.documents) ? data.documents : [])) {
+          const parsed = parseRemoteCommandDocument(doc);
+          if (parsed) items.push(parsed);
+        }
+      }
+
+      items.sort((a, b) => b.createdAtMs - a.createdAtMs);
+      return { ok: true, items: items.slice(0, limit) };
+    } catch (err) {
+      return { ok: false, items: [], error: err?.message || String(err) };
+    }
+  });
+
+  ipcMain.handle('cloudRemote:save-registry', async (_event, units) => {
+    if (!cloudSyncState.credentials) {
+      return { ok: false, error: 'Kunci Service Account Firebase belum terpasang.' };
+    }
+    try {
+      const accessToken = await getGoogleOAuthAccessToken();
+      const jsonStr = JSON.stringify(Array.isArray(units) ? units : []).slice(0, 120000);
+      await patchFirestoreDocument(
+        'command_center_registry',
+        'master_units',
+        {
+          unitsJson: { stringValue: jsonStr },
+          updatedAtMs: { integerValue: String(Date.now()) }
+        },
+        accessToken
+      );
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) };
+    }
+  });
+
+  ipcMain.handle('cloudRemote:fetch-registry', async () => {
+    if (!cloudSyncState.credentials) {
+      return { ok: false, items: [], error: 'Kunci Service Account Firebase belum terpasang.' };
+    }
+    try {
+      const accessToken = await getGoogleOAuthAccessToken();
+      const safeProject = encodeURIComponent(cloudSyncState.projectId);
+      const safeDatabase = encodeURIComponent(cloudSyncState.databaseId);
+      const reqPath = `/v1/projects/${safeProject}/databases/${safeDatabase}/documents/command_center_registry/master_units`;
+      const { data } = await httpsJsonRequest({
+        hostname: FIRESTORE_API_HOST,
+        path: reqPath,
+        method: 'GET',
+        headers: { Authorization: `Bearer ${accessToken}` }
+      });
+      const raw = data?.fields?.unitsJson?.stringValue || '[]';
+      const parsed = JSON.parse(raw);
+      return { ok: true, items: Array.isArray(parsed) ? parsed : [] };
+    } catch (err) {
+      const msg = err?.message || String(err);
+      if (/404|NOT_FOUND/i.test(msg)) {
+        return { ok: true, items: [] };
+      }
+      return { ok: false, items: [], error: msg };
     }
   });
 }

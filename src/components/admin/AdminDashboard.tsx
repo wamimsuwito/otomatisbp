@@ -23,6 +23,7 @@ import { TelegramBotConfig } from "./TelegramBotConfig";
 import { LaporanHarian } from "./LaporanHarian";
 import { LiveMirroringWall } from "./LiveMirroringWall";
 import { LiveMirrorPayload } from "../../lib/cloudMonitoring";
+import { FRP_BRANCH_CATALOG, buildPlantDocId, buildStandardBpNaming, extractBpNumber } from "../../lib/commandCenterRegistry";
 import { savePlantIdentity } from "../../lib/syncService";
 import {
   Layout,
@@ -605,8 +606,74 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </div>
 
               <p className="text-[10px] font-mono text-slate-400 uppercase leading-relaxed">
-                Ubah nama perusahaan, nama batching plant, kode unit BP, serta identitas lokasi yang ditampilkan pada Header Monitor Utama (Layar 1) dan Bukti Timbang.
+                Ubah nama perusahaan, nama batching plant, kode unit BP, serta identitas lokasi yang ditampilkan pada Header Monitor Utama (Layar 1), Bukti Timbang, Android Monitoring, dan FRP Command Center Kantor Pusat.
               </p>
+
+              {/* Preset Cepat Cabang FRP & Nomor Unit BP */}
+              <div className="bg-[#050914] border border-cyan-500/30 rounded-[5px] p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between flex-wrap gap-2">
+                  <span className="text-[9.5px] font-sans font-black text-[#00ffd0] uppercase tracking-wider">
+                    PILIH CEPAT CABANG &amp; NOMOR UNIT BP (STANDAR FRP COMMAND CENTER)
+                  </span>
+                  <span className="text-[8.5px] font-mono text-slate-400 uppercase">
+                    Otomatis menyamakan format penamaan lintas cabang
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {FRP_BRANCH_CATALOG.map((preset) => {
+                    const isSelectedBranch = (plantNameState || "").trim().toUpperCase() === preset.branchName;
+                    return (
+                      <button
+                        key={preset.branchName}
+                        type="button"
+                        onClick={() => {
+                          const curNum = extractBpNumber(bpCodeInput || "BP#1");
+                          const std = buildStandardBpNaming(preset.branchName, curNum);
+                          setPlantNameState(std.branchName);
+                          setBpCodeInput(std.bpCodeFull);
+                          setBpNameInput(std.bpFullName);
+                          setPlantIdState(std.plantId);
+                          setBpNamingSavedMsg(null);
+                        }}
+                        className={`px-2.5 py-1 rounded text-[9.5px] font-mono font-bold uppercase border transition-all cursor-pointer ${
+                          isSelectedBranch
+                            ? "bg-cyan-500/25 border-cyan-400 text-[#00ffd0]"
+                            : "bg-slate-900 border-slate-700 text-slate-300 hover:border-cyan-500/40"
+                        }`}
+                      >
+                        {preset.branchName} ({preset.prefix})
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="flex items-center gap-2 flex-wrap pt-1">
+                  <span className="text-[9px] font-mono text-slate-400 uppercase">Nomor Unit BP di Cabang Ini:</span>
+                  {[1, 2, 3, 4, 5, 6].map((num) => {
+                    const curNum = extractBpNumber(bpCodeInput || "BP#1");
+                    return (
+                      <button
+                        key={num}
+                        type="button"
+                        onClick={() => {
+                          const std = buildStandardBpNaming(plantNameState || "PEKANBARU", num);
+                          setPlantNameState(std.branchName);
+                          setBpCodeInput(std.bpCodeFull);
+                          setBpNameInput(std.bpFullName);
+                          setPlantIdState(std.plantId);
+                          setBpNamingSavedMsg(null);
+                        }}
+                        className={`px-2.5 py-1 rounded text-[9.5px] font-mono font-black uppercase border cursor-pointer ${
+                          curNum === num
+                            ? "bg-amber-500/25 border-amber-400 text-amber-300"
+                            : "bg-slate-900 border-slate-700 text-slate-400 hover:text-white"
+                        }`}
+                      >
+                        BP#{num}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
                 <div className="flex flex-col gap-1.5">
@@ -722,10 +789,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </div>
                 <div className="text-[9px] font-mono text-emerald-300/90 bg-emerald-950/30 border border-emerald-500/25 rounded px-3 py-1.5 flex items-center justify-between flex-wrap gap-2">
                   <span>
-                    Acuan Android Monitoring → Cabang: <strong>BP {(plantNameState || "PEKANBARU").trim().toUpperCase()}</strong>
+                    Acuan Android &amp; Command Center → Cabang: <strong>{(plantNameState || "PEKANBARU").trim().toUpperCase()}</strong>
                   </span>
                   <span>
-                    Label Unit (4 Karakter Terakhir): <strong>{((bpCodeInput || "PKU-BP#1").trim().toUpperCase()).slice(-4)}</strong>
+                    Label Unit: <strong>{((bpCodeInput || "PKU-BP#1").trim().toUpperCase()).slice(-4)}</strong>
+                  </span>
+                  <span>
+                    ID Cloud: <strong className="text-amber-300">{buildPlantDocId(plantNameState || "PEKANBARU", bpCodeInput || "PKU-BP#1")}</strong>
                   </span>
                 </div>
               </div>

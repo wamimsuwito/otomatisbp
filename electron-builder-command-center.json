@@ -1,0 +1,63 @@
+{
+  "appId": "com.farika.batchingplant.commandcenter",
+  "productName": "FRP Command Center",
+  "extraMetadata": {
+    "name": "frp-command-center",
+    "main": "electron-command-center.cjs"
+  },
+  "npmRebuild": false,
+  "buildDependenciesFromSource": false,
+  "electronDownload": {
+    "mirror": "https://cdn.npmmirror.com/binaries/electron/"
+  },
+  "directories": {
+    "output": "dist-command-center-package"
+  },
+  "files": [
+    "dist-command-center-web/**/*",
+    "electron-command-center.cjs",
+    "electron-data-vault.cjs",
+    "preload.cjs",
+    "package.json",
+    "build/icon.png",
+    "build/icon.ico",
+    "!dist/**/*",
+    "!dist-ticketing-web/**/*",
+    "!electron.cjs",
+    "!electron-ticketing.cjs",
+    "!license-generator/**/*"
+  ],
+  "win": {
+    "target": [
+      {
+        "target": "nsis",
+        "arch": [
+          "x64"
+        ]
+      }
+    ],
+    "icon": "build/icon.ico",
+    "publisherName": "Wamin Suwito"
+  },
+  "nsis": {
+    "oneClick": false,
+    "allowToChangeInstallationDirectory": true,
+    "createDesktopShortcut": "always",
+    "createStartMenuShortcut": true,
+    "shortcutName": "FRP Command Center",
+    "artifactName": "FRP Command Center_Setup_${arch}.exe",
+    "uninstallDisplayName": "FRP Command Center",
+    "installerIcon": "build/icon.ico",
+    "uninstallerIcon": "build/icon.ico",
+    "installerHeaderIcon": "build/icon.ico",
+    "runAfterFinish": true
+  },
+  "mac": {
+    "target": "dmg",
+    "icon": "build/icon.png"
+  },
+  "linux": {
+    "target": "AppImage",
+    "icon": "build/icon.png"
+  }
+}

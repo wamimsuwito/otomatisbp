@@ -45,13 +45,15 @@ export function saveLiveMirroringConfig(next: LiveMirroringConfig): LiveMirrorin
   return clean;
 }
 
+import type { LiveMirrorRemoteMeta } from "./remoteCommandProtocol";
+
 export interface LiveMirrorScaleValue {
   actual: number;
   target: number;
 }
 
 export interface LiveMirrorPayload {
-  v: 1;
+  v: 1 | 2;
   updatedAt: number;
   isRunning: boolean;
   isPaused: boolean;
@@ -98,6 +100,7 @@ export interface LiveMirrorPayload {
     gateWaterHopper: boolean;
     waitingHopper: boolean;
   };
+  remote?: LiveMirrorRemoteMeta;
 }
 
 export interface PlantCloudSnapshot {
@@ -117,6 +120,8 @@ export interface PlantCloudSnapshot {
   historyDocId: string;
   dailyReportJson?: string;
   liveMirrorJson?: string;
+  remoteControlEnabled?: boolean;
+  remoteLockOperator?: string;
 }
 
 export interface CloudSyncStatus {
@@ -398,6 +403,9 @@ export function buildPlantCloudSnapshot(params: {
     }
   }
 
+  const remoteControlEnabled = Boolean(params.liveMirrorPayload?.remote?.remoteControlEnabled);
+  const remoteLockOperator = String(params.liveMirrorPayload?.remote?.activeLock?.operatorName || "").trim().slice(0, 60);
+
   return {
     branchName: rawBranch,
     bpCodeFull: rawBpCode,
@@ -415,6 +423,8 @@ export function buildPlantCloudSnapshot(params: {
     historyDocId,
     dailyReportJson,
     ...(liveMirrorJson ? { liveMirrorJson } : {}),
+    remoteControlEnabled,
+    ...(remoteLockOperator ? { remoteLockOperator } : {}),
   };
 }
 
@@ -519,6 +529,8 @@ export interface CloudLivePlantDoc {
   lastUpdatedMillis: number;
   dailyReportJson?: string;
   liveMirrorJson?: string;
+  remoteControlEnabled?: boolean;
+  remoteLockOperator?: string;
 }
 
 export async function fetchAllLivePlantsFromCloud(): Promise<{

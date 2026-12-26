@@ -10,22 +10,34 @@
  * - Preview cepat di browser: dapat juga dibuka via `/ticketing` atau `?app=ticketing`.
  */
 const isTicketingFromBuild = import.meta.env.VITE_APP_MODE === 'ticketing';
+const isCommandCenterBuild = import.meta.env.VITE_APP_MODE === 'command-center';
 const isDemoBuild = import.meta.env.VITE_DEMO_MODE === 'true';
 
 // Sementara selama masa pengembangan Ticketing:
 // Halaman pengembang (Vite dev server / preview AI Studio) default menampilkan halaman login Ticketing.
 // Build Electron HMI (`npm run electron:pack`) & Build Demo (`npm run build:demo`) tetap 100% HMI.
 // Untuk membuka HMI di halaman pengembang kapan saja, tambahkan `?app=hmi` di URL.
+// Untuk membuka FRP Command Center kapan saja, tambahkan `?app=command-center` di URL.
 const DEFAULT_DEV_PREVIEW_TO_TICKETING = true;
 
 const isTicketingFromRuntime = (): boolean => {
+  if (isCommandCenterBuild) return false;
   if (typeof window === 'undefined') return false;
   try {
     const pathname = window.location.pathname.toLowerCase();
     const params = new URLSearchParams(window.location.search);
     const appParam = (params.get('app') || '').toLowerCase();
 
-    if (appParam === 'hmi' || pathname === '/hmi' || pathname.endsWith('/hmi')) {
+    if (
+      appParam === 'hmi' ||
+      appParam === 'command-center' ||
+      appParam === 'commandcenter' ||
+      appParam === 'remote' ||
+      pathname === '/hmi' ||
+      pathname.endsWith('/hmi') ||
+      pathname === '/command-center' ||
+      pathname.endsWith('/command-center')
+    ) {
       return false;
     }
     if (appParam === 'ticketing' || pathname === '/ticketing' || pathname.endsWith('/ticketing')) {
