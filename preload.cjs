@@ -133,7 +133,23 @@ contextBridge.exposeInMainWorld('electronAPI', {
   qcSyncPushWebReport: (report) => ipcRenderer.invoke('qcSync:push-web-report', report),
   qcSyncDeleteLanReport: (reportId) => ipcRenderer.invoke('qcSync:delete-lan-report', reportId),
   onQcSyncStatusUpdated: (callback) => subscribeChannel('qcSync:status-updated', callback),
-  onQcSyncReportReceived: (callback) => subscribeChannel('qcSync:report-received', callback)
+  onQcSyncReportReceived: (callback) => subscribeChannel('qcSync:report-received', callback),
+
+  // Brankas Data Terpadu (Tahap 1 Drive D: di luar %APPDATA% + Tahap 2 Full Cloud Firestore Backup & Restore)
+  vaultGetStatus: () => ipcRenderer.invoke('vault:get-status'),
+  vaultSetAutoCloud: (enabled) => ipcRenderer.invoke('vault:set-auto-cloud', Boolean(enabled)),
+  vaultSelectFolder: () => ipcRenderer.invoke('vault:select-folder'),
+  vaultOpenFolder: () => ipcRenderer.invoke('vault:open-folder'),
+  vaultReadLatestLocal: () => ipcRenderer.invoke('vault:read-latest-local'),
+  vaultSaveSnapshot: (payload) => ipcRenderer.invoke('vault:save-snapshot', payload),
+  vaultListLocalSnapshots: () => ipcRenderer.invoke('vault:list-local-snapshots'),
+  vaultRestoreLocalSnapshot: (snapshotId) => ipcRenderer.invoke('vault:restore-local-snapshot', snapshotId),
+  vaultExportFile: (payload) => ipcRenderer.invoke('vault:export-file', payload),
+  vaultImportFile: () => ipcRenderer.invoke('vault:import-file'),
+  vaultBackupCloudNow: (payload) => ipcRenderer.invoke('vault:backup-cloud-now', payload),
+  vaultListCloudSnapshots: (payload) => ipcRenderer.invoke('vault:list-cloud-snapshots', payload),
+  vaultRestoreCloudSnapshot: (vaultId) => ipcRenderer.invoke('vault:restore-cloud-snapshot', vaultId),
+  onVaultStatusUpdated: (callback) => subscribeChannel('vault:status-updated', callback)
 });
 
 window.addEventListener('DOMContentLoaded', () => {

@@ -23,6 +23,7 @@ import {
   Send,
   Settings,
   ShieldAlert,
+  ShieldCheck,
   Smartphone,
   Ticket,
   Trash2,
@@ -129,6 +130,8 @@ import {
 import { PengajuanRfiPanel } from './PengajuanRfiPanel';
 import { SlumpDanSamplePanel } from './SlumpDanSamplePanel';
 import { QcAndroidSyncModal } from './QcAndroidSyncModal';
+import { DataVaultBackupPanel } from '../shared/DataVaultBackupPanel';
+import { consumeAutoRecoveryNotice } from '../../lib/dataVaultService';
 import {
   DEFAULT_QC_SYNC_STATUS,
   QcAndroidCastingLocationPayload,
@@ -559,11 +562,23 @@ const TicketingWorkspace: React.FC<TicketingWorkspaceProps> = ({
 
   // Modal pengaturan jumlah BP & IP LAN
   const [isBpConfigOpen, setIsBpConfigOpen] = useState(false);
+  const [isDataVaultModalOpen, setIsDataVaultModalOpen] = useState(false);
   const [draftPlantCount, setDraftPlantCount] = useState<number>(plantConfig.plantCount);
   const [draftEndpoints, setDraftEndpoints] = useState<BpEndpointConfig[]>(plantConfig.endpoints);
   const [bpOnlineMap, setBpOnlineMap] = useState<Record<string, 'online' | 'offline' | 'checking'>>({});
   const [hmiSyncData, setHmiSyncData] = useState<HmiSyncedDayAggregate | null>(null);
   const [isSyncingHmi, setIsSyncingHmi] = useState(false);
+
+  // Tampilkan notifikasi jika aplikasi baru saja memulihkan database secara otomatis dari Brankas Drive D:
+  useEffect(() => {
+    const notice = consumeAutoRecoveryNotice();
+    if (notice) {
+      setToast({
+        type: 'success',
+        text: `Pemulihan otomatis berhasil (${notice.keyCount} blok data) dari Brankas lokal: ${notice.filePath}`,
+      });
+    }
+  }, []);
 
   // Live clock
   useEffect(() => {
@@ -5367,6 +5382,16 @@ const TicketingWorkspace: React.FC<TicketingWorkspaceProps> = ({
             </span>
           </button>
 
+          <button
+            type="button"
+            onClick={() => setIsDataVaultModalOpen(true)}
+            className="px-2.5 py-1.5 rounded-md bg-emerald-950/50 border border-emerald-500/45 hover:border-emerald-400 text-xs font-semibold text-emerald-200 flex items-center gap-1.5 cursor-pointer transition-colors"
+            title="Brankas Data Terpadu — Auto-Backup di luar %APPDATA% (Drive D:) & Cloud Firestore"
+          >
+            <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+            <span>Brankas Data</span>
+          </button>
+
           {telegramConfig.enabled && (
             <div
               className={`px-2.5 py-1.5 rounded-md border text-[11px] font-mono font-bold flex items-center gap-1.5 ${
@@ -6717,6 +6742,49 @@ const TicketingWorkspace: React.FC<TicketingWorkspaceProps> = ({
         onManualSyncNow={() => void handleManualSyncQcAndroid()}
         onNotify={showToast}
       />
+
+      {isDataVaultModalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setIsDataVaultModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-5xl max-h-[90vh] bg-[#070b13] border border-emerald-500/40 rounded-xl shadow-2xl flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 bg-[#0b1222] border-b border-slate-800 flex items-center justify-between gap-3 shrink-0">
+              <div className="flex items-center gap-2.5">
+                <ShieldCheck className="w-5 h-5 text-emerald-400" />
+                <div>
+                  <h3 className="text-xs sm:text-sm font-black uppercase tracking-wider text-white">
+                    Brankas Data Terpadu — FRP Admin Ticketing
+                  </h3>
+                  <p className="text-[11px] text-slate-400">
+                    Database aman dari penghapusan %APPDATA% via auto-mirror Drive D: &amp; backup penuh Cloud Firestore
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsDataVaultModalOpen(false)}
+                className="p-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 cursor-pointer"
+                title="Tutup"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-4">
+              <DataVaultBackupPanel
+                appType="TICKETING"
+                branchName={qcSyncStatus.branchName || realisasiHeaderConfig.siteName}
+                plantCode="TICKETING"
+                compact
+                onNotify={(type, text) => showToast(type === 'info' ? 'success' : type, text)}
+              />
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

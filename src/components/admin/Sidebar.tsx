@@ -25,7 +25,8 @@ import {
   Send,
   FileSpreadsheet,
   Monitor,
-  ArrowLeft
+  ArrowLeft,
+  ShieldCheck
 } from "lucide-react";
 
 const OPERATOR_HIDDEN_MENUS = new Set([
@@ -34,7 +35,8 @@ const OPERATOR_HIDDEN_MENUS = new Set([
   "Pengaturan Perusahaan",
   "Pengaturan Plant",
   "Bot Telegram",
-  "Tanpa Operator"
+  "Tanpa Operator",
+  "Brankas Data & Backup"
 ]);
 
 interface SidebarProps {
@@ -83,6 +85,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       { id: "Driver dan Armada", label: "Driver dan Armada", icon: Truck },
       { id: "Daftar Pelanggan", label: "Daftar Pelanggan", icon: Building2 },
       { id: "Export & Import Data", label: "Export & Import Data", icon: ArrowLeftRight },
+      { id: "Brankas Data & Backup", label: "Brankas Data & Backup", icon: ShieldCheck },
       { id: "Joging Material", label: "Joging Material", icon: RefreshCw },
       { id: "Database Produksi", label: "Database Produksi", icon: Database },
       { id: "Laporan Harian", label: "Laporan Harian", icon: FileSpreadsheet },

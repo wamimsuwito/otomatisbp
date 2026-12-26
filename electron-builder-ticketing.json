@@ -16,6 +16,7 @@
   "files": [
     "dist-ticketing-web/**/*",
     "electron-ticketing.cjs",
+    "electron-data-vault.cjs",
     "preload.cjs",
     "package.json",
     "build/icon.png",

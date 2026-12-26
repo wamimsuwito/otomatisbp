@@ -18,6 +18,7 @@ import { DriverArmadaManagement } from "./DriverArmadaManagement";
 import { CustomerManagement } from "./CustomerManagement";
 import { CloudSyncPanel } from "./CloudSyncPanel";
 import { MasterExportImportView } from "./MasterExportImportView";
+import { DataVaultBackupPanel } from "../shared/DataVaultBackupPanel";
 import { TelegramBotConfig } from "./TelegramBotConfig";
 import { LaporanHarian } from "./LaporanHarian";
 import { LiveMirroringWall } from "./LiveMirroringWall";
@@ -1761,6 +1762,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       case "Database Produksi":
         return (
           <DatabaseProduksi logs={logs} />
+        );
+
+      case "Brankas Data & Backup":
+        return (
+          <div className="flex-1 bg-[#0b1329]/80 border border-[#1e293b]/70 rounded-[6px] p-5 overflow-y-auto scrollbar-thin">
+            <DataVaultBackupPanel
+              appType="HMI"
+              branchName={plantNameState}
+              plantCode={bpCodeInput}
+            />
+          </div>
         );
 
       case "Laporan Harian": {

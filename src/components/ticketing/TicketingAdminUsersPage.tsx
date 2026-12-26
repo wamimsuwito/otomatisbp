@@ -29,6 +29,7 @@ import {
 } from '../../lib/ticketingAuthStore';
 import { RealisasiSheetHeaderConfig } from '../../lib/ticketingStore';
 import { TicketingTelegramAdminSection } from './TicketingTelegramAdminSection';
+import { DataVaultBackupPanel } from '../shared/DataVaultBackupPanel';
 
 interface TicketingAdminUsersPageProps {
   currentUser: TicketingUser;
@@ -760,6 +761,16 @@ export const TicketingAdminUsersPage: React.FC<TicketingAdminUsersPageProps> = (
             </div>
           </section>
           </div>
+
+          {/* BRANKAS DATA TERPADU (AUTO-BACKUP DRIVE D: & CLOUD FIRESTORE) */}
+          <DataVaultBackupPanel
+            appType="TICKETING"
+            branchName={companyProfile.siteName}
+            plantCode="TICKETING"
+            onNotify={(type, text) =>
+              setFeedback({ type: type === 'error' ? 'error' : 'success', text })
+            }
+          />
         </div>
       </main>
 

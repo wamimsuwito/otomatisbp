@@ -2,13 +2,14 @@
 // Dedicated Electron Main Process khusus untuk aplikasi desktop "FRP Admin Ticketing".
 // Terpisah 100% dari aplikasi HMI Operator: hanya membuka 1 jendela normal (bukan fullscreen,
 // bisa di-minimize/maximize/close) tanpa jendela Mimic layar ke-2 dan tanpa modul serial Arduino.
-const { app, BrowserWindow, Menu, screen, ipcMain, safeStorage } = require('electron');
+const { app, BrowserWindow, Menu, screen, ipcMain, safeStorage, dialog, shell } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
 const https = require('https');
 const os = require('os');
 const crypto = require('crypto');
+const { setupDataVaultIpcHandlers } = require('./electron-data-vault.cjs');
 
 if (process.platform === 'win32' && typeof app.setAppUserModelId === 'function') {
   app.setAppUserModelId('com.farikariauperkasa.frpadminticketing');
@@ -1199,39 +1200,65 @@ function saveQcLanReportsDisk() {
   }
 }
 
+function getExternalQcSyncConfigPaths() {
+  const list = [];
+  if (process.platform === 'win32') {
+    if (fs.existsSync('D:\\')) {
+      list.push(path.join('D:\\', 'FRP_DATABASE', 'TICKETING', QC_SYNC_CONFIG_FILENAME));
+    }
+    const programData = process.env.ProgramData || 'C:\\ProgramData';
+    list.push(path.join(programData, 'FRP_DataVault', QC_SYNC_CONFIG_FILENAME));
+    list.push(path.join('C:\\', 'FRP_DATABASE', 'TICKETING', QC_SYNC_CONFIG_FILENAME));
+  } else {
+    list.push(path.join(os.homedir(), 'FRP_DATABASE', 'TICKETING', QC_SYNC_CONFIG_FILENAME));
+  }
+  return Array.from(new Set(list));
+}
+
 function loadQcSyncConfigFromDiskOrEnv() {
   qcSyncState.tokenCache = { accessToken: null, expiresAt: 0 };
 
-  // 1. Baca config tersimpan di userData Ticketing
-  try {
-    const cfgPath = getQcSyncConfigPath();
-    if (fs.existsSync(cfgPath)) {
-      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
-      if (typeof parsed.cloudEnabled === 'boolean') qcSyncState.cloudEnabled = parsed.cloudEnabled;
-      if (qcIsValidProjectId(parsed.projectId)) qcSyncState.projectId = parsed.projectId.trim();
-      if (qcIsValidDatabaseId(parsed.databaseId)) qcSyncState.databaseId = parsed.databaseId.trim();
-      if (typeof parsed.branchName === 'string' && parsed.branchName.trim()) {
-        qcSyncState.branchName = qcNormalizeBranchDisplay(parsed.branchName);
+  // 1. Baca config tersimpan di userData Ticketing ATAU cermin di luar %APPDATA% (Drive D: / ProgramData)
+  const configCandidates = [getQcSyncConfigPath(), ...getExternalQcSyncConfigPaths()];
+  for (const cfgPath of configCandidates) {
+    try {
+      if (fs.existsSync(cfgPath)) {
+        const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+        if (typeof parsed.cloudEnabled === 'boolean') qcSyncState.cloudEnabled = parsed.cloudEnabled;
+        if (qcIsValidProjectId(parsed.projectId)) qcSyncState.projectId = parsed.projectId.trim();
+        if (qcIsValidDatabaseId(parsed.databaseId)) qcSyncState.databaseId = parsed.databaseId.trim();
+        if (typeof parsed.branchName === 'string' && parsed.branchName.trim()) {
+          qcSyncState.branchName = qcNormalizeBranchDisplay(parsed.branchName);
+        }
+        if (typeof parsed.lanEnabled === 'boolean') qcSyncState.lanEnabled = parsed.lanEnabled;
+        if (Number.isInteger(parsed.lanPort) && parsed.lanPort >= 1024 && parsed.lanPort <= 65535) {
+          qcSyncState.lanPort = parsed.lanPort;
+        }
+        if (parsed.clientEmail && parsed.privateKeyPayload) {
+          const decryptedKey = qcDecryptSecret(parsed.privateKeyPayload);
+          qcSyncState.credentials = qcParseServiceAccount({
+            type: 'service_account',
+            client_email: parsed.clientEmail,
+            private_key: decryptedKey,
+            project_id: qcSyncState.projectId,
+          });
+          qcSyncState.source = 'userData';
+          qcSyncState.lastCloudError = null;
+          // Jika dipulihkan dari Drive D: / ProgramData setelah %APPDATA% terhapus, salin balik ke userData
+          if (cfgPath !== getQcSyncConfigPath()) {
+            try {
+              fs.mkdirSync(path.dirname(getQcSyncConfigPath()), { recursive: true });
+              fs.writeFileSync(getQcSyncConfigPath(), JSON.stringify(parsed, null, 2), 'utf8');
+            } catch {
+              // ignore
+            }
+          }
+          return;
+        }
       }
-      if (typeof parsed.lanEnabled === 'boolean') qcSyncState.lanEnabled = parsed.lanEnabled;
-      if (Number.isInteger(parsed.lanPort) && parsed.lanPort >= 1024 && parsed.lanPort <= 65535) {
-        qcSyncState.lanPort = parsed.lanPort;
-      }
-      if (parsed.clientEmail && parsed.privateKeyPayload) {
-        const decryptedKey = qcDecryptSecret(parsed.privateKeyPayload);
-        qcSyncState.credentials = qcParseServiceAccount({
-          type: 'service_account',
-          client_email: parsed.clientEmail,
-          private_key: decryptedKey,
-          project_id: qcSyncState.projectId,
-        });
-        qcSyncState.source = 'userData';
-        qcSyncState.lastCloudError = null;
-        return;
-      }
+    } catch (err) {
+      console.warn('[QcSync] Gagal baca config:', cfgPath, err?.message || err);
     }
-  } catch (err) {
-    console.warn('[QcSync] Gagal baca config userData:', err?.message || err);
   }
 
   // 2. Cek environment variable
@@ -1259,6 +1286,18 @@ function loadQcSyncConfigFromDiskOrEnv() {
   const appDataDir = app.getPath('appData');
   const candidateFiles = [
     path.join(app.getPath('userData'), QC_DROP_IN_SERVICE_ACCOUNT),
+    ...(process.platform === 'win32'
+      ? [
+          ...(fs.existsSync('D:\\')
+            ? [
+                path.join('D:\\', 'FRP_DATABASE', 'TICKETING', QC_DROP_IN_SERVICE_ACCOUNT),
+                path.join('D:\\', 'FRP_DATABASE', QC_DROP_IN_SERVICE_ACCOUNT),
+              ]
+            : []),
+          path.join(process.env.ProgramData || 'C:\\ProgramData', 'FRP_DataVault', QC_DROP_IN_SERVICE_ACCOUNT),
+          path.join('C:\\', 'FRP_DATABASE', QC_DROP_IN_SERVICE_ACCOUNT),
+        ]
+      : [path.join(os.homedir(), 'FRP_DATABASE', QC_DROP_IN_SERVICE_ACCOUNT)]),
     path.join(exeDir, QC_DROP_IN_SERVICE_ACCOUNT),
     path.join(process.resourcesPath || exeDir, QC_DROP_IN_SERVICE_ACCOUNT),
     path.join(process.cwd(), QC_DROP_IN_SERVICE_ACCOUNT),
@@ -1324,7 +1363,17 @@ function saveQcSyncConfigToDisk() {
       ? qcEncryptSecret(qcSyncState.credentials.private_key)
       : null,
   };
-  fs.writeFileSync(getQcSyncConfigPath(), JSON.stringify(payload, null, 2), 'utf8');
+  const serialized = JSON.stringify(payload, null, 2);
+  fs.writeFileSync(getQcSyncConfigPath(), serialized, 'utf8');
+  // Cerminkan juga ke luar %APPDATA% (Drive D: / ProgramData) agar aman jika %APPDATA% dihapus
+  for (const extPath of getExternalQcSyncConfigPaths()) {
+    try {
+      fs.mkdirSync(path.dirname(extPath), { recursive: true });
+      fs.writeFileSync(extPath, serialized, 'utf8');
+    } catch {
+      // lanjut kandidat lainnya jika read-only
+    }
+  }
 }
 
 function qcHttpsJsonRequest({ hostname, path: reqPath, method = 'GET', headers = {}, body = null, timeoutMs = 15000 }) {
@@ -2259,6 +2308,22 @@ app.on('ready', () => {
   Menu.setApplicationMenu(null);
   setupTicketingTelegramIpcHandlers();
   setupTicketingQcSyncIpcHandlers();
+  setupDataVaultIpcHandlers({
+    app,
+    ipcMain,
+    dialog,
+    shell,
+    appType: 'TICKETING',
+    getMainWindow: () => mainWindow,
+    getCloudContext: () => ({
+      enabled: qcSyncState.cloudEnabled,
+      projectId: qcSyncState.projectId,
+      databaseId: qcSyncState.databaseId,
+      credentials: qcSyncState.credentials,
+      branchName: qcSyncState.branchName,
+      plantCode: 'TICKETING',
+    }),
+  });
   createTicketingWindow();
 });
 

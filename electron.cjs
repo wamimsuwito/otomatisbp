@@ -8,6 +8,7 @@ const express = require('express');
 const http = require('http');
 const https = require('https');
 const WebSocket = require('ws');
+const { setupDataVaultIpcHandlers } = require('./electron-data-vault.cjs');
 
 // Cegah Chromium/Electron memperlambat timer heartbeat USB Serial Arduino Mega saat jendela tidak fokus / tertutup jendela lain
 app.commandLine.appendSwitch('disable-renderer-backgrounding');
@@ -5369,6 +5370,23 @@ app.on('ready', () => {
   }
   Menu.setApplicationMenu(null);
   if (isTicketingElectronApp) {
+    setupDataVaultIpcHandlers({
+      app,
+      ipcMain,
+      dialog,
+      shell,
+      appType: 'TICKETING',
+      getMainWindow: () => mainWindow,
+      broadcastFn: broadcastToAllWindows,
+      getCloudContext: () => ({
+        enabled: cloudSyncState.enabled,
+        projectId: cloudSyncState.projectId,
+        databaseId: cloudSyncState.databaseId,
+        credentials: cloudSyncState.credentials,
+        branchName: 'BAUNG - OKI',
+        plantCode: 'TICKETING',
+      }),
+    });
     // Aplikasi Admin Ticketing tidak membutuhkan serial COM/Arduino atau Mimic Window layar 2
     createMainWindow();
   } else {
@@ -5379,6 +5397,23 @@ app.on('ready', () => {
     setupArchiveStorageIpcHandlers();
     setupLicenseIpcHandlers();
     setupTelegramBotIpcHandlers();
+    setupDataVaultIpcHandlers({
+      app,
+      ipcMain,
+      dialog,
+      shell,
+      appType: 'HMI',
+      getMainWindow: () => mainWindow,
+      broadcastFn: broadcastToAllWindows,
+      getCloudContext: () => ({
+        enabled: cloudSyncState.enabled,
+        projectId: cloudSyncState.projectId,
+        databaseId: cloudSyncState.databaseId,
+        credentials: cloudSyncState.credentials,
+        branchName: (cloudSyncState.lastSummary && cloudSyncState.lastSummary.branchName) || 'BAUNG - OKI',
+        plantCode: (cloudSyncState.lastSummary && cloudSyncState.lastSummary.bpCode) || 'BP-01',
+      }),
+    });
     createMainWindow();
     createMimicWindow();
   }

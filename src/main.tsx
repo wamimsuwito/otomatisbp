@@ -6,24 +6,44 @@ import {TicketingAdminApp} from './components/ticketing/TicketingAdminApp.tsx';
 import {initHmiTheme} from './lib/hmiTheme.ts';
 import {IS_DEMO_MODE} from './lib/demoMode.ts';
 import {IS_TICKETING_APP} from './lib/ticketingMode.ts';
+import {
+  bootstrapDataVaultBeforeRender,
+  startDataVaultAutoMirror,
+} from './lib/dataVaultService.ts';
 import './index.css';
 
-initHmiTheme();
+const ACTIVE_VAULT_APP_TYPE = IS_TICKETING_APP ? 'TICKETING' : 'HMI';
 
-if (IS_TICKETING_APP) {
-  document.title = 'FRP Admin Ticketing - Dispatch Batching Plant';
+async function bootApplication() {
+  // Jika %APPDATA% terhapus (localStorage kosong), pulihkan seluruh database otomatis dari Drive D: sebelum UI dirender
+  if (!IS_DEMO_MODE) {
+    await bootstrapDataVaultBeforeRender(ACTIVE_VAULT_APP_TYPE);
+  }
+
+  initHmiTheme();
+
+  if (IS_TICKETING_APP) {
+    document.title = 'FRP Admin Ticketing - Dispatch Batching Plant';
+  }
+
+  createRoot(document.getElementById('root')!).render(
+    <StrictMode>
+      {IS_TICKETING_APP ? (
+        <TicketingAdminApp />
+      ) : IS_DEMO_MODE ? (
+        <App />
+      ) : (
+        <LicenseGuard>
+          <App />
+        </LicenseGuard>
+      )}
+    </StrictMode>,
+  );
+
+  // Mulai pencerminan otomatis latar belakang ke Brankas Lokal (Drive D:) & Cloud Firestore berkala
+  if (!IS_DEMO_MODE) {
+    startDataVaultAutoMirror(ACTIVE_VAULT_APP_TYPE);
+  }
 }
 
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>
-    {IS_TICKETING_APP ? (
-      <TicketingAdminApp />
-    ) : IS_DEMO_MODE ? (
-      <App />
-    ) : (
-      <LicenseGuard>
-        <App />
-      </LicenseGuard>
-    )}
-  </StrictMode>,
-);
+void bootApplication();
