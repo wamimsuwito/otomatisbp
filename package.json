@@ -11,10 +11,14 @@
     "dev:demo": "node build-demo.js dev",
     "dev:ticketing": "node build-ticketing.js dev",
     "dev:command-center": "node build-command-center.js dev",
+    "dev:presentasi": "node build-presentasi.js dev",
+    "dev:tv-wall": "node build-tv-wall.js dev",
     "build": "node download-icons.js && vite build",
     "build:demo": "node build-demo.js build",
     "build:ticketing": "node build-ticketing.js build",
     "build:command-center": "node build-command-center.js build",
+    "build:presentasi": "node build-presentasi.js build",
+    "build:tv-wall": "node build-tv-wall.js build",
     "preview": "vite preview",
     "clean": "rm -rf dist",
     "lint": "tsc --noEmit",
@@ -23,7 +27,11 @@
     "electron:pack:x64": "node download-icons.js && vite build && node prepare-electron.js x64 && electron-builder --win --x64 && node move-installer.js",
     "electron:pack:demo": "node build-demo.js pack",
     "electron:pack:ticketing": "node build-ticketing.js pack",
-    "electron:pack:command-center": "node build-command-center.js pack"
+    "electron:pack:command-center": "node build-command-center.js pack",
+    "electron:start:presentasi": "node build-presentasi.js electron",
+    "electron:pack:presentasi": "node build-presentasi.js pack",
+    "electron:start:tv-wall": "node build-tv-wall.js electron",
+    "electron:pack:tv-wall": "node build-tv-wall.js pack"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.1.14",
@@ -67,6 +75,7 @@
     },
     "files": [
       "dist/**/*",
+      "dist-presentasi/**/*",
       "electron.cjs",
       "electron-data-vault.cjs",
       "preload.cjs",

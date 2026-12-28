@@ -123,10 +123,26 @@ import { TutupJalurPanel } from './TutupJalurPanel';
 import { DeliveryTicketPrintModal } from './DeliveryTicketPrintModal';
 import { TicketingLoginPage } from './TicketingLoginPage';
 import { TicketingAdminUsersPage } from './TicketingAdminUsersPage';
+import { LogistikMaterialWorkspace } from './LogistikMaterialWorkspace';
 import {
   KepalaProduksiReportPlaceholder,
   KepalaProduksiReportTab,
 } from './KepalaProduksiReportPlaceholder';
+import { SiteMaterialStockPanel } from './SiteMaterialStockPanel';
+import type { TicketingLiveStockSnapshot } from './SiteMaterialYardMap';
+import {
+  SiteMaterialStockState,
+  applyMaterialStockTransaction,
+  loadSiteMaterialStockState,
+  mergeHmiLiveSiloSnapshots,
+  saveSiteMaterialStockState,
+} from '../../lib/siteMaterialStockStore';
+import {
+  fetchHmiLiveSiloSnapshots,
+  publishSiteMaterialStateToCloudAndLan,
+  pullAndroidBongkarTransactions,
+  subscribeIncomingAndroidMaterialTransaction,
+} from '../../lib/siteMaterialSyncService';
 import { PengajuanRfiPanel } from './PengajuanRfiPanel';
 import { SlumpDanSamplePanel } from './SlumpDanSamplePanel';
 import { QcAndroidSyncModal } from './QcAndroidSyncModal';
@@ -205,11 +221,12 @@ const NAV_ITEMS: Array<{
 ];
 
 const KEPALA_PRODUKSI_REPORT_NAV_ITEMS: Array<{
-  id: KepalaProduksiReportTab;
+  id: TicketingNavTab;
   label: string;
   icon: React.ComponentType<{ className?: string }>;
   ready: boolean;
 }> = [
+  { id: 'stok_material', label: 'Stok Material', icon: Layers, ready: true },
   { id: 'laporan_qc', label: 'Laporan QC', icon: FlaskConical, ready: true },
   { id: 'laporan_logistik', label: 'Laporan Logistik', icon: Package, ready: true },
   { id: 'laporan_armada', label: 'Laporan Armada', icon: Truck, ready: true },
@@ -637,6 +654,267 @@ const TicketingWorkspace: React.FC<TicketingWorkspaceProps> = ({
     () => plantConfig.endpoints.filter((e) => e.enabled),
     [plantConfig.endpoints]
   );
+
+  // =========================================================================
+  // STOK MATERIAL LOKASI (KHUSUS KEPALA PRODUKSI) & SYNC ANDROID BONGKAR SEMEN
+  // =========================================================================
+  const activeSiteBranchName = useMemo(
+    () =>
+      normalizeBranchDisplayName(
+        qcSyncStatus.branchName || realisasiHeaderConfig.siteName || 'BAUNG - OKI'
+      ) || 'BAUNG - OKI',
+    [qcSyncStatus.branchName, realisasiHeaderConfig.siteName]
+  );
+
+  const [siteMaterialState, setSiteMaterialState] = useState<SiteMaterialStockState>(() =>
+    loadSiteMaterialStockState(
+      normalizeBranchDisplayName(realisasiHeaderConfig.siteName || 'BAUNG - OKI') || 'BAUNG - OKI',
+      plantConfig.endpoints.filter((e) => e.enabled)
+    )
+  );
+  const siteMaterialStateRef = useRef<SiteMaterialStockState>(siteMaterialState);
+  siteMaterialStateRef.current = siteMaterialState;
+  const [isSyncingSiteMaterial, setIsSyncingSiteMaterial] = useState(false);
+  const [siteMaterialLastSyncedAt, setSiteMaterialLastSyncedAt] = useState<string | null>(null);
+
+  // Reload state saat cabang aktif berubah
+  useEffect(() => {
+    const loaded = loadSiteMaterialStockState(activeSiteBranchName, activeBpEndpoints);
+    setSiteMaterialState(loaded);
+    void publishSiteMaterialStateToCloudAndLan(loaded);
+  }, [activeSiteBranchName, activeBpEndpoints]);
+
+  // Persist ke localStorage setiap perubahan
+  useEffect(() => {
+    saveSiteMaterialStockState(siteMaterialState);
+  }, [siteMaterialState]);
+
+  // Subscribe transaksi real-time dari Android "Anggota Bongkar Semen" via Wi-Fi LAN
+  useEffect(() => {
+    const unsub = subscribeIncomingAndroidMaterialTransaction((incomingTx) => {
+      const current = siteMaterialStateRef.current;
+      const res = applyMaterialStockTransaction(current, {
+        ...incomingTx,
+        sourceChannel: 'ANDROID_BONGKAR_SEMEN',
+      });
+      if (res.ok && !res.duplicate) {
+        setSiteMaterialState(res.nextState);
+        setSiteMaterialLastSyncedAt(new Date().toISOString());
+        void publishSiteMaterialStateToCloudAndLan(res.nextState);
+        showToast(
+          'success',
+          `Update Android Bongkar (${incomingTx.workerName}): ${incomingTx.quantity} ${
+            incomingTx.unit === 'TON' ? 'Ton' : 'm³'
+          } → ${res.transaction?.targetLabel || incomingTx.targetNodeId || '-'}`
+        );
+      }
+    });
+    return unsub;
+  }, []);
+
+  const handleSyncSiteMaterialNow = async (silent = false) => {
+    setIsSyncingSiteMaterial(true);
+    try {
+      const current = siteMaterialStateRef.current;
+      const pullRes = await pullAndroidBongkarTransactions(current.branchSlug);
+      let workingState = current;
+      let appliedCount = 0;
+
+      if (pullRes.ok && Array.isArray(pullRes.transactions)) {
+        for (const tx of pullRes.transactions) {
+          const applied = applyMaterialStockTransaction(workingState, {
+            id: tx.id,
+            type: tx.type,
+            material: tx.material,
+            quantity: tx.quantity,
+            unit: tx.unit,
+            sourceNodeId: tx.sourceNodeId,
+            sourceLabel: tx.sourceLabel,
+            targetNodeId: tx.targetNodeId,
+            targetLabel: tx.targetLabel,
+            vesselId: tx.vesselId,
+            vesselName: tx.vesselName,
+            tankNumber: tx.tankNumber,
+            supplierName: tx.supplierName,
+            truckPlate: tx.truckPlate,
+            workerName: tx.workerName,
+            sourceChannel: tx.sourceChannel || 'ANDROID_BONGKAR_SEMEN',
+            notes: tx.notes,
+            timestamp: tx.timestamp,
+          });
+          if (applied.ok && !applied.duplicate) {
+            workingState = applied.nextState;
+            appliedCount += 1;
+          }
+        }
+      }
+
+      if (appliedCount > 0) {
+        setSiteMaterialState(workingState);
+      }
+      const pushRes = await publishSiteMaterialStateToCloudAndLan(workingState);
+      setSiteMaterialLastSyncedAt(new Date().toISOString());
+
+      if (!silent) {
+        if (appliedCount > 0) {
+          showToast(
+            'success',
+            `Sinkron berhasil: ${appliedCount} transaksi baru dari Android Bongkar Semen diterapkan.`
+          );
+        } else if (pushRes.cloudOk) {
+          showToast(
+            'success',
+            `Stok Material (${workingState.branchName}) tersinkron dengan Cloud Firestore & Server LAN Android.`
+          );
+        } else {
+          showToast(
+            'success',
+            `Struktur Stok Material dipublikasikan ke Server LAN lokal (Cloud belum dikonfigurasi).`
+          );
+        }
+      }
+    } finally {
+      setIsSyncingSiteMaterial(false);
+    }
+  };
+
+  // Auto-sync saat Kepala Produksi membuka tab Stok Material
+  useEffect(() => {
+    if (activeTab === 'stok_material') {
+      void handleSyncSiteMaterialNow(true);
+    }
+  }, [activeTab]);
+
+  // Hitung stok material langsung dari halaman Ticketing (Pemakaian Material & Stok)
+  // untuk ditampilkan secara read-only pada denah "Stok Material" Kepala Produksi
+  const ticketingLiveStock: TicketingLiveStockSnapshot = useMemo(() => {
+    const computeSheetClosing = (
+      sheet: MaterialDailySheet | undefined
+    ): { pasirM3: number; batuM3: number; semenKg: number } | null => {
+      if (!sheet) return null;
+      const base = computePrevDayClosingStock(sheet, materialConversion);
+      const hasOverride =
+        sheet.stokAkhirAktualOverride &&
+        (sheet.stokAkhirAktualOverride.pasirM3 !== undefined ||
+          sheet.stokAkhirAktualOverride.batuM3 !== undefined ||
+          sheet.stokAkhirAktualOverride.semenKg !== undefined);
+      if (!base && !hasOverride) return null;
+
+      const pickVal = (
+        overrideRaw: string | undefined,
+        aktualRaw: string | undefined,
+        kartuRaw: string | undefined,
+        awalAktualRaw: string | undefined
+      ): number => {
+        if (overrideRaw !== undefined && overrideRaw.trim() !== '') {
+          return Math.max(0, roundMat2(parseMaterialNum(overrideRaw)));
+        }
+        const aVal = parseMaterialNum(aktualRaw);
+        const kVal = parseMaterialNum(kartuRaw);
+        const hasAwalAktual = Boolean(awalAktualRaw && awalAktualRaw.trim() !== '');
+        if (hasAwalAktual || aVal > 0) {
+          return Math.max(0, roundMat2(aVal));
+        }
+        return Math.max(0, roundMat2(kVal));
+      };
+
+      const pasirM3 = pickVal(
+        sheet.stokAkhirAktualOverride?.pasirM3,
+        base?.aktual.pasirM3,
+        base?.kartu.pasirM3,
+        sheet.stokAwalAktual.pasirM3
+      );
+      const batuM3 = pickVal(
+        sheet.stokAkhirAktualOverride?.batuM3,
+        base?.aktual.batuM3,
+        base?.kartu.batuM3,
+        sheet.stokAwalAktual.batuM3
+      );
+      const semenKg = pickVal(
+        sheet.stokAkhirAktualOverride?.semenKg,
+        base?.aktual.semenKg,
+        base?.kartu.semenKg,
+        sheet.stokAwalAktual.semenKg
+      );
+      return { pasirM3, batuM3, semenKg };
+    };
+
+    const selectedSheet = materialSheetsMap[selectedJadwalDate];
+    const fromSelected = computeSheetClosing(selectedSheet);
+    if (fromSelected) {
+      return {
+        pasirM3: fromSelected.pasirM3,
+        batuM3: fromSelected.batuM3,
+        semenKg: fromSelected.semenKg,
+        semenTon: roundMat2(fromSelected.semenKg / 1000),
+        sourceDate: selectedJadwalDate,
+        hasData: true,
+      };
+    }
+
+    const sortedDates = Object.keys(materialSheetsMap).sort((a, b) => b.localeCompare(a));
+    const orderedCandidates = [
+      ...sortedDates.filter((d) => d <= selectedJadwalDate),
+      ...sortedDates.filter((d) => d > selectedJadwalDate),
+    ];
+    for (const d of orderedCandidates) {
+      const res = computeSheetClosing(materialSheetsMap[d]);
+      if (res) {
+        return {
+          pasirM3: res.pasirM3,
+          batuM3: res.batuM3,
+          semenKg: res.semenKg,
+          semenTon: roundMat2(res.semenKg / 1000),
+          sourceDate: d,
+          hasData: true,
+        };
+      }
+    }
+
+    return {
+      pasirM3: 0,
+      batuM3: 0,
+      semenKg: 0,
+      semenTon: 0,
+      sourceDate: null,
+      hasData: false,
+    };
+  }, [materialSheetsMap, selectedJadwalDate, materialConversion]);
+
+  const handleSyncHmiLiveSilos = async (overwriteCurrent: boolean) => {
+    setIsSyncingSiteMaterial(true);
+    try {
+      const res = await fetchHmiLiveSiloSnapshots(siteMaterialStateRef.current.branchName);
+      if (!res.ok) {
+        showToast('warning', res.error || 'Belum ada data silo HMI Live dari Cloud Firestore.');
+        return;
+      }
+      if (res.snapshots.length === 0) {
+        showToast(
+          'warning',
+          `Belum ditemukan data live silo HMI untuk cabang ${siteMaterialStateRef.current.branchName} di Cloud.`
+        );
+        return;
+      }
+      const merged = mergeHmiLiveSiloSnapshots(
+        siteMaterialStateRef.current,
+        res.snapshots,
+        overwriteCurrent
+      );
+      setSiteMaterialState(merged.nextState);
+      if (overwriteCurrent) {
+        void publishSiteMaterialStateToCloudAndLan(merged.nextState);
+      }
+      showToast(
+        'success',
+        overwriteCurrent
+          ? `${merged.matchedCount} silo BP berhasil disamakan dengan pembacaan HMI Live.`
+          : `Pembacaan HMI Live dimuat pada ${merged.matchedCount} silo BP sebagai referensi.`
+      );
+    } finally {
+      setIsSyncingSiteMaterial(false);
+    }
+  };
 
   // Sinkronisasi LAN dua arah dengan seluruh PC HMI (BP#1, BP#2, BP#3...)
   // Menarik data produksi nyata: Volume Realisasi, Produksi M³, Job Mix vs Aktual, dan Deviasi Operator yang login
@@ -6405,6 +6683,16 @@ const TicketingWorkspace: React.FC<TicketingWorkspaceProps> = ({
             onImportReports={handleImportSlumpSampleReports}
             onNotify={showToast}
           />
+        ) : activeTab === 'stok_material' ? (
+          <SiteMaterialStockPanel
+            state={siteMaterialState}
+            ticketingStock={ticketingLiveStock}
+            qcSyncStatus={qcSyncStatus}
+            isSyncingCloud={isSyncingSiteMaterial}
+            lastSyncedAt={siteMaterialLastSyncedAt}
+            onSyncNow={() => void handleSyncSiteMaterialNow(false)}
+            onSyncHmiLiveSilos={(overwrite) => void handleSyncHmiLiveSilos(overwrite)}
+          />
         ) : (
           <KepalaProduksiReportPlaceholder
             tab={activeTab as KepalaProduksiReportTab}
@@ -6812,6 +7100,8 @@ export const TicketingAdminApp: React.FC = () => {
           ? 'Halaman Kepala Produksi (Mode Baca / Read-Only)'
           : currentUser?.role === 'kepala_qc'
           ? 'Halaman Kepala QC'
+          : currentUser?.role === 'logistik_material_bbm'
+          ? 'Halaman Logistik Material & BBM'
           : 'Halaman Login';
       void sendTicketingTelegramMessage(
         cmd.chatId,
@@ -6844,6 +7134,16 @@ export const TicketingAdminApp: React.FC = () => {
         currentUser={currentUser}
         companyProfile={companyProfile}
         onSaveCompanyProfile={handleSaveCompanyProfile}
+        onLogout={() => setCurrentUser(null)}
+      />
+    );
+  }
+
+  if (currentUser.role === 'logistik_material_bbm') {
+    return (
+      <LogistikMaterialWorkspace
+        currentUser={currentUser}
+        companyProfile={companyProfile}
         onLogout={() => setCurrentUser(null)}
       />
     );

@@ -7,6 +7,7 @@ export type TicketingNavTab =
   | 'bhp'
   | 'material_stok'
   | 'tutup_jalur'
+  | 'stok_material'
   | 'laporan_qc'
   | 'laporan_logistik'
   | 'laporan_armada'

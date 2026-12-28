@@ -43,6 +43,13 @@ interface LiveMirroringWallProps {
   batchingPlantCode: string;
   batchingPlantName: string;
   companyName?: string;
+  standaloneReadOnly?: boolean;
+  headerExtra?: React.ReactNode;
+  titleOverride?: string;
+  subtitleOverride?: string;
+  isAppFullscreen?: boolean;
+  onToggleAppFullscreen?: () => void;
+  refreshSignal?: number;
 }
 
 interface UnifiedPlantCardData {
@@ -131,7 +138,14 @@ export const LiveMirroringWall: React.FC<LiveMirroringWallProps> = ({
   branchName,
   batchingPlantCode,
   batchingPlantName,
-  companyName = "PT FARIKA RIAU PERKASA"
+  companyName = "PT FARIKA RIAU PERKASA",
+  standaloneReadOnly = false,
+  headerExtra,
+  titleOverride,
+  subtitleOverride,
+  isAppFullscreen,
+  onToggleAppFullscreen,
+  refreshSignal = 0
 }) => {
   // Saklar Master ON/OFF untuk PC Cabang ini (default OFF)
   const [mirrorConfig, setMirrorConfig] = useState<LiveMirroringConfig>(() => loadLiveMirroringConfig());
@@ -200,10 +214,10 @@ export const LiveMirroringWall: React.FC<LiveMirroringWallProps> = ({
     }
   }, []);
 
-  // Tarik data awal sekali saat halaman dibuka
+  // Tarik data awal sekali saat halaman dibuka atau ketika kredensial baru disimpan
   useEffect(() => {
     void fetchCloudPlants();
-  }, [fetchCloudPlants]);
+  }, [fetchCloudPlants, refreshSignal]);
 
   // Auto-Refresh Layar Kantor Pusat (hanya jalan ketika wallAutoRefresh ON & halaman ini terbuka)
   useEffect(() => {
@@ -235,7 +249,13 @@ export const LiveMirroringWall: React.FC<LiveMirroringWallProps> = ({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [zoomedDocId, isFullscreenWall]);
 
+  const effectiveFullscreen = onToggleAppFullscreen ? Boolean(isAppFullscreen) : isFullscreenWall;
+
   const toggleWallFullscreen = () => {
+    if (onToggleAppFullscreen) {
+      onToggleAppFullscreen();
+      return;
+    }
     setIsFullscreenWall((prev) => !prev);
   };
 
@@ -274,11 +294,13 @@ export const LiveMirroringWall: React.FC<LiveMirroringWallProps> = ({
     };
 
     const map = new Map<string, UnifiedPlantCardData>();
-    map.set(localDocId, localCard);
+    if (!standaloneReadOnly) {
+      map.set(localDocId, localCard);
+    }
 
     for (const doc of cloudPlants) {
       if (!doc || !doc.docId) continue;
-      if (doc.docId === localDocId) {
+      if (!standaloneReadOnly && doc.docId === localDocId) {
         // Lokal PC ini selalu lebih segar & tidak butuh delay roundtrip Cloud
         continue;
       }
@@ -320,7 +342,7 @@ export const LiveMirroringWall: React.FC<LiveMirroringWallProps> = ({
       if (cmpBranch !== 0) return cmpBranch;
       return a.bpLabel.localeCompare(b.bpLabel, "id", { numeric: true });
     });
-  }, [branchName, batchingPlantCode, batchingPlantName, logs, localLivePayload, cloudPlants]);
+  }, [branchName, batchingPlantCode, batchingPlantName, logs, localLivePayload, cloudPlants, standaloneReadOnly]);
 
   const branchOptions = useMemo(() => {
     const set = new Set<string>();
@@ -393,7 +415,7 @@ export const LiveMirroringWall: React.FC<LiveMirroringWallProps> = ({
             <div>
               <div className="flex items-center gap-2 flex-wrap">
                 <h2 className="text-sm font-sans font-black tracking-widest text-white uppercase">
-                  LIVE MIRRORING CABANG — COMMAND CENTER
+                  {titleOverride || "LIVE MIRRORING CABANG — COMMAND CENTER"}
                 </h2>
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/15 border border-amber-400/40 text-amber-300 text-[9px] font-mono font-black uppercase">
                   <Lock size={10} />
@@ -401,12 +423,13 @@ export const LiveMirroringWall: React.FC<LiveMirroringWallProps> = ({
                 </span>
               </div>
               <p className="text-[10px] font-mono text-slate-400 uppercase mt-0.5">
-                {companyName} • Pantau layar produksi seluruh Batching Plant cabang dalam 1 layar besar tanpa mengganggu operasional lokal
+                {subtitleOverride || `${companyName} • Pantau layar produksi seluruh Batching Plant cabang dalam 1 layar besar tanpa mengganggu operasional lokal`}
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
+            {headerExtra}
             <button
               type="button"
               onClick={() => void fetchCloudPlants()}
@@ -422,15 +445,16 @@ export const LiveMirroringWall: React.FC<LiveMirroringWallProps> = ({
               onClick={toggleWallFullscreen}
               className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/50 text-[#00ffd0] text-[10px] font-mono font-black uppercase cursor-pointer"
             >
-              {isFullscreenWall ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
-              {isFullscreenWall ? "KELUAR LAYAR PENUH" : "MODE TV LAYAR PENUH"}
+              {effectiveFullscreen ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
+              {effectiveFullscreen ? "KELUAR LAYAR PENUH" : "MODE TV LAYAR PENUH"}
             </button>
           </div>
         </div>
 
-        {/* BAR SAKLAR ON/OFF: (1) SAKLAR KIRIM PC INI + (2) SAKLAR AUTO-REFRESH WALL */}
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5 pt-2 border-t border-slate-800/80">
+        {/* BAR SAKLAR ON/OFF: (1) SAKLAR KIRIM PC INI (hanya di HMI) + (2) SAKLAR AUTO-REFRESH WALL */}
+        <div className={`grid grid-cols-1 ${standaloneReadOnly ? "" : "lg:grid-cols-2"} gap-2.5 pt-2 border-t border-slate-800/80`}>
           {/* SAKLAR 1: KIRIM LIVE MIRRORING DARI PC CABANG INI */}
+          {!standaloneReadOnly && (
           <div
             className={`flex items-center justify-between gap-3 px-3 py-2 rounded-[5px] border transition-all ${
               mirrorConfig.enabled
@@ -505,6 +529,7 @@ export const LiveMirroringWall: React.FC<LiveMirroringWallProps> = ({
               </button>
             </div>
           </div>
+          )}
 
           {/* SAKLAR 2: AUTO-REFRESH LAYAR PANTAU KANTOR PUSAT */}
           <div

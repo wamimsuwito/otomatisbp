@@ -48,7 +48,10 @@ import { MoistureControlModal } from "./components/MoistureControlModal";
 import { QuarryAggregateModal } from "./components/QuarryAggregateModal";
 import { ThemeSwitcherButton } from "./components/ThemeSwitcherButton";
 import { webSerialService, SerialStatus, getSavedArduinoSerialConfig } from "./lib/webSerial";
-import { buildHalfA4DotMatrixTicketHtml } from "./lib/ticketPrintTemplate";
+import {
+  buildHalfA4DotMatrixTicketHtml,
+  sanitizePrintoutPelanggan,
+} from "./lib/ticketPrintTemplate";
 import {
   scaleIndicatorService,
   ScaleChannel,
@@ -117,6 +120,12 @@ import {
   sendTelegramReply,
   subscribeSimulatedTelegramCommands,
 } from "./lib/telegramBotService";
+import {
+  publishHmiLiveToPresentation,
+  resolvePlantSlotFromCode,
+  subscribePresentationRfidConfirm,
+  subscribePresentationSyncRequests,
+} from "./lib/presentationLiveBridge";
 import { archiveCompletedBatches, archiveBatchCustomerAmendment, syncMasterSnapshotToArchive, loadArchivedMonthLogs } from "./lib/archiveStorage";
 import {
   MaterialCycleState,
@@ -5182,7 +5191,7 @@ const PrintTicketModal = ({
               <div className="flex">
                 <span className="w-24 text-slate-500 font-medium">Nama Pelanggan</span>
                 <span className="mr-2">:</span>
-                <span className="font-semibold text-slate-800 uppercase">{log.pelanggan || ''}</span>
+                <span className="font-semibold text-slate-800 uppercase">{sanitizePrintoutPelanggan(log.pelanggan)}</span>
               </div>
               <div className="flex">
                 <span className="w-24 text-slate-500 font-medium">Lokasi Proyek</span>
@@ -8591,6 +8600,8 @@ export default function App() {
     mixingTime: number;
     mixerMaxMixing: number;
     startedAtStr: string;
+    projectName?: string;
+    projectLocation?: string;
   };
 
   type TelegramPreStartState = {
@@ -8611,6 +8622,8 @@ export default function App() {
     preWarningSec: number;
     compressorTimeoutMin: number;
     massInfo?: TelegramMassTruckMeta;
+    projectName?: string;
+    projectLocation?: string;
   };
 
   type ActiveTelegramOrder = {
@@ -8628,6 +8641,8 @@ export default function App() {
     waitingDumpSinceMs: number | null;
     waitAlertSent: boolean;
     massInfo?: TelegramMassTruckMeta;
+    projectName?: string;
+    projectLocation?: string;
   };
 
   const [telegramPreStart, setTelegramPreStart] = useState<TelegramPreStartState | null>(null);
@@ -9938,6 +9953,222 @@ export default function App() {
     mixerStateRef.current = val;
     setMixerState(val);
   };
+
+  // Broadcast live telemetry HMI -> Halaman Animasi Presentasi (instant via BroadcastChannel)
+  const presentationBroadcastRef = useRef<() => void>(() => {});
+  const lastPresentationLogIdRef = useRef<string | null>(logs[0]?.id ? String(logs[0].id) : null);
+  const presentationTicketFlashUntilRef = useRef<number>(0);
+
+  presentationBroadcastRef.current = () => {
+    const newestLogId = logs[0]?.id ? String(logs[0].id) : null;
+    if (newestLogId && newestLogId !== lastPresentationLogIdRef.current) {
+      lastPresentationLogIdRef.current = newestLogId;
+      presentationTicketFlashUntilRef.current = Date.now() + 3600;
+    }
+
+    const preStart = telegramPreStartRef.current;
+    const tgOrder = activeTelegramOrderRef.current;
+    const massQ = telegramMassQueueRef.current;
+    const standby = standbyRfidArmadaRef.current;
+    const safeTotalCycles = Math.max(1, Number(totalCycles) || 1);
+    const curCycle = Math.max(0, Number(currentCycle) || 0);
+    const ticketFlashing = Date.now() < presentationTicketFlashUntilRef.current;
+
+    let phase: 'IDLE' | 'PRE_START' | 'MIXING' | 'WAITING_RFID' | 'LOADING' | 'TICKET_PRINT' = 'IDLE';
+    const isWaitingOperatorlessRfid =
+      isRunning &&
+      (productionState === 'MENUNGGU TRUK MIXER' ||
+        productionState === 'MENUNGGU TOMBOL DRIVER');
+    if (preStart) {
+      phase = 'PRE_START';
+    } else if ((isRunning && waitingTelegramTruckConfirm) || isWaitingOperatorlessRfid) {
+      phase = 'WAITING_RFID';
+    } else if (
+      isRunning &&
+      (mixerState === 'discharging_concrete' || mixerDoorPercent > 8 || productionState === 'DISCHARGING')
+    ) {
+      phase = 'LOADING';
+    } else if (isRunning) {
+      phase = 'MIXING';
+    } else if (ticketFlashing) {
+      phase = 'TICKET_PRINT';
+    }
+
+    const mixProgress = isRunning
+      ? Math.min(1, Math.max(0.08, (Math.max(0, curCycle - 1) + (mixerState === 'mixing' ? 0.6 : 0.35)) / safeTotalCycles))
+      : phase === 'PRE_START'
+      ? 0.25
+      : phase === 'TICKET_PRINT'
+      ? 1
+      : 0;
+
+    const loadProgress =
+      phase === 'LOADING'
+        ? Math.min(1, Math.max(0.12, (Math.max(0, curCycle - 1) + Math.min(1, Math.max(0.25, mixerDoorPercent / 100))) / safeTotalCycles))
+        : phase === 'TICKET_PRINT'
+        ? 1
+        : 0;
+
+    const massInfo = tgOrder?.massInfo
+      ? {
+          truckIndex: tgOrder.massInfo.truckIndex,
+          totalTrucks: tgOrder.massInfo.totalTrucks,
+          totalVolume: tgOrder.massInfo.totalVolume,
+          completedVolume: tgOrder.massInfo.completedBeforeTruck,
+        }
+      : massQ
+      ? {
+          truckIndex: massQ.currentTruckIndex,
+          totalTrucks: massQ.truckVolumes.length,
+          totalVolume: massQ.totalVolume,
+          completedVolume: massQ.completedVolume,
+        }
+      : null;
+
+    publishHmiLiveToPresentation({
+      plantSlot: resolvePlantSlotFromCode(batchingPlantCode || batchingPlantName),
+      plantCodeRaw: batchingPlantCode || batchingPlantName || 'BP#1',
+      phase,
+      isRunning,
+      isPaused,
+      conveyorActive: Boolean(conveyorBottomActive || conveyorUpperActive),
+      mixProgress,
+      loadProgress,
+      mixerDoorPercent: Number(mixerDoorPercent) || 0,
+      currentCycle: curCycle,
+      totalCycles: safeTotalCycles,
+      recipeName: (preStart?.recipe.name || tgOrder?.recipeName || selectedRecipe?.name || '').trim(),
+      volume: Number(preStart?.volume ?? tgOrder?.volume ?? activeVolume ?? 0),
+      slump: String(preStart?.slump || tgOrder?.slump || activeSlump || ''),
+      pelanggan: String(preStart?.projectName || tgOrder?.projectName || activePelanggan || ''),
+      lokasi: String(preStart?.projectLocation || tgOrder?.projectLocation || activeLokasi || ''),
+      driverName: String(standby?.namaDriver || activeSopir || '').trim(),
+      truckPlate: String(standby?.noKendaraan || activeNoKendaraan || '').trim(),
+      rfidVerified: Boolean(
+        tgOrder?.confirmedForDump1 ||
+          (tanpaOperator &&
+            (!truckPresenceRequired || isTruckPresent) &&
+            (!driverDischargeRequired || driverBtnPressed)) ||
+          (!tgOrder && !tanpaOperator && standby)
+      ),
+      rfidSource: tgOrder?.confirmSource || (standby || driverBtnPressed ? 'RFID' : null),
+      orderSource: preStart || tgOrder || massQ ? 'TELEGRAM' : 'HMI',
+      massInfo,
+      lastCompletedLogId: newestLogId,
+      siloWeights: Array.isArray(siloWeights) ? siloWeights.map((w) => Number(w) || 0) : [],
+      updatedAt: Date.now(),
+    });
+  };
+
+  useEffect(() => {
+    presentationBroadcastRef.current();
+  }, [
+    batchingPlantCode,
+    batchingPlantName,
+    isRunning,
+    isPaused,
+    productionState,
+    mixerState,
+    mixerDoorPercent,
+    conveyorBottomActive,
+    conveyorUpperActive,
+    currentCycle,
+    totalCycles,
+    activeVolume,
+    activeSlump,
+    activePelanggan,
+    activeLokasi,
+    activeSopir,
+    activeNoKendaraan,
+    selectedRecipe?.name,
+    telegramPreStart,
+    activeTelegramOrderUi,
+    waitingTelegramTruckConfirm,
+    telegramMassQueue,
+    standbyRfidArmada,
+    tanpaOperator,
+    truckPresenceRequired,
+    driverDischargeRequired,
+    isTruckPresent,
+    driverBtnPressed,
+    logs[0]?.id,
+    siloWeights,
+  ]);
+
+  useEffect(() => {
+    return subscribePresentationSyncRequests(() => {
+      presentationBroadcastRef.current();
+    });
+  }, []);
+
+  const presentationRfidConfirmRef = useRef<
+    (payload: { plantSlot: 'BP#1' | 'BP#2' | 'BP#3'; driverName?: string; truckPlate?: string }) => void
+  >(() => {});
+
+  presentationRfidConfirmRef.current = (payload) => {
+    const mySlot = resolvePlantSlotFromCode(batchingPlantCode || batchingPlantName);
+    if (payload.plantSlot && payload.plantSlot !== mySlot) return;
+
+    const detailParts = [
+      payload.truckPlate?.trim(),
+      payload.driverName?.trim(),
+    ].filter(Boolean);
+    const detail = detailParts.length > 0
+      ? `Presentasi RFID • ${detailParts.join(' - ')}`
+      : 'Tap Kartu RFID (Layar Presentasi)';
+
+    let handled = false;
+
+    // 1. Jika mode Tanpa Operator aktif, penuhi sensor truk & tombol konfirmasi driver
+    // sehingga saat mixing selesai HMI langsung otomatis discharge (tanpa alarm panggilan)
+    if (tanpaOperator) {
+      setIsTruckPresent(true);
+      setDriverBtnPressed(true);
+      handled = true;
+    }
+
+    // 2. Jika ada order Telegram / Produksi Masal berjalan & belum terkonfirmasi Dumping-1
+    const activeOrder = activeTelegramOrderRef.current;
+    if (activeOrder && !activeOrder.confirmedForDump1) {
+      confirmTelegramTruckReady('RFID', detail);
+      handled = true;
+    }
+
+    // 3. Jika masih PRE_START / belum mulai mixing, simpan sebagai armada RFID standby
+    // agar saat produksi dimulai otomatis dianggap sudah tap RFID & langsung discharge setelah mixing
+    if (!activeOrder && !isRunningRef.current) {
+      const nextStandby: StandbyRfidArmada = {
+        rfidTag: `PRES-RFID-${mySlot}`,
+        noTm: '',
+        noPolisi: payload.truckPlate?.trim() || '',
+        namaDriver: payload.driverName?.trim() || 'Sopir Armada',
+        noKendaraan: payload.truckPlate?.trim() || 'ARMADA',
+        scannedAt: new Date().toLocaleTimeString('id-ID'),
+      };
+      standbyRfidArmadaRef.current = nextStandby;
+      setStandbyRfidArmada(nextStandby);
+      handled = true;
+    }
+
+    if (handled) {
+      setRelayLogs((l) => [
+        {
+          id: 'PRES-RFID-' + Math.random().toString(36).substring(7).toUpperCase(),
+          timestamp: new Date(),
+          message: `[RFID PRESENTASI] Konfirmasi RFID diterima (${detail}) — HMI otomatis discharge saat mixing selesai.`,
+          type: 'done',
+        },
+        ...l,
+      ]);
+      triggerHmiToast(`Konfirmasi RFID diterima (${mySlot}). HMI otomatis discharge saat mixing selesai!`);
+    }
+  };
+
+  useEffect(() => {
+    return subscribePresentationRfidConfirm((payload) => {
+      presentationRfidConfirmRef.current(payload);
+    });
+  }, []);
 
   // Dynamic simulation of Ampere and Slump based on Mixer Shaft activity and Recipe targets
   useEffect(() => {
@@ -13690,6 +13921,8 @@ export default function App() {
         totalVolume: q.totalVolume,
         completedBeforeTruck: q.completedVolume,
       },
+      projectName: q.projectName,
+      projectLocation: q.projectLocation,
     };
     activeTelegramOrderRef.current = nextOrder;
     setActiveTelegramOrderUi({ ...nextOrder });
@@ -13709,6 +13942,9 @@ export default function App() {
       alreadyConfirmedByRfid && standbyNow
         ? `\n🚛 Truk sudah terkonfirmasi via RFID (${standbyNow.noKendaraan} — ${standbyNow.namaDriver}).`
         : `\n⏳ Dumping ke-1 tetap memerlukan konfirmasi sopir (Tap RFID / Tombol Fisik Pin A5 / Tombol HMI).`;
+    const projectReplyLines =
+      (q.projectName ? `\n• Proyek / Pelanggan: ${q.projectName}` : '') +
+      (q.projectLocation ? `\n• Lokasi Proyek: ${q.projectLocation}` : '');
 
     sendTelegramReply(
       q.chatId,
@@ -13717,6 +13953,7 @@ export default function App() {
         `• Mutu: ${resolvedRecipe.name} | Slump: ${formatPrintoutSlump(q.slump)}\n` +
         `• Volume Truk Ini: ${truckVol} m³ (${nextCycles}x mixing) | Silo ${q.siloNumber} | Dump D${activeDumpNum}\n` +
         `• Progres Terkirim: ${q.completedVolume} / ${q.totalVolume} m³` +
+        projectReplyLines +
         rfidLine,
       q.isLocalSimulation
     );
@@ -13729,8 +13966,8 @@ export default function App() {
         slump: q.slump,
         siloSemen: freshSiloLabel,
         mixingTime: q.mixingTime,
-        pelanggan: `Order Telegram (${q.senderName}) [Truk ${truckNumber}/${totalTrucks}]`,
-        lokasi: '',
+        pelanggan: (q.projectName || '').trim(),
+        lokasi: (q.projectLocation || '').trim(),
         noKendaraan: '',
         sopir: '',
         modeOverride: 'AUTO',
@@ -14437,6 +14674,8 @@ export default function App() {
         mixingTime: activeMixingTime || 10,
         mixerMaxMixing: maxCap,
         startedAtStr,
+        projectName: parsed.projectName || '',
+        projectLocation: parsed.projectLocation || '',
       };
       telegramMassQueueRef.current = nextMassQueue;
       setTelegramMassQueue(nextMassQueue);
@@ -14488,6 +14727,8 @@ export default function App() {
       preWarningSec: cfg.preWarningSec ?? 8,
       compressorTimeoutMin: cfg.compressorTimeoutMin || 5,
       massInfo: massInfoForTruck1,
+      projectName: parsed.projectName || '',
+      projectLocation: parsed.projectLocation || '',
     };
 
     // Tahap Pre-Start: HANYA hidupkan Kompresor (Pin 47) & Alarm Pre-Start 2s ON / 2s OFF (Pin 53)
@@ -14555,6 +14796,10 @@ export default function App() {
       ? `\n📋 Alur Otomatis: Setiap truk menunggu konfirmasi sopir di dumping ke-1 → selesai per truk tiket otomatis dicetak → langsung lanjut truk berikutnya hingga ${parsed.totalVolume} m³ selesai. Kirim "stop masal" untuk menghentikan sisa antrean.`
       : '';
 
+    const projectReplyLines =
+      (parsed.projectName ? `\n• Proyek / Pelanggan: ${parsed.projectName}` : '') +
+      (parsed.projectLocation ? `\n• Lokasi Proyek: ${parsed.projectLocation}` : '');
+
     sendTelegramReply(
       cmd.chatId,
       `${headerTitle}\n` +
@@ -14564,6 +14809,7 @@ export default function App() {
         volumeSection +
         `• Silo Semen: ${siloNote}\n` +
         `• Dump Semen: ${dumpNote}` +
+        projectReplyLines +
         mcReplyLine +
         massSiloWarnLine +
         massWorkflowNote +
@@ -14650,6 +14896,8 @@ export default function App() {
           waitingDumpSinceMs: null,
           waitAlertSent: false,
           massInfo: ps.massInfo,
+          projectName: ps.projectName,
+          projectLocation: ps.projectLocation,
         };
         activeTelegramOrderRef.current = activeOrder;
         setActiveTelegramOrderUi({ ...activeOrder });
@@ -14682,12 +14930,16 @@ export default function App() {
         const massStartTitle = ps.massInfo
           ? `🚀 MIXING TRUK ${ps.massInfo.truckIndex + 1}/${ps.massInfo.totalTrucks} DIMULAI (MASAL ${ps.massInfo.totalVolume} m³)`
           : `🚀 MIXING OTOMATIS DIMULAI!`;
+        const projectReplyLines =
+          (ps.projectName ? `\n• Proyek / Pelanggan: ${ps.projectName}` : '') +
+          (ps.projectLocation ? `\n• Lokasi Proyek: ${ps.projectLocation}` : '');
         sendTelegramReply(
           ps.chatId,
           `${massStartTitle}\n` +
             startTriggerLine +
             `• Mutu: ${ps.recipe.name} | Slump: ${formatPrintoutSlump(ps.slump)}\n` +
             `• Volume: ${ps.volume} m³ (${ps.mixingCycles}x mixing) | Silo ${ps.siloNumber} | Dump D${activeDumpNum}` +
+            projectReplyLines +
             rfidLine,
           ps.isLocalSimulation
         );
@@ -14700,10 +14952,8 @@ export default function App() {
             slump: ps.slump,
             siloSemen: ps.siloSemen,
             mixingTime: ps.mixingTime,
-            pelanggan: ps.massInfo
-              ? `Order Telegram (${ps.senderName}) [Truk ${ps.massInfo.truckIndex + 1}/${ps.massInfo.totalTrucks}]`
-              : `Order Telegram (${ps.senderName})`,
-            lokasi: '',
+            pelanggan: (ps.projectName || '').trim(),
+            lokasi: (ps.projectLocation || '').trim(),
             noKendaraan: '',
             sopir: '',
             modeOverride: 'AUTO',

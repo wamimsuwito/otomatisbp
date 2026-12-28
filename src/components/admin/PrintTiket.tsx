@@ -7,7 +7,10 @@ import {
   MapPin,
   Info
 } from "lucide-react";
-import { buildHalfA4DotMatrixTicketHtml } from "../../lib/ticketPrintTemplate";
+import {
+  buildHalfA4DotMatrixTicketHtml,
+  sanitizePrintoutPelanggan,
+} from "../../lib/ticketPrintTemplate";
 
 interface BatchLog {
   id: string;
@@ -318,7 +321,7 @@ const PrintTicketModal: React.FC<ReprintTicketModalProps> = ({
               <div className="flex">
                 <span className="w-24 text-slate-500 font-medium">Nama Pelanggan</span>
                 <span className="mr-2">:</span>
-                <span className="font-semibold text-slate-800 uppercase">{log.pelanggan || ""}</span>
+                <span className="font-semibold text-slate-800 uppercase">{sanitizePrintoutPelanggan(log.pelanggan)}</span>
               </div>
               <div className="flex">
                 <span className="w-24 text-slate-500 font-medium">Lokasi Proyek</span>

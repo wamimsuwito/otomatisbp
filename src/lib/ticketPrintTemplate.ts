@@ -31,6 +31,17 @@ function escapePrintHtml(str: any): string {
     .replace(/'/g, '&#39;');
 }
 
+/**
+ * Menyembunyikan teks otomatis "Order Telegram (...)" pada printout Bukti Timbang
+ * agar kolom Nama Pelanggan tampil kosong bila order Telegram tidak menyertakan nama proyek/pelanggan.
+ */
+export function sanitizePrintoutPelanggan(raw?: string | null): string {
+  const val = String(raw ?? '').trim();
+  if (!val) return '';
+  if (/^order\s+telegram\b/i.test(val)) return '';
+  return val;
+}
+
 function normalizeTicketMutu(name?: string | null): string {
   if (!name) return '-';
   return String(name).replace(/^\s*beton\s+/i, '').trim() || '-';
@@ -414,8 +425,8 @@ export function buildHalfA4DotMatrixTicketHtml(log: any, opts: TicketPrintOption
     <div class="meta-grid">
       <div>
         <div class="meta-row"><span class="meta-lbl">Tanggal</span><span class="meta-sep">:</span><span class="meta-val">${escapePrintHtml(dateStr)}</span></div>
-        <div class="meta-row"><span class="meta-lbl">Nama Pelanggan</span><span class="meta-sep">:</span><span class="meta-val">${escapePrintHtml(log?.pelanggan || '-')}</span></div>
-        <div class="meta-row"><span class="meta-lbl">Lokasi Proyek</span><span class="meta-sep">:</span><span class="meta-val">${escapePrintHtml(log?.lokasi || '-')}</span></div>
+        <div class="meta-row"><span class="meta-lbl">Nama Pelanggan</span><span class="meta-sep">:</span><span class="meta-val">${escapePrintHtml(sanitizePrintoutPelanggan(log?.pelanggan))}</span></div>
+        <div class="meta-row"><span class="meta-lbl">Lokasi Proyek</span><span class="meta-sep">:</span><span class="meta-val">${escapePrintHtml(String(log?.lokasi ?? '').trim())}</span></div>
         <div class="meta-row"><span class="meta-lbl">Mutu Beton</span><span class="meta-sep">:</span><span class="meta-val">${escapePrintHtml(normalizeTicketMutu(log?.recipeName))}</span></div>
         <div class="meta-row"><span class="meta-lbl">Slump</span><span class="meta-sep">:</span><span class="meta-val">${escapePrintHtml(formatTicketSlump(log?.slump))}</span></div>
         <div class="meta-row"><span class="meta-lbl">Volume</span><span class="meta-sep">:</span><span class="meta-val">${escapePrintHtml(log?.volume || '1')} M³</span></div>

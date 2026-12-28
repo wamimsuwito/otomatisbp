@@ -1940,6 +1940,581 @@ function upsertLanReportInMemoryAndDisk(rawReport) {
   return report;
 }
 
+// ============================================================================
+// HYBRID CLOUD + LAN SYNC: STOK MATERIAL KEPALA PRODUKSI & ANDROID ANGGOTA BONGKAR SEMEN
+// ============================================================================
+let materialLanStateSnapshot = null;
+let materialLanTransactionsList = [];
+let cementUnloadCommandsList = [];
+let cementUnloadTankSessionsList = [];
+
+function getMaterialLanStatePath() {
+  return path.join(app.getPath('userData'), 'site_material_stock_state.json');
+}
+
+function getMaterialLanTransactionsPath() {
+  return path.join(app.getPath('userData'), 'site_material_transactions.json');
+}
+
+function getCementUnloadCommandsPath() {
+  return path.join(app.getPath('userData'), 'cement_unload_commands.json');
+}
+
+function getCementUnloadTankSessionsPath() {
+  return path.join(app.getPath('userData'), 'cement_unload_tank_sessions.json');
+}
+
+function loadMaterialLanDiskCaches() {
+  try {
+    const p = getMaterialLanStatePath();
+    if (fs.existsSync(p)) {
+      materialLanStateSnapshot = JSON.parse(fs.readFileSync(p, 'utf8'));
+    }
+  } catch {
+    materialLanStateSnapshot = null;
+  }
+  try {
+    const p = getMaterialLanTransactionsPath();
+    if (fs.existsSync(p)) {
+      const parsed = JSON.parse(fs.readFileSync(p, 'utf8'));
+      if (Array.isArray(parsed)) materialLanTransactionsList = parsed;
+    }
+  } catch {
+    materialLanTransactionsList = [];
+  }
+  try {
+    const p = getCementUnloadCommandsPath();
+    if (fs.existsSync(p)) {
+      const parsed = JSON.parse(fs.readFileSync(p, 'utf8'));
+      if (Array.isArray(parsed)) cementUnloadCommandsList = parsed;
+    }
+  } catch {
+    cementUnloadCommandsList = [];
+  }
+  try {
+    const p = getCementUnloadTankSessionsPath();
+    if (fs.existsSync(p)) {
+      const parsed = JSON.parse(fs.readFileSync(p, 'utf8'));
+      if (Array.isArray(parsed)) cementUnloadTankSessionsList = parsed;
+    }
+  } catch {
+    cementUnloadTankSessionsList = [];
+  }
+}
+
+function saveCementUnloadCommandsDisk() {
+  try {
+    fs.writeFileSync(
+      getCementUnloadCommandsPath(),
+      JSON.stringify(cementUnloadCommandsList.slice(0, 120)),
+      'utf8'
+    );
+  } catch {
+    // ignore
+  }
+}
+
+function saveCementUnloadTankSessionsDisk() {
+  try {
+    fs.writeFileSync(
+      getCementUnloadTankSessionsPath(),
+      JSON.stringify(cementUnloadTankSessionsList.slice(0, 800)),
+      'utf8'
+    );
+  } catch {
+    // ignore
+  }
+}
+
+function broadcastCementTankSessionReceived(session) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('materialSync:tank-session-received', session);
+  }
+}
+
+function upsertCementUnloadCommand(rawCmd) {
+  const branchName = qcNormalizeBranchDisplay(rawCmd.branchName || qcSyncState.branchName || 'BAUNG - OKI');
+  const branchSlug = String(rawCmd.branchSlug || qcBuildBranchSlug(branchName)).trim().toUpperCase();
+  const id = String(rawCmd.id || '').trim();
+  if (!id) return null;
+  const tankInitialKg =
+    Array.isArray(rawCmd.tankInitialKg) && rawCmd.tankInitialKg.length === 6
+      ? rawCmd.tankInitialKg.map((v) => Math.max(0, Number(v) || 0))
+      : [0, 0, 0, 0, 0, 0];
+  const cmd = {
+    id,
+    branchSlug,
+    branchName,
+    material: 'SEMEN',
+    namaKapalAtauAngkutan: String(rawCmd.namaKapalAtauAngkutan || ''),
+    namaSupplier: String(rawCmd.namaSupplier || ''),
+    nomorSpb: String(rawCmd.nomorSpb || ''),
+    namaKaptenAtauSopir: String(rawCmd.namaKaptenAtauSopir || ''),
+    date: String(rawCmd.date || ''),
+    totalVolumeKg: Math.max(0, Number(rawCmd.totalVolumeKg ?? rawCmd.totalVolume) || 0),
+    tankInitialKgJson: JSON.stringify(tankInitialKg),
+    tankInitialKg,
+    commandStatus: String(rawCmd.commandStatus || 'TERKIRIM').toUpperCase(),
+    commandSentAt: String(rawCmd.commandSentAt || new Date().toISOString()),
+    sentBy: String(rawCmd.sentBy || rawCmd.commandSentBy || ''),
+    keterangan: String(rawCmd.keterangan || ''),
+    tankSessionsJson:
+      typeof rawCmd.tankSessionsJson === 'string'
+        ? rawCmd.tankSessionsJson
+        : JSON.stringify(Array.isArray(rawCmd.tankSessions) ? rawCmd.tankSessions : []),
+    updatedAtMillis: Math.max(0, Number(rawCmd.updatedAtMillis) || Date.now()),
+  };
+  const idx = cementUnloadCommandsList.findIndex((c) => c.id === cmd.id);
+  if (idx >= 0) {
+    cementUnloadCommandsList[idx] = cmd;
+  } else {
+    cementUnloadCommandsList.unshift(cmd);
+  }
+  if (cementUnloadCommandsList.length > 120) {
+    cementUnloadCommandsList = cementUnloadCommandsList.slice(0, 120);
+  }
+  saveCementUnloadCommandsDisk();
+  return cmd;
+}
+
+function upsertCementUnloadTankSession(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const commandId = String(raw.commandId || '').trim();
+  const tankNumber = Math.round(Number(raw.tankNumber));
+  if (!commandId || tankNumber < 1 || tankNumber > 6) return null;
+  const branchName = qcNormalizeBranchDisplay(raw.branchName || qcSyncState.branchName || 'BAUNG - OKI');
+  const branchSlug = String(raw.branchSlug || qcBuildBranchSlug(branchName)).trim().toUpperCase();
+  const statusRaw = String(raw.status || 'MENUNGGU').toUpperCase();
+  const status =
+    statusRaw === 'BERJALAN' || statusRaw === 'JEDA' || statusRaw === 'SELESAI'
+      ? statusRaw
+      : 'MENUNGGU';
+  let pauseLogs = [];
+  if (Array.isArray(raw.pauseLogs)) {
+    pauseLogs = raw.pauseLogs;
+  } else if (typeof raw.pauseLogsJson === 'string' && raw.pauseLogsJson.trim()) {
+    try {
+      const parsed = JSON.parse(raw.pauseLogsJson);
+      if (Array.isArray(parsed)) pauseLogs = parsed;
+    } catch {
+      pauseLogs = [];
+    }
+  }
+  const session = {
+    id: `${commandId}__T${tankNumber}`, // strict 1 tangki = 1 tujuan
+    commandId,
+    branchSlug,
+    branchName,
+    tankNumber,
+    status,
+    volumeKg: Math.max(0, Number(raw.volumeKg) || 0),
+    targetType: String(raw.targetType || '').toUpperCase(),
+    targetBp: String(raw.targetBp || '').trim(),
+    targetNomor: String(raw.targetNomor || '').trim(),
+    workerName: String(raw.workerName || '').trim(),
+    workerDevice: String(raw.workerDevice || '').trim(),
+    startedAtMillis: Math.max(0, Number(raw.startedAtMillis) || 0),
+    finishedAtMillis: Math.max(0, Number(raw.finishedAtMillis) || 0),
+    pauseLogsJson: JSON.stringify(pauseLogs),
+    totalPauseMillis: Math.max(0, Number(raw.totalPauseMillis) || 0),
+    grossDurationMillis: Math.max(0, Number(raw.grossDurationMillis) || 0),
+    effectiveDurationMillis: Math.max(0, Number(raw.effectiveDurationMillis) || 0),
+    notes: String(raw.notes || '').trim(),
+    updatedAtMillis: Math.max(0, Number(raw.updatedAtMillis) || Date.now()),
+  };
+  const idx = cementUnloadTankSessionsList.findIndex(
+    (s) => s.commandId === session.commandId && Number(s.tankNumber) === session.tankNumber
+  );
+  if (idx >= 0) {
+    const existing = cementUnloadTankSessionsList[idx];
+    if ((session.updatedAtMillis || 0) >= (existing.updatedAtMillis || 0)) {
+      cementUnloadTankSessionsList[idx] = session;
+    } else {
+      return existing;
+    }
+  } else {
+    cementUnloadTankSessionsList.unshift(session);
+  }
+  if (cementUnloadTankSessionsList.length > 800) {
+    cementUnloadTankSessionsList = cementUnloadTankSessionsList.slice(0, 800);
+  }
+  saveCementUnloadTankSessionsDisk();
+  return session;
+}
+
+async function pushCementUnloadCommandToFirestore(cmd) {
+  if (!qcSyncState.cloudEnabled || !qcSyncState.credentials || !cmd || !cmd.id) {
+    return { ok: false, cloudOk: false, cloudSkipped: true, cloudError: null };
+  }
+  try {
+    const accessToken = await getQcGoogleOAuthAccessToken();
+    const branchSlug = qcSanitizeFirestoreId(
+      cmd.branchSlug || qcBuildBranchSlug(cmd.branchName || qcSyncState.branchName),
+      'DEFAULT'
+    );
+    const docId = qcSanitizeFirestoreId(`${branchSlug}__${cmd.id}`, `${branchSlug}_${Date.now()}`).slice(0, 128);
+    const payload = {
+      id: cmd.id,
+      branchSlug,
+      branchName: cmd.branchName || qcSyncState.branchName || '',
+      material: 'SEMEN',
+      namaKapalAtauAngkutan: cmd.namaKapalAtauAngkutan || '',
+      namaSupplier: cmd.namaSupplier || '',
+      nomorSpb: cmd.nomorSpb || '',
+      namaKaptenAtauSopir: cmd.namaKaptenAtauSopir || '',
+      date: cmd.date || '',
+      totalVolumeKg: Number(cmd.totalVolumeKg) || 0,
+      tankInitialKgJson: cmd.tankInitialKgJson || '[]',
+      commandStatus: cmd.commandStatus || 'TERKIRIM',
+      commandSentAt: cmd.commandSentAt || new Date().toISOString(),
+      sentBy: cmd.sentBy || '',
+      keterangan: cmd.keterangan || '',
+      tankSessionsJson: cmd.tankSessionsJson || '[]',
+      updatedAtMillis: Number(cmd.updatedAtMillis) || Date.now(),
+    };
+    const fields = {};
+    for (const [k, v] of Object.entries(payload)) {
+      fields[k] = toFirestoreValue(v);
+    }
+    await qcPatchFirestoreDocument('cement_unload_commands', docId, fields, accessToken);
+    return { ok: true, cloudOk: true, cloudSkipped: false, cloudError: null };
+  } catch (err) {
+    return { ok: false, cloudOk: false, cloudSkipped: false, cloudError: err?.message || String(err) };
+  }
+}
+
+async function pushCementTankSessionToFirestore(session) {
+  if (!qcSyncState.cloudEnabled || !qcSyncState.credentials || !session || !session.commandId) {
+    return { ok: false, cloudOk: false, cloudSkipped: true, cloudError: null };
+  }
+  try {
+    const accessToken = await getQcGoogleOAuthAccessToken();
+    const branchSlug = qcSanitizeFirestoreId(
+      session.branchSlug || qcBuildBranchSlug(session.branchName || qcSyncState.branchName),
+      'DEFAULT'
+    );
+    const docId = qcSanitizeFirestoreId(
+      `${branchSlug}__${session.commandId}__T${session.tankNumber}`,
+      `${branchSlug}_${Date.now()}`
+    ).slice(0, 128);
+    const fields = {};
+    for (const [k, v] of Object.entries({ ...session, branchSlug, syncedAtMillis: Date.now() })) {
+      if (v !== undefined) fields[k] = toFirestoreValue(v);
+    }
+    await qcPatchFirestoreDocument('cement_unload_tank_sessions', docId, fields, accessToken);
+    return { ok: true, cloudOk: true, cloudSkipped: false, cloudError: null };
+  } catch (err) {
+    return { ok: false, cloudOk: false, cloudSkipped: false, cloudError: err?.message || String(err) };
+  }
+}
+
+async function pullCementTankSessionsFromFirestore(branchSlug, commandId) {
+  if (!qcSyncState.cloudEnabled || !qcSyncState.credentials) {
+    return { ok: false, skipped: true, sessions: [], error: null };
+  }
+  try {
+    const accessToken = await getQcGoogleOAuthAccessToken();
+    const safeProject = encodeURIComponent(qcSyncState.projectId);
+    const safeDb = encodeURIComponent(qcSyncState.databaseId);
+    const reqPath = `/v1/projects/${safeProject}/databases/${safeDb}/documents:runQuery`;
+    const cleanSlug = String(branchSlug || qcBuildBranchSlug(qcSyncState.branchName)).trim().toUpperCase();
+
+    const filter = commandId
+      ? {
+          compositeFilter: {
+            op: 'AND',
+            filters: [
+              {
+                fieldFilter: {
+                  field: { fieldPath: 'branchSlug' },
+                  op: 'EQUAL',
+                  value: { stringValue: cleanSlug },
+                },
+              },
+              {
+                fieldFilter: {
+                  field: { fieldPath: 'commandId' },
+                  op: 'EQUAL',
+                  value: { stringValue: String(commandId).trim() },
+                },
+              },
+            ],
+          },
+        }
+      : {
+          fieldFilter: {
+            field: { fieldPath: 'branchSlug' },
+            op: 'EQUAL',
+            value: { stringValue: cleanSlug },
+          },
+        };
+
+    const queryBody = JSON.stringify({
+      structuredQuery: {
+        from: [{ collectionId: 'cement_unload_tank_sessions' }],
+        where: filter,
+        limit: 300,
+      },
+    });
+
+    const { data } = await qcHttpsJsonRequest({
+      hostname: QC_FIRESTORE_API_HOST,
+      path: reqPath,
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+        'Content-Length': Buffer.byteLength(queryBody),
+      },
+      body: queryBody,
+      timeoutMs: 15000,
+    });
+
+    const list = [];
+    if (Array.isArray(data)) {
+      for (const row of data) {
+        if (!row || !row.document || !row.document.fields) continue;
+        const docObj = fromFirestoreDocumentFields(row.document.fields);
+        if (docObj && docObj.commandId && Number(docObj.tankNumber) >= 1) {
+          list.push(docObj);
+        }
+      }
+    }
+    return { ok: true, skipped: false, sessions: list, error: null };
+  } catch (err) {
+    return { ok: false, skipped: false, sessions: [], error: err?.message || String(err) };
+  }
+}
+
+function saveMaterialLanStateDisk() {
+  try {
+    if (materialLanStateSnapshot) {
+      fs.writeFileSync(getMaterialLanStatePath(), JSON.stringify(materialLanStateSnapshot), 'utf8');
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function saveMaterialLanTransactionsDisk() {
+  try {
+    fs.writeFileSync(
+      getMaterialLanTransactionsPath(),
+      JSON.stringify(materialLanTransactionsList.slice(0, 500)),
+      'utf8'
+    );
+  } catch {
+    // ignore
+  }
+}
+
+function broadcastMaterialTransactionReceived(tx) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('materialSync:transaction-received', tx);
+  }
+}
+
+function upsertMaterialLanTransaction(rawTx) {
+  const nowIso = new Date().toISOString();
+  const branchName = qcNormalizeBranchDisplay(rawTx.branchName || qcSyncState.branchName || 'BAUNG - OKI');
+  const branchSlug = String(rawTx.branchSlug || qcBuildBranchSlug(branchName)).trim().toUpperCase();
+  const tx = {
+    id: String(rawTx.id || `AND-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`),
+    branchSlug,
+    branchName,
+    type: String(rawTx.type || 'BONGKAR_TRUK').toUpperCase(),
+    material: String(rawTx.material || 'SEMEN').toUpperCase(),
+    quantity: Number(rawTx.quantity) || 0,
+    unit: String(rawTx.unit || (String(rawTx.material || 'SEMEN').toUpperCase() === 'SEMEN' ? 'TON' : 'M3')).toUpperCase(),
+    sourceNodeId: rawTx.sourceNodeId ? String(rawTx.sourceNodeId).trim().toUpperCase() : null,
+    sourceLabel: rawTx.sourceLabel ? String(rawTx.sourceLabel) : null,
+    targetNodeId: rawTx.targetNodeId ? String(rawTx.targetNodeId).trim().toUpperCase() : null,
+    targetLabel: rawTx.targetLabel ? String(rawTx.targetLabel) : null,
+    vesselId: rawTx.vesselId ? String(rawTx.vesselId) : null,
+    vesselName: rawTx.vesselName ? String(rawTx.vesselName) : null,
+    tankNumber: rawTx.tankNumber !== undefined && rawTx.tankNumber !== null ? Number(rawTx.tankNumber) : null,
+    supplierName: String(rawTx.supplierName || ''),
+    truckPlate: String(rawTx.truckPlate || '').toUpperCase(),
+    workerName: String(rawTx.workerName || 'Anggota Bongkar').trim(),
+    sourceChannel:
+      rawTx.sourceChannel === 'KEPALA_PRODUKSI_PC' || rawTx.sourceChannel === 'HMI_LIVE_SYNC'
+        ? rawTx.sourceChannel
+        : 'ANDROID_BONGKAR_SEMEN',
+    notes: String(rawTx.notes || ''),
+    timestamp: String(rawTx.timestamp || nowIso),
+  };
+
+  const idx = materialLanTransactionsList.findIndex((item) => item.id === tx.id);
+  if (idx >= 0) {
+    materialLanTransactionsList[idx] = tx;
+  } else {
+    materialLanTransactionsList.unshift(tx);
+  }
+  if (materialLanTransactionsList.length > 500) {
+    materialLanTransactionsList = materialLanTransactionsList.slice(0, 500);
+  }
+  saveMaterialLanTransactionsDisk();
+  return tx;
+}
+
+async function pushSiteMaterialStateToFirestore(stateObj) {
+  if (!qcSyncState.cloudEnabled || !qcSyncState.credentials || !stateObj) {
+    return { ok: false, cloudOk: false, cloudSkipped: true, cloudError: null };
+  }
+  try {
+    const accessToken = await getQcGoogleOAuthAccessToken();
+    const branchSlug = qcSanitizeFirestoreId(
+      stateObj.branchSlug || qcBuildBranchSlug(stateObj.branchName || qcSyncState.branchName),
+      'DEFAULT'
+    );
+    const payload = {
+      branchSlug,
+      branchName: String(stateObj.branchName || qcSyncState.branchName || ''),
+      bufferSiloCount: Number(stateObj.bufferSiloCount) || 0,
+      kapsulDudukCount: Number(stateObj.kapsulDudukCount) || 0,
+      updatedAt: String(stateObj.updatedAt || new Date().toISOString()),
+      updatedAtMillis: Date.now(),
+      stateJson: JSON.stringify(stateObj),
+    };
+    const fields = {};
+    for (const [k, v] of Object.entries(payload)) {
+      fields[k] = toFirestoreValue(v);
+    }
+    await qcPatchFirestoreDocument('site_material_stock_state', branchSlug, fields, accessToken);
+    return { ok: true, cloudOk: true, cloudSkipped: false, cloudError: null };
+  } catch (err) {
+    return { ok: false, cloudOk: false, cloudSkipped: false, cloudError: err?.message || String(err) };
+  }
+}
+
+async function pushMaterialTransactionToFirestore(tx) {
+  if (!qcSyncState.cloudEnabled || !qcSyncState.credentials || !tx || !tx.id) {
+    return { ok: false, cloudOk: false, cloudSkipped: true, cloudError: null };
+  }
+  try {
+    const accessToken = await getQcGoogleOAuthAccessToken();
+    const branchSlug = qcSanitizeFirestoreId(
+      tx.branchSlug || qcBuildBranchSlug(tx.branchName || qcSyncState.branchName),
+      'DEFAULT'
+    );
+    const docId = qcSanitizeFirestoreId(`${branchSlug}__${tx.id}`, `${branchSlug}_${Date.now()}`).slice(0, 128);
+    const fields = {};
+    for (const [k, v] of Object.entries({ ...tx, branchSlug, syncedAtMillis: Date.now() })) {
+      if (v !== undefined) {
+        fields[k] = toFirestoreValue(v);
+      }
+    }
+    await qcPatchFirestoreDocument('cement_unloading_transactions', docId, fields, accessToken);
+    return { ok: true, cloudOk: true, cloudSkipped: false, cloudError: null };
+  } catch (err) {
+    return { ok: false, cloudOk: false, cloudSkipped: false, cloudError: err?.message || String(err) };
+  }
+}
+
+async function pullMaterialTransactionsFromFirestore(branchSlug) {
+  if (!qcSyncState.cloudEnabled || !qcSyncState.credentials) {
+    return { ok: false, skipped: true, transactions: [], error: null };
+  }
+  try {
+    const accessToken = await getQcGoogleOAuthAccessToken();
+    const safeProject = encodeURIComponent(qcSyncState.projectId);
+    const safeDb = encodeURIComponent(qcSyncState.databaseId);
+    const reqPath = `/v1/projects/${safeProject}/databases/${safeDb}/documents:runQuery`;
+    const cleanSlug = String(branchSlug || qcBuildBranchSlug(qcSyncState.branchName)).trim().toUpperCase();
+
+    const queryBody = JSON.stringify({
+      structuredQuery: {
+        from: [{ collectionId: 'cement_unloading_transactions' }],
+        where: {
+          fieldFilter: {
+            field: { fieldPath: 'branchSlug' },
+            op: 'EQUAL',
+            value: { stringValue: cleanSlug },
+          },
+        },
+        limit: 300,
+      },
+    });
+
+    const { data } = await qcHttpsJsonRequest({
+      hostname: QC_FIRESTORE_API_HOST,
+      path: reqPath,
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+        'Content-Length': Buffer.byteLength(queryBody),
+      },
+      body: queryBody,
+      timeoutMs: 15000,
+    });
+
+    const list = [];
+    if (Array.isArray(data)) {
+      for (const row of data) {
+        if (!row || !row.document || !row.document.fields) continue;
+        const docObj = fromFirestoreDocumentFields(row.document.fields);
+        if (docObj && docObj.id) {
+          list.push(docObj);
+        }
+      }
+    }
+    return { ok: true, skipped: false, transactions: list, error: null };
+  } catch (err) {
+    return { ok: false, skipped: false, transactions: [], error: err?.message || String(err) };
+  }
+}
+
+async function fetchHmiLiveSilosFromFirestore(branchName) {
+  if (!qcSyncState.cloudEnabled || !qcSyncState.credentials) {
+    return { ok: false, snapshots: [], error: 'Cloud Firestore belum aktif / Service Account belum terpasang.' };
+  }
+  try {
+    const accessToken = await getQcGoogleOAuthAccessToken();
+    const safeProject = encodeURIComponent(qcSyncState.projectId);
+    const safeDb = encodeURIComponent(qcSyncState.databaseId);
+    const reqPath = `/v1/projects/${safeProject}/databases/${safeDb}/documents/plant_live_status?pageSize=100`;
+    const { data } = await qcHttpsJsonRequest({
+      hostname: QC_FIRESTORE_API_HOST,
+      path: reqPath,
+      method: 'GET',
+      headers: { Authorization: `Bearer ${accessToken}` },
+      timeoutMs: 15000,
+    });
+
+    const targetBranchKey = qcNormalizeBranchCompareKey(branchName || qcSyncState.branchName);
+    const snapshots = [];
+    const docs = Array.isArray(data?.documents) ? data.documents : [];
+    for (const doc of docs) {
+      if (!doc?.fields) continue;
+      const obj = fromFirestoreDocumentFields(doc.fields);
+      const docBranchKey = qcNormalizeBranchCompareKey(obj.branchName || obj.siteName || '');
+      if (targetBranchKey && docBranchKey && targetBranchKey !== docBranchKey) continue;
+      const silosRaw = Array.isArray(obj.silos)
+        ? obj.silos
+        : Array.isArray(obj.siloWeights)
+        ? obj.siloWeights.map((kg, idx) => ({ siloNumber: idx + 1, stockKg: Number(kg) || 0 }))
+        : [];
+      if (silosRaw.length > 0) {
+        snapshots.push({
+          bpId: String(obj.bpLabel || obj.bpCodeFull || obj.plantCode || ''),
+          bpLabel: String(obj.bpLabel || obj.plantName || ''),
+          plantCode: String(obj.plantCode || obj.bpCodeFull || ''),
+          branchName: String(obj.branchName || ''),
+          silos: silosRaw.map((s, idx) => ({
+            siloNumber: Number(s?.siloNumber) || idx + 1,
+            stockKg: Math.max(0, Number(s?.stockKg ?? s) || 0),
+          })),
+          updatedAt: String(obj.updatedAt || new Date().toISOString()),
+        });
+      }
+    }
+    return { ok: true, snapshots, error: null };
+  } catch (err) {
+    return { ok: false, snapshots: [], error: err?.message || String(err) };
+  }
+}
+
 function stopQcLanServer() {
   if (qcLanHttpServer) {
     try {
@@ -2109,8 +2684,147 @@ function startQcLanServer() {
       return;
     }
 
+    // 5. GET /api/material/state (Struktur fasilitas, BP Silo, Buffer Silo, Kapsul Duduk & Kapal aktif untuk Android Anggota Bongkar Semen)
+    if (req.method === 'GET' && pathname === '/api/material/state') {
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(
+        JSON.stringify({
+          ok: true,
+          branchName: qcSyncState.branchName,
+          branchSlug: qcBuildBranchSlug(qcSyncState.branchName),
+          state: materialLanStateSnapshot,
+          updatedAtMillis: Date.now(),
+        })
+      );
+      return;
+    }
+
+    // 6. GET /api/material/transactions
+    if (req.method === 'GET' && pathname === '/api/material/transactions') {
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ ok: true, transactions: materialLanTransactionsList }));
+      return;
+    }
+
+    // 7. POST /api/material/transactions (Menerima input Bongkar Kapal, Bongkar Truk, atau Transfer Langsir dari Android Anggota Bongkar Semen)
+    if (req.method === 'POST' && pathname === '/api/material/transactions') {
+      const chunks = [];
+      let totalBytes = 0;
+      let aborted = false;
+      req.on('data', (chunk) => {
+        totalBytes += chunk.length;
+        if (totalBytes > 2 * 1024 * 1024) {
+          aborted = true;
+          res.writeHead(413, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ ok: false, error: 'Payload terlalu besar.' }));
+          req.destroy();
+          return;
+        }
+        chunks.push(chunk);
+      });
+      req.on('end', () => {
+        if (aborted) return;
+        try {
+          const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+          if (!body || typeof body !== 'object') {
+            res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({ ok: false, error: 'Body JSON tidak valid.' }));
+            return;
+          }
+          if (!(Number(body.quantity) > 0)) {
+            res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({ ok: false, error: 'Field quantity harus lebih dari 0.' }));
+            return;
+          }
+          const savedTx = upsertMaterialLanTransaction({
+            ...body,
+            sourceChannel: 'ANDROID_BONGKAR_SEMEN',
+          });
+          broadcastMaterialTransactionReceived(savedTx);
+          if (qcSyncState.cloudEnabled && qcSyncState.credentials) {
+            void pushMaterialTransactionToFirestore(savedTx);
+          }
+          res.writeHead(201, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ ok: true, id: savedTx.id, transaction: savedTx }));
+        } catch (err) {
+          res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ ok: false, error: `JSON tidak valid: ${err?.message || err}` }));
+        }
+      });
+      return;
+    }
+
+    // 8. GET /api/material/unload-commands (Daftar Perintah Bongkar Semen dari Logistik untuk Android Petugas Bongkar Semen)
+    if (req.method === 'GET' && pathname === '/api/material/unload-commands') {
+      const reqSlug = String(parsedUrl.searchParams.get('branchSlug') || '').trim().toUpperCase();
+      const commands = reqSlug
+        ? cementUnloadCommandsList.filter((c) => String(c.branchSlug || '').toUpperCase() === reqSlug)
+        : cementUnloadCommandsList;
+      const tankSessions = reqSlug
+        ? cementUnloadTankSessionsList.filter((s) => String(s.branchSlug || '').toUpperCase() === reqSlug)
+        : cementUnloadTankSessionsList;
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(
+        JSON.stringify({
+          ok: true,
+          branchName: qcSyncState.branchName,
+          branchSlug: qcBuildBranchSlug(qcSyncState.branchName),
+          commands,
+          tankSessions,
+          updatedAtMillis: Date.now(),
+        })
+      );
+      return;
+    }
+
+    // 9. POST /api/material/unload-tank-sessions (Menerima Mulai / Pause / Lanjut / Selesai per tangki dari Android Petugas Bongkar Semen)
+    if (req.method === 'POST' && pathname === '/api/material/unload-tank-sessions') {
+      const chunks = [];
+      let totalBytes = 0;
+      let aborted = false;
+      req.on('data', (chunk) => {
+        totalBytes += chunk.length;
+        if (totalBytes > 2 * 1024 * 1024) {
+          aborted = true;
+          res.writeHead(413, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ ok: false, error: 'Payload terlalu besar.' }));
+          req.destroy();
+          return;
+        }
+        chunks.push(chunk);
+      });
+      req.on('end', () => {
+        if (aborted) return;
+        try {
+          const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+          const items = Array.isArray(body?.sessions) ? body.sessions : body ? [body] : [];
+          if (!items.length) {
+            res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({ ok: false, error: 'Data sesi tangki kosong.' }));
+            return;
+          }
+          const savedList = [];
+          for (const rawItem of items) {
+            const saved = upsertCementUnloadTankSession(rawItem);
+            if (!saved) continue;
+            savedList.push(saved);
+            broadcastCementTankSessionReceived(saved);
+            if (qcSyncState.cloudEnabled && qcSyncState.credentials) {
+              void pushCementTankSessionToFirestore(saved);
+            }
+          }
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ ok: true, count: savedList.length, sessions: savedList }));
+        } catch (err) {
+          res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ ok: false, error: `JSON tidak valid: ${err?.message || err}` }));
+        }
+      });
+      return;
+    }
+
     res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
-    res.end(JSON.stringify({ ok: false, error: 'Endpoint QC LAN tidak ditemukan.' }));
+    res.end(JSON.stringify({ ok: false, error: 'Endpoint LAN tidak ditemukan.' }));
   });
 
   server.on('error', (err) => {
@@ -2293,6 +3007,124 @@ function setupTicketingQcSyncIpcHandlers() {
     saveQcLanReportsDisk();
     broadcastQcSyncStatus();
     return { ok: true };
+  });
+
+  // IPC Handlers: Stok Material Kepala Produksi & Sync Android Anggota Bongkar Semen
+  loadMaterialLanDiskCaches();
+
+  ipcMain.handle('materialSync:publish-state', async (_event, stateObj) => {
+    if (!stateObj || typeof stateObj !== 'object') {
+      return { ok: false, cloudOk: false, cloudSkipped: true, cloudError: 'State kosong.' };
+    }
+    materialLanStateSnapshot = stateObj;
+    saveMaterialLanStateDisk();
+    return pushSiteMaterialStateToFirestore(stateObj);
+  });
+
+  ipcMain.handle('materialSync:push-transaction', async (_event, tx) => {
+    if (!tx || typeof tx !== 'object') {
+      return { ok: false, cloudOk: false, cloudSkipped: true, cloudError: 'Transaksi kosong.' };
+    }
+    const saved = upsertMaterialLanTransaction(tx);
+    return pushMaterialTransactionToFirestore(saved);
+  });
+
+  ipcMain.handle('materialSync:pull-transactions', async (_event, payload = {}) => {
+    const branchSlug = String(payload.branchSlug || qcBuildBranchSlug(qcSyncState.branchName))
+      .trim()
+      .toUpperCase();
+    const lanList = materialLanTransactionsList.filter(
+      (t) => !branchSlug || String(t.branchSlug || '').toUpperCase() === branchSlug
+    );
+    const cloudRes = await pullMaterialTransactionsFromFirestore(branchSlug);
+
+    const byId = new Map();
+    for (const item of lanList) {
+      if (item && item.id) byId.set(item.id, item);
+    }
+    for (const item of cloudRes.transactions || []) {
+      if (item && item.id && !byId.has(item.id)) {
+        byId.set(item.id, item);
+      }
+    }
+    const merged = Array.from(byId.values()).sort((a, b) =>
+      String(a.timestamp || '').localeCompare(String(b.timestamp || ''))
+    );
+    return {
+      ok: true,
+      transactions: merged,
+      lanCount: lanList.length,
+      cloudCount: (cloudRes.transactions || []).length,
+      cloudOk: cloudRes.ok,
+      cloudSkipped: cloudRes.skipped,
+      cloudError: cloudRes.error,
+    };
+  });
+
+  ipcMain.handle('materialSync:fetch-hmi-silos', async (_event, payload = {}) => {
+    return fetchHmiLiveSilosFromFirestore(payload.branchName || qcSyncState.branchName);
+  });
+
+  ipcMain.handle('materialSync:publish-unload-command', async (_event, cmdObj) => {
+    if (!cmdObj || typeof cmdObj !== 'object') {
+      return { ok: false, cloudOk: false, cloudSkipped: true, cloudError: 'Perintah bongkar kosong.' };
+    }
+    const saved = upsertCementUnloadCommand(cmdObj);
+    if (!saved) {
+      return { ok: false, cloudOk: false, cloudSkipped: true, cloudError: 'ID perintah bongkar tidak valid.' };
+    }
+    const res = await pushCementUnloadCommandToFirestore(saved);
+    return {
+      ok: true,
+      command: saved,
+      lanOk: Boolean(qcSyncState.lanRunning),
+      ...res,
+    };
+  });
+
+  ipcMain.handle('materialSync:push-tank-session', async (_event, sessionObj) => {
+    if (!sessionObj || typeof sessionObj !== 'object') {
+      return { ok: false, cloudOk: false, cloudSkipped: true, cloudError: 'Data sesi tangki kosong.' };
+    }
+    const saved = upsertCementUnloadTankSession(sessionObj);
+    if (!saved) {
+      return { ok: false, cloudOk: false, cloudSkipped: true, cloudError: 'Data sesi tangki tidak valid.' };
+    }
+    const res = await pushCementTankSessionToFirestore(saved);
+    return { ok: true, session: saved, ...res };
+  });
+
+  ipcMain.handle('materialSync:pull-tank-sessions', async (_event, payload = {}) => {
+    const branchSlug = String(payload.branchSlug || qcBuildBranchSlug(qcSyncState.branchName))
+      .trim()
+      .toUpperCase();
+    const commandId = payload.commandId ? String(payload.commandId).trim() : '';
+    const lanList = cementUnloadTankSessionsList.filter((s) => {
+      if (branchSlug && String(s.branchSlug || '').toUpperCase() !== branchSlug) return false;
+      if (commandId && String(s.commandId || '') !== commandId) return false;
+      return true;
+    });
+    const cloudRes = await pullCementTankSessionsFromFirestore(branchSlug, commandId);
+
+    const byKey = new Map();
+    for (const item of [...lanList, ...(cloudRes.sessions || [])]) {
+      if (!item || !item.commandId || !item.tankNumber) continue;
+      const key = `${item.commandId}__T${item.tankNumber}`;
+      const prev = byKey.get(key);
+      if (!prev || (Number(item.updatedAtMillis) || 0) >= (Number(prev.updatedAtMillis) || 0)) {
+        byKey.set(key, item);
+      }
+    }
+    const merged = Array.from(byKey.values());
+    return {
+      ok: true,
+      sessions: merged,
+      lanCount: lanList.length,
+      cloudCount: (cloudRes.sessions || []).length,
+      cloudOk: cloudRes.ok,
+      cloudSkipped: cloudRes.skipped,
+      cloudError: cloudRes.error,
+    };
   });
 }
 

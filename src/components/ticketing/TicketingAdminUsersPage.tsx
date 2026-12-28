@@ -9,6 +9,7 @@ import {
   ImagePlus,
   LogOut,
   MapPin,
+  Package,
   Save,
   Shield,
   ShieldCheck,
@@ -176,13 +177,15 @@ export const TicketingAdminUsersPage: React.FC<TicketingAdminUsersPageProps> = (
     let ticketingCount = 0;
     let kepalaProduksiCount = 0;
     let kepalaQcCount = 0;
+    let logistikCount = 0;
     for (const u of users) {
       if (u.role === 'admin') adminCount += 1;
       else if (u.role === 'kepala_produksi') kepalaProduksiCount += 1;
       else if (u.role === 'kepala_qc') kepalaQcCount += 1;
+      else if (u.role === 'logistik_material_bbm') logistikCount += 1;
       else ticketingCount += 1;
     }
-    return { total: users.length, adminCount, ticketingCount, kepalaProduksiCount, kepalaQcCount };
+    return { total: users.length, adminCount, ticketingCount, kepalaProduksiCount, kepalaQcCount, logistikCount };
   }, [users]);
 
   const handleAddUser = (e: React.FormEvent) => {
@@ -641,6 +644,23 @@ export const TicketingAdminUsersPage: React.FC<TicketingAdminUsersPageProps> = (
                       Halaman khusus tambah &amp; hapus akun user.
                     </p>
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => setRole('logistik_material_bbm')}
+                    className={`sm:col-span-2 p-3 rounded-lg border text-left transition-all cursor-pointer ${
+                      role === 'logistik_material_bbm'
+                        ? 'bg-orange-500/20 border-orange-400 text-white shadow-[0_0_16px_rgba(249,115,22,0.22)]'
+                        : 'bg-slate-950 border-slate-700 text-slate-400 hover:border-slate-500'
+                    }`}
+                  >
+                    <div className="flex items-center gap-1.5 font-black text-xs uppercase text-orange-300">
+                      <Package className="w-3.5 h-3.5 shrink-0" />
+                      <span>Logistik Material &amp; BBM</span>
+                    </div>
+                    <p className="text-[10.5px] text-slate-400 mt-1 leading-snug">
+                      Halaman Rencana Pemasukan Material (status muat / dalam perjalanan) &amp; Pemasukan Hari Ini.
+                    </p>
+                  </button>
                 </div>
               </div>
 
@@ -679,6 +699,9 @@ export const TicketingAdminUsersPage: React.FC<TicketingAdminUsersPageProps> = (
                 </span>
                 <span className="px-2 py-0.5 rounded bg-teal-950/60 border border-teal-500/40 text-teal-200">
                   Kepala QC: <strong>{counts.kepalaQcCount}</strong>
+                </span>
+                <span className="px-2 py-0.5 rounded bg-orange-950/60 border border-orange-500/40 text-orange-200">
+                  Logistik: <strong>{counts.logistikCount}</strong>
                 </span>
               </div>
             </div>
@@ -728,6 +751,8 @@ export const TicketingAdminUsersPage: React.FC<TicketingAdminUsersPageProps> = (
                                 ? 'bg-violet-500/15 text-violet-200 border-violet-400/50'
                                 : u.role === 'kepala_qc'
                                 ? 'bg-teal-500/15 text-teal-200 border-teal-400/50'
+                                : u.role === 'logistik_material_bbm'
+                                ? 'bg-orange-500/15 text-orange-200 border-orange-400/50'
                                 : 'bg-cyan-500/15 text-cyan-200 border-cyan-400/50'
                             }`}
                           >

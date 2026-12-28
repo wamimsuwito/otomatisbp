@@ -78,6 +78,8 @@ export type ParsedTelegramCommand =
       siloNumber: number | null; // null => pakai silo terakhir yang digunakan
       dumpSemen: 1 | 2 | null; // D1 => 1, D2 => 2, null => pakai yang sedang aktif
       moistureAirPercent: number | null; // mc 10 => +10%, mc -5 => -5% (khusus air)
+      projectName: string; // opsional: nama proyek / pelanggan
+      projectLocation: string; // opsional: lokasi proyek
     }
   | {
       kind: 'MASS_LOADING';
@@ -89,6 +91,8 @@ export type ParsedTelegramCommand =
       siloNumber: number | null;
       dumpSemen: 1 | 2 | null;
       moistureAirPercent: number | null;
+      projectName: string; // opsional: nama proyek / pelanggan
+      projectLocation: string; // opsional: lokasi proyek
     }
   | { kind: 'INVALID'; error: string };
 
@@ -546,15 +550,53 @@ export function parseTelegramCommand(rawText: string): ParsedTelegramCommand {
     return {
       kind: 'INVALID',
       error:
-        'Format tidak dikenali.\nGunakan:\n• loading k225 slump 10 volume 5m3 silo 2 d1\n• k225 5 slump 10 (atau tambah d1/d2 / silo 2)\n• masal k225 vol 30m3 slump 12 @6 (produksi masal otomatis)\n• produksi saat ini / produksi kemarin (rekap produksi semua plant cabang)\n• stok silo 1? / stok semen (cek stok semen silo)\n• mc 10 / mc -5 / mc 0 (koreksi air +10% / -5% / normal)\n• bel (klakson 2 dtk)\n• pause / lanjut\n• pemanasan / warm up\n• cuci mixer / cleaning\n• status / stop / batal',
+        'Format tidak dikenali.\nGunakan:\n• loading k225 slump 10 volume 5m3 silo 2 d1 proyek Jembatan Musi lokasi Palembang\n• k225 5 slump 10 (tambah proyek ... lokasi ... jika perlu)\n• masal k225 vol 30m3 slump 12 @6 proyek Tol Baung lokasi KM 12\n• produksi saat ini / produksi kemarin (rekap produksi semua plant cabang)\n• stok silo 1? / stok semen (cek stok semen silo)\n• mc 10 / mc -5 / mc 0 (koreksi air +10% / -5% / normal)\n• bel (klakson 2 dtk)\n• pause / lanjut\n• pemanasan / warm up\n• cuci mixer / cleaning\n• status / stop / batal',
     };
   }
 
   // Ambil segmen setelah kata "loading" / "masal" / "produksi masal" (jika ada)
-  const body = cleaned
+  const rawBody = cleaned
     .replace(/^\/?(?:(?:produksi|loading)\s+)?mass?al\b[:\s-]*/i, '')
     .replace(/^\/?loading\b[:\s-]*/i, '')
     .trim();
+
+  // Ekstrak Nama Proyek / Pelanggan & Lokasi Proyek lebih dulu (opsional)
+  // agar angka di dalam nama/lokasi proyek (mis. "KM 12", "No 5", "Gedung 2") tidak mengganggu parsing volume/slump.
+  const fieldStopBoundary =
+    '(?=\\s*(?:\\||;|(?:\\s+(?:(?:nama\\s+)?proyek|projek|pelanggan|customer|lokasi(?:\\s+proyek)?|lok|alamat|site|slump|sl|volume|vol|silo|mc|moisture|dump(?:ing)?|d\\s*[12]\\b|@|per\\s*(?:truk|truck|mobil|tm)\\b|\\d+(?:[.,]\\d+)?\\s*(?:m3|m³|kubik|kbk)\\b))|$))';
+  const cleanMetaValue = (v: string) =>
+    v
+      .replace(/^[\s:|;=-]+/, '')
+      .replace(/[\s|;=-]+$/, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+  let body = rawBody;
+  let projectName = '';
+  let projectLocation = '';
+
+  const projectRegex = new RegExp(
+    `(?:^|[\\s|;])(?:nama\\s+)?(?:proyek|projek|pelanggan|customer)\\s*[:=]?\\s*(.+?)${fieldStopBoundary}`,
+    'i'
+  );
+  const projectMatch = body.match(projectRegex);
+  if (projectMatch) {
+    projectName = cleanMetaValue(projectMatch[1] || '');
+    body = body.replace(projectMatch[0], ' ').replace(/\s+/g, ' ').trim();
+  }
+
+  const locationRegex = new RegExp(
+    `(?:^|[\\s|;])(?:lokasi(?:\\s+proyek)?|lok|alamat|site)\\s*[:=]?\\s*(.+?)${fieldStopBoundary}`,
+    'i'
+  );
+  const locationMatch = body.match(locationRegex);
+  if (locationMatch) {
+    projectLocation = cleanMetaValue(locationMatch[1] || '');
+    body = body.replace(locationMatch[0], ' ').replace(/\s+/g, ' ').trim();
+  }
+
+  // Bersihkan separator "|" / ";" yang tersisa setelah ekstraksi proyek/lokasi
+  body = body.replace(/[|;]+/g, ' ').replace(/\s+/g, ' ').trim();
 
   // Ekstrak Volume Per Truk untuk Produksi Masal (misal "@6", "@ 6m3", "per truk 6")
   let volumePerTruck: number | null = null;
@@ -745,6 +787,8 @@ export function parseTelegramCommand(rawText: string): ParsedTelegramCommand {
       siloNumber,
       dumpSemen,
       moistureAirPercent,
+      projectName,
+      projectLocation,
     };
   }
 
@@ -756,6 +800,8 @@ export function parseTelegramCommand(rawText: string): ParsedTelegramCommand {
     siloNumber,
     dumpSemen,
     moistureAirPercent,
+    projectName,
+    projectLocation,
   };
 }
 

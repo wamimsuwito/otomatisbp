@@ -1,7 +1,12 @@
 // Local user authentication & role management store for Lisa Admin Ticketing
-// Roles: 'admin' (User Management), 'admin_ticketing' (Ticketing Workspace), 'kepala_produksi' (Read-Only Ticketing + Laporan), 'kepala_qc' (QC Workspace & RFI)
+// Roles: 'admin' (User Management), 'admin_ticketing' (Ticketing Workspace), 'kepala_produksi' (Read-Only Ticketing + Laporan), 'kepala_qc' (QC Workspace & RFI), 'logistik_material_bbm' (Rencana & Pemasukan Material)
 
-export type TicketingUserRole = 'admin' | 'admin_ticketing' | 'kepala_produksi' | 'kepala_qc';
+export type TicketingUserRole =
+  | 'admin'
+  | 'admin_ticketing'
+  | 'kepala_produksi'
+  | 'kepala_qc'
+  | 'logistik_material_bbm';
 
 export interface TicketingUser {
   id: string;
@@ -123,6 +128,7 @@ export function getTicketingRoleLabel(role: TicketingUserRole): string {
   if (role === 'admin') return 'Admin';
   if (role === 'kepala_produksi') return 'Kepala Produksi';
   if (role === 'kepala_qc') return 'Kepala QC';
+  if (role === 'logistik_material_bbm') return 'Logistik Material & BBM';
   return 'Admin Ticketing';
 }
 
@@ -152,7 +158,8 @@ export function loadTicketingUsers(): TicketingUser[] {
               (u.role === 'admin' ||
                 u.role === 'admin_ticketing' ||
                 u.role === 'kepala_produksi' ||
-                u.role === 'kepala_qc')
+                u.role === 'kepala_qc' ||
+                u.role === 'logistik_material_bbm')
           )
           .map((u) => ({
             id: u.id,
@@ -229,11 +236,13 @@ export function createTicketingUser(params: {
     params.role !== 'admin' &&
     params.role !== 'admin_ticketing' &&
     params.role !== 'kepala_produksi' &&
-    params.role !== 'kepala_qc'
+    params.role !== 'kepala_qc' &&
+    params.role !== 'logistik_material_bbm'
   ) {
     return {
       ok: false,
-      error: 'Jabatan tidak valid. Pilih Admin, Admin Ticketing, Kepala Produksi, atau Kepala QC.',
+      error:
+        'Jabatan tidak valid. Pilih Admin, Admin Ticketing, Kepala Produksi, Kepala QC, atau Logistik Material & BBM.',
     };
   }
 

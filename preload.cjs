@@ -41,6 +41,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
   reportHmiActiveBatch: (payload) => ipcRenderer.send('ticketing:active-batch', payload),
   setTicketingIntegrationMode: (mode) => ipcRenderer.send('ticketing:set-integration-mode', mode),
 
+  // Live HMI -> Halaman Animasi Presentasi Manajemen (via Local Server Port 3001)
+  publishPresentationLive: (payload) => ipcRenderer.send('presentation:live-update', payload),
+  onPresentationSyncRequest: (callback) => subscribeChannel('presentation:request-sync', callback),
+  onPresentationConfirmRfid: (callback) => subscribeChannel('presentation:confirm-rfid', callback),
+
   // Sinyal Input Hardware / Arduino Mega 2560 USB Serial (Main -> Kedua Window serentak)
   sendHardwareSignal: (payload) => ipcRenderer.send('hardware:button-event', payload),
   onHardwareButtonUpdate: (callback) => subscribeChannel('hardware:button-update', callback),
@@ -142,6 +147,22 @@ contextBridge.exposeInMainWorld('electronAPI', {
   qcSyncDeleteLanReport: (reportId) => ipcRenderer.invoke('qcSync:delete-lan-report', reportId),
   onQcSyncStatusUpdated: (callback) => subscribeChannel('qcSync:status-updated', callback),
   onQcSyncReportReceived: (callback) => subscribeChannel('qcSync:report-received', callback),
+
+  // Hybrid Cloud Firestore + Wi-Fi LAN Sync untuk Menu "Stok Material" Kepala Produksi & Android "Anggota Bongkar Semen"
+  materialSyncPublishState: (state) => ipcRenderer.invoke('materialSync:publish-state', state),
+  materialSyncPushTransaction: (tx) => ipcRenderer.invoke('materialSync:push-transaction', tx),
+  materialSyncPullTransactions: (params) => ipcRenderer.invoke('materialSync:pull-transactions', params),
+  materialSyncFetchHmiSilos: (params) => ipcRenderer.invoke('materialSync:fetch-hmi-silos', params),
+  onMaterialSyncTransactionReceived: (callback) =>
+    subscribeChannel('materialSync:transaction-received', callback),
+  materialSyncPublishUnloadCommand: (cmd) =>
+    ipcRenderer.invoke('materialSync:publish-unload-command', cmd),
+  materialSyncPushTankSession: (session) =>
+    ipcRenderer.invoke('materialSync:push-tank-session', session),
+  materialSyncPullTankSessions: (params) =>
+    ipcRenderer.invoke('materialSync:pull-tank-sessions', params),
+  onMaterialSyncTankSessionReceived: (callback) =>
+    subscribeChannel('materialSync:tank-session-received', callback),
 
   // Brankas Data Terpadu (Tahap 1 Drive D: di luar %APPDATA% + Tahap 2 Full Cloud Firestore Backup & Restore)
   vaultGetStatus: () => ipcRenderer.invoke('vault:get-status'),

@@ -115,17 +115,11 @@ export const TicketingLoginPage: React.FC<TicketingLoginPageProps> = ({
 
           {/* Form Body */}
           <form onSubmit={handleSubmit} className="p-6 space-y-4">
-            <div className="space-y-1">
-              <h2 className="text-sm font-black uppercase tracking-wider text-cyan-200 flex items-center gap-1.5">
+            <div>
+              <h2 className="text-sm font-black tracking-wide text-cyan-200 flex items-center gap-1.5">
                 <ShieldCheck className="w-4 h-4 text-cyan-400" />
-                <span>Login Akses Sistem</span>
+                <span>Login Untuk masuk ke sistem</span>
               </h2>
-              <p className="text-xs text-slate-400">
-                Masuk menggunakan akun <strong className="text-slate-200">Admin</strong>,{' '}
-                <strong className="text-slate-200">Admin Ticketing</strong>,{' '}
-                <strong className="text-slate-200">Kepala Produksi</strong>, atau{' '}
-                <strong className="text-slate-200">Kepala QC</strong> yang terdaftar.
-              </p>
             </div>
 
             {errorMsg && (
@@ -203,26 +197,6 @@ export const TicketingLoginPage: React.FC<TicketingLoginPageProps> = ({
               <span>Masuk</span>
             </button>
           </form>
-
-          {/* Footer Role Guide */}
-          <div className="px-6 py-3.5 bg-slate-950/80 border-t border-slate-800/90 text-[11px] text-slate-400 space-y-1">
-            <div className="flex items-center justify-between gap-2">
-              <span className="font-bold text-amber-300">Jabatan Admin</span>
-              <span>Halaman Manajemen User (Tambah &amp; Hapus User)</span>
-            </div>
-            <div className="flex items-center justify-between gap-2">
-              <span className="font-bold text-cyan-300">Jabatan Admin Ticketing</span>
-              <span>Langsung masuk Halaman Tiket &amp; Jalur</span>
-            </div>
-            <div className="flex items-center justify-between gap-2">
-              <span className="font-bold text-violet-300">Jabatan Kepala Produksi</span>
-              <span>Monitoring Ticketing (Read-Only + Cetak) &amp; Laporan</span>
-            </div>
-            <div className="flex items-center justify-between gap-2">
-              <span className="font-bold text-teal-300">Jabatan Kepala QC</span>
-              <span>Jadwal, Realisasi &amp; Sample QC, serta Pengajuan RFI</span>
-            </div>
-          </div>
         </div>
       </div>
       </div>

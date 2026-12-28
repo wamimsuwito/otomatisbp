@@ -400,12 +400,12 @@ export const TelegramBotConfig: React.FC<TelegramBotConfigProps> = ({
                 <span className="text-slate-500">(lengkap + pilih Dump Semen D1/D2)</span>
               </div>
               <div>
-                • <span className="text-emerald-300">k225 5 slump 10</span> / <span className="text-emerald-300">k225 5 slump 10 d2</span>{" "}
-                <span className="text-slate-500">(format singkat, silo & D1/D2 opsional)</span>
+                • <span className="text-emerald-300">k225 5 slump 10 proyek Jembatan Musi lokasi Palembang</span>{" "}
+                <span className="text-slate-500">(opsional nama proyek/pelanggan &amp; lokasi proyek; jika dikosongkan tiket tetap kosong)</span>
               </div>
               <div>
-                • <span className="text-lime-300">masal k225 vol 30m3 slump 12 @6</span>{" "}
-                <span className="text-slate-500">(produksi masal otomatis per truk, print tiket & konfirmasi sopir tiap truk)</span>
+                • <span className="text-lime-300">masal k225 vol 30m3 slump 12 @6 proyek Tol Baung lokasi KM 12</span>{" "}
+                <span className="text-slate-500">(produksi masal otomatis per truk, print tiket &amp; konfirmasi sopir tiap truk)</span>
               </div>
               <div>
                 • <span className="text-emerald-200">produksi saat ini</span> / <span className="text-emerald-200">produksi kemarin</span>{" "}
@@ -810,8 +810,8 @@ export const TelegramBotConfig: React.FC<TelegramBotConfigProps> = ({
               <div className="flex flex-wrap gap-1.5">
                 {[
                   "loading k225 slump 10 volume 5m3 silo 2 d1",
-                  "k225 5 slump 10 d2",
-                  "masal k225 vol 30m3 slump 12 @6",
+                  "k225 5 slump 10 proyek Jembatan Musi lokasi Palembang",
+                  "masal k225 vol 30m3 slump 12 @6 proyek Tol Baung lokasi KM 12",
                   "produksi saat ini",
                   "produksi kemarin",
                   "stok silo 1?",

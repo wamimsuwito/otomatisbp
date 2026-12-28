@@ -188,6 +188,24 @@ function broadcastStateToWsClients(states) {
   });
 }
 
+// Cache & broadcast khusus Animasi Presentasi Manajemen (3 Batching Plant + RFID)
+// Terhubung langsung ke dist-presentasi/index.html (file://) maupun browser LAN melalui port 3001
+let latestPresentationLiveBySlot = {};
+
+function publishPresentationLiveUpdate(payload, excludeWs = null) {
+  if (!payload || typeof payload !== 'object') return;
+  const slot = typeof payload.plantSlot === 'string' && payload.plantSlot ? payload.plantSlot : 'BP#1';
+  latestPresentationLiveBySlot[slot] = payload;
+  const raw = JSON.stringify({ type: 'PRESENTATION_LIVE_UPDATE', payload });
+  localClients.forEach((c) => {
+    if (c !== excludeWs && c.readyState === WebSocket.OPEN) {
+      try {
+        c.send(raw);
+      } catch (e) {}
+    }
+  });
+}
+
 // Safety Watchdog untuk Android / Tablet LAN:
 // Jika koneksi Wi-Fi putus mendadak saat operator menahan tombol momentary (Pasir, Batu, Pintu Mixer, Klakson),
 // server otomatis mengirim perintah OFF agar gate/pintu tidak nyangkut terbuka.
@@ -241,9 +259,10 @@ localWss.on('connection', (ws) => {
     ws._lastActivity = Date.now();
   });
 
-  // Kirim state cache terbaru seketika agar HP Android / Tablet langsung sinkron saat konek
+  // Kirim state cache terbaru seketika agar HP Android / Tablet & Animasi Presentasi langsung sinkron saat konek
   try {
     ws.send(JSON.stringify({ type: 'STATE_UPDATE', states: latestPlantState }));
+    ws.send(JSON.stringify({ type: 'PRESENTATION_LIVE_SNAPSHOT', snapshots: latestPresentationLiveBySlot }));
   } catch (e) {}
 
   localClients.forEach((c) => {
@@ -252,6 +271,7 @@ localWss.on('connection', (ws) => {
     }
   });
   sendToWindow(mainWindow, 'hmi:request-state', {});
+  sendToWindow(mainWindow, 'presentation:request-sync', {});
 
   ws.on('message', (message) => {
     try {
@@ -278,6 +298,29 @@ localWss.on('connection', (ws) => {
             ws.send(JSON.stringify({ type: 'STATE_UPDATE', states: latestPlantState }));
           }
         } catch (e) {}
+      }
+
+      // Balas permintaan snapshot Live HMI khusus halaman animasi presentasi
+      if (data.type === 'REQUEST_PRESENTATION_LIVE') {
+        try {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'PRESENTATION_LIVE_SNAPSHOT', snapshots: latestPresentationLiveBySlot }));
+          }
+        } catch (e) {}
+        sendToWindow(mainWindow, 'presentation:request-sync', {});
+        return;
+      }
+
+      // Terima update Live HMI dari klien WebSocket presentasi/HMI lain dan relai ke semua klien
+      if (data.type === 'PRESENTATION_LIVE_UPDATE' && data.payload && typeof data.payload === 'object') {
+        publishPresentationLiveUpdate(data.payload, ws);
+        return;
+      }
+
+      // Terima perintah Konfirmasi Tap RFID dari halaman Presentasi -> teruskan ke jendela HMI utama (.exe)
+      if (data.type === 'PRESENTATION_CONFIRM_RFID') {
+        sendToWindow(mainWindow, 'presentation:confirm-rfid', data.payload || {});
+        return;
       }
 
       // Catat client HMI utama yang mengirim STATE_UPDATE & simpan state terbaru
@@ -411,6 +454,26 @@ localApp.get('/api/health', (_req, res) => {
 
 localApp.get('/api/state', (_req, res) => {
   res.json({ ok: true, states: latestPlantState });
+});
+
+// Endpoint HTTP Live HMI untuk Animasi Presentasi Manajemen (dist-presentasi/index.html & LAN)
+localApp.get('/api/presentation/live', (_req, res) => {
+  res.json({ ok: true, snapshots: latestPresentationLiveBySlot, timestamp: Date.now() });
+});
+
+localApp.post('/api/presentation/live', (req, res) => {
+  const payload = req.body && typeof req.body === 'object' ? (req.body.payload || req.body) : null;
+  if (!payload || typeof payload !== 'object' || !payload.plantSlot) {
+    return res.status(400).json({ ok: false, error: 'Payload presentasi tidak valid.' });
+  }
+  publishPresentationLiveUpdate(payload, null);
+  return res.json({ ok: true });
+});
+
+localApp.post('/api/presentation/confirm-rfid', (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? (req.body.payload || req.body) : {};
+  sendToWindow(mainWindow, 'presentation:confirm-rfid', body);
+  return res.json({ ok: true });
 });
 
 // Endpoint HTTP LAN untuk Sticky Note Admin Produksi (BP1, BP2, BP3)
@@ -1652,6 +1715,14 @@ localApp.get('/mimic', (req, res) => {
   res.sendFile(path.join(builtDistPath, 'index.html'));
 });
 
+localApp.get('/presentasi', (req, res) => {
+  const standalonePresentationPath = path.join(__dirname, 'dist-presentasi', 'index.html');
+  if (fs.existsSync(standalonePresentationPath)) {
+    return res.sendFile(standalonePresentationPath);
+  }
+  return res.redirect('/?mode=presentasi');
+});
+
 localApp.get('*', (req, res) => {
   res.sendFile(path.join(builtDistPath, 'index.html'));
 });
@@ -1830,6 +1901,13 @@ ipcMain.on('hmi:request-state', (event) => {
     event.sender.send('hmi:state-updated', latestPlantState);
   }
   sendToWindow(mainWindow, 'hmi:request-state', {});
+});
+
+// Sinkronisasi Live HMI -> Server WebSocket/HTTP Port 3001 untuk dist-presentasi/index.html
+ipcMain.on('presentation:live-update', (_event, payload) => {
+  if (payload && typeof payload === 'object') {
+    publishPresentationLiveUpdate(payload, null);
+  }
 });
 
 // Aksi kontrol manual dari Layar 2 (Mimic Panel) atau Admin Sticky Note -> diteruskan ke Layar 1 untuk eksekusi & relai
@@ -5415,8 +5493,8 @@ async function handleIncomingTelegramUpdate(update) {
       `${regStatus}\n\n` +
       `Contoh perintah:\n` +
       `• loading k225 slump 10 volume 5m3 silo 2 d1\n` +
-      `• k225 5 slump 10 (atau tambah d1/d2 / silo 2)\n` +
-      `• masal k225 vol 30m3 slump 12 @6 (produksi masal otomatis)\n` +
+      `• k225 5 slump 10 proyek Jembatan Musi lokasi Palembang\n` +
+      `• masal k225 vol 30m3 slump 12 @6 proyek Tol Baung lokasi KM 12 (produksi masal otomatis)\n` +
       `• produksi saat ini / produksi kemarin (rekap kubikasi semua plant cabang)\n` +
       `• stok silo 1? / stok semen (cek stok semen silo)\n` +
       `• mc 10 / mc -5 / mc 0 (koreksi air +10% / -5% / normal)\n` +
