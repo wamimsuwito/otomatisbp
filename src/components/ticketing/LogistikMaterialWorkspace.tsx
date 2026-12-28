@@ -22,6 +22,10 @@ import {
 import type { TicketingUser } from '../../lib/ticketingAuthStore';
 import type { RealisasiSheetHeaderConfig } from '../../lib/ticketingStore';
 import {
+  LogistikDeleteConfirmModal,
+  LogistikDeleteConfirmTarget,
+} from './LogistikDeleteConfirmModal';
+import {
   LOGISTIK_MATERIAL_OPTIONS,
   LogistikMaterialType,
   PemasukanMaterialHariIni,
@@ -116,6 +120,7 @@ export const LogistikMaterialWorkspace: React.FC<LogistikMaterialWorkspaceProps>
   const [pUseTankBreakdown, setPUseTankBreakdown] = useState(false);
   const [pTankKg, setPTankKg] = useState<string[]>(['', '', '', '', '', '']);
   const [expandedTankRowIds, setExpandedTankRowIds] = useState<Record<string, boolean>>({});
+  const [pendingDelete, setPendingDelete] = useState<LogistikDeleteConfirmTarget | null>(null);
 
   useEffect(() => {
     const t = window.setInterval(() => setNow(new Date()), 1000);
@@ -314,12 +319,25 @@ export const LogistikMaterialWorkspace: React.FC<LogistikMaterialWorkspaceProps>
     showToast('success', `Status diubah menjadi "${getRencanaStatusLabel(nextStatus)}".`);
   };
 
-  const handleDeleteRencana = (id: string) => {
-    const next = rencanaItems.filter((r) => r.id !== id);
-    setRencanaItems(next);
-    saveRencanaPemasukan(next);
-    if (editingRencanaId === id) resetRencanaForm();
-    showToast('success', 'Rencana pemasukan material berhasil dihapus.');
+  const requestDeleteRencana = (item: RencanaPemasukanMaterial) => {
+    setPendingDelete({
+      title: 'Konfirmasi Hapus Rencana',
+      description: 'Apakah Anda yakin ingin menghapus data rencana pemasukan material ini?',
+      details: [
+        { label: 'Material', value: getLogistikMaterialLabel(item.material) },
+        { label: 'Angkutan', value: item.namaAngkutan },
+        { label: 'Suplier', value: item.namaSupplier },
+        { label: 'Volume Estimasi', value: `${formatLogistikNumber(item.volumeEstimasi)} ${item.satuan}` },
+      ],
+      confirmLabel: 'Ya, Hapus Rencana',
+      onConfirm: () => {
+        const next = rencanaItems.filter((r) => r.id !== item.id);
+        setRencanaItems(next);
+        saveRencanaPemasukan(next);
+        if (editingRencanaId === item.id) resetRencanaForm();
+        showToast('success', 'Rencana pemasukan material berhasil dihapus.');
+      },
+    });
   };
 
   const handleStartBongkarFromRencana = (item: RencanaPemasukanMaterial) => {
@@ -351,11 +369,29 @@ export const LogistikMaterialWorkspace: React.FC<LogistikMaterialWorkspaceProps>
     );
   };
 
+  const sentBongkarIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const p of pemasukanItems) {
+      if (p.sourceBongkarId) ids.add(p.sourceBongkarId);
+    }
+    for (const s of bongkarShipments) {
+      if (s.sentToPemasukanId) ids.add(s.id);
+    }
+    return ids;
+  }, [pemasukanItems, bongkarShipments]);
+
   const handleSendBongkarToPemasukan = (
     shipment: ProsesBongkarShipment,
     unloadedTotal: number,
     tankUnloadedKg?: number[]
   ) => {
+    if (sentBongkarIds.has(shipment.id) || Boolean(shipment.sentToPemasukanId)) {
+      showToast(
+        'error',
+        'Data bongkar ini sudah pernah dikirim ke Pemasukan Hari Ini dan tidak dapat dikirim ulang.'
+      );
+      return;
+    }
     const volToUse = unloadedTotal > 0 ? unloadedTotal : shipment.totalVolume;
     setSelectedDate(getTodayLocalIsoDate());
     setEditingPemasukanId(null);
@@ -474,6 +510,14 @@ export const LogistikMaterialWorkspace: React.FC<LogistikMaterialWorkspaceProps>
       savePemasukanHariIni(next);
       showToast('success', 'Data pemasukan material berhasil diperbarui.');
     } else {
+      if (pSourceBongkarId && sentBongkarIds.has(pSourceBongkarId)) {
+        showToast(
+          'error',
+          'Data bongkar ini sudah pernah dicatat di Pemasukan Hari Ini dan tidak dapat dikirim ulang.'
+        );
+        resetPemasukanForm();
+        return;
+      }
       const created = createPemasukanRecord({
         date: selectedDate,
         material: pMaterial,
@@ -538,12 +582,26 @@ export const LogistikMaterialWorkspace: React.FC<LogistikMaterialWorkspaceProps>
     }
   };
 
-  const handleDeletePemasukan = (id: string) => {
-    const next = pemasukanItems.filter((p) => p.id !== id);
-    setPemasukanItems(next);
-    savePemasukanHariIni(next);
-    if (editingPemasukanId === id) resetPemasukanForm();
-    showToast('success', 'Data pemasukan material berhasil dihapus.');
+  const requestDeletePemasukan = (item: PemasukanMaterialHariIni) => {
+    setPendingDelete({
+      title: 'Konfirmasi Hapus Pemasukan',
+      description: 'Apakah Anda yakin ingin menghapus data pemasukan hari ini berikut?',
+      details: [
+        { label: 'Material', value: getLogistikMaterialLabel(item.material) },
+        { label: 'Suplier', value: item.namaSupplier },
+        { label: 'Nomor SPB', value: item.nomorSpb || '-' },
+        { label: 'Kendaraan', value: item.namaKendaraan },
+        { label: 'Volume', value: `${formatLogistikNumber(item.volume)} ${item.satuan}` },
+      ],
+      confirmLabel: 'Ya, Hapus Data',
+      onConfirm: () => {
+        const next = pemasukanItems.filter((p) => p.id !== item.id);
+        setPemasukanItems(next);
+        savePemasukanHariIni(next);
+        if (editingPemasukanId === item.id) resetPemasukanForm();
+        showToast('success', 'Data pemasukan material berhasil dihapus.');
+      },
+    });
   };
 
   const rencanaCounts = useMemo(() => {
@@ -1156,7 +1214,7 @@ export const LogistikMaterialWorkspace: React.FC<LogistikMaterialWorkspaceProps>
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => handleDeleteRencana(item.id)}
+                                  onClick={() => requestDeleteRencana(item)}
                                   title="Hapus"
                                   className="p-1.5 rounded bg-rose-950/70 hover:bg-rose-800/80 border border-rose-500/50 text-rose-200 cursor-pointer"
                                 >
@@ -1178,6 +1236,7 @@ export const LogistikMaterialWorkspace: React.FC<LogistikMaterialWorkspaceProps>
               companyProfile={companyProfile}
               shipments={bongkarShipments}
               selectedShipmentId={selectedBongkarId}
+              sentBongkarIds={sentBongkarIds}
               onSelectShipment={setSelectedBongkarId}
               onShipmentsChange={handleShipmentsChange}
               onSendToPemasukan={handleSendBongkarToPemasukan}
@@ -1573,7 +1632,7 @@ export const LogistikMaterialWorkspace: React.FC<LogistikMaterialWorkspaceProps>
                                     </button>
                                     <button
                                       type="button"
-                                      onClick={() => handleDeletePemasukan(item.id)}
+                                      onClick={() => requestDeletePemasukan(item)}
                                       title="Hapus"
                                       className="p-1.5 rounded bg-rose-950/70 hover:bg-rose-800/80 border border-rose-500/50 text-rose-200 cursor-pointer"
                                     >
@@ -1623,6 +1682,11 @@ export const LogistikMaterialWorkspace: React.FC<LogistikMaterialWorkspaceProps>
           )}
         </div>
       </main>
+
+      <LogistikDeleteConfirmModal
+        target={pendingDelete}
+        onCancel={() => setPendingDelete(null)}
+      />
     </div>
   );
 };

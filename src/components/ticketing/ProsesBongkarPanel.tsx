@@ -39,12 +39,17 @@ import {
 } from '../../lib/logistikMaterialStore';
 import { printLogistikReport } from '../../lib/logistikPrintHelper';
 import { SemenTankUnloadingSection } from './SemenTankUnloadingSection';
+import {
+  LogistikDeleteConfirmModal,
+  LogistikDeleteConfirmTarget,
+} from './LogistikDeleteConfirmModal';
 
 interface ProsesBongkarPanelProps {
   currentUser: TicketingUser;
   companyProfile: RealisasiSheetHeaderConfig;
   shipments: ProsesBongkarShipment[];
   selectedShipmentId: string;
+  sentBongkarIds?: Set<string>;
   onSelectShipment: (id: string) => void;
   onShipmentsChange: (next: ProsesBongkarShipment[]) => void;
   onSendToPemasukan: (shipment: ProsesBongkarShipment, unloadedTotal: number, tankUnloadedKg?: number[]) => void;
@@ -63,6 +68,7 @@ export const ProsesBongkarPanel: React.FC<ProsesBongkarPanelProps> = ({
   companyProfile,
   shipments,
   selectedShipmentId,
+  sentBongkarIds,
   onSelectShipment,
   onShipmentsChange,
   onSendToPemasukan,
@@ -93,6 +99,7 @@ export const ProsesBongkarPanel: React.FC<ProsesBongkarPanelProps> = ({
   const [ritTargetType, setRitTargetType] = useState<SemenBongkarTargetType>('BP');
   const [ritTargetBp, setRitTargetBp] = useState('BP#1');
   const [ritTargetNomor, setRitTargetNomor] = useState('1');
+  const [pendingDelete, setPendingDelete] = useState<LogistikDeleteConfirmTarget | null>(null);
 
   const activeShipment =
     shipments.find((s) => s.id === selectedShipmentId) || shipments[0] || null;
@@ -199,10 +206,13 @@ export const ProsesBongkarPanel: React.FC<ProsesBongkarPanelProps> = ({
         tankUnloadedKg: [0, 0, 0, 0, 0, 0],
         tankRemainingKg: [0, 0, 0, 0, 0, 0],
         doneTanks: 0,
+        totalActiveTanks: 0,
       };
     }
     if (activeShipment.material === 'SEMEN') {
       const sessions = ensureSixTankSessions(activeShipment);
+      const loaded = sessions.filter((s) => (Number(s.volumeKg) || 0) > 0 || s.status !== 'MENUNGGU');
+      const activeList = loaded.length > 0 ? loaded : sessions;
       const tankUnloadedKg = sessions.map((s) =>
         s.status === 'SELESAI' ? Number(s.volumeKg) || 0 : 0
       );
@@ -216,8 +226,16 @@ export const ProsesBongkarPanel: React.FC<ProsesBongkarPanelProps> = ({
       );
       const remaining = Math.max(0, totalTarget - unloaded);
       const pct = totalTarget > 0 ? Math.min(100, (unloaded / totalTarget) * 100) : 0;
-      const doneTanks = sessions.filter((s) => s.status === 'SELESAI').length;
-      return { unloaded, remaining, pct, tankUnloadedKg, tankRemainingKg, doneTanks };
+      const doneTanks = activeList.filter((s) => s.status === 'SELESAI').length;
+      return {
+        unloaded,
+        remaining,
+        pct,
+        tankUnloadedKg,
+        tankRemainingKg,
+        doneTanks,
+        totalActiveTanks: activeList.length,
+      };
     }
     let unloaded = 0;
     const tankUnloadedKg = [0, 0, 0, 0, 0, 0];
@@ -236,6 +254,7 @@ export const ProsesBongkarPanel: React.FC<ProsesBongkarPanelProps> = ({
       tankUnloadedKg,
       tankRemainingKg: [0, 0, 0, 0, 0, 0],
       doneTanks: 0,
+      totalActiveTanks: 0,
     };
   }, [activeShipment]);
 
@@ -320,14 +339,34 @@ export const ProsesBongkarPanel: React.FC<ProsesBongkarPanelProps> = ({
     if (rit.targetNomor) setRitTargetNomor(rit.targetNomor);
   };
 
-  const handleDeleteRit = (ritId: string) => {
+  const requestDeleteRit = (rit: ProsesBongkarRit, ritIndex: number) => {
     if (!activeShipment) return;
-    const next = shipments.map((s) =>
-      s.id === activeShipment.id ? { ...s, rits: s.rits.filter((r) => r.id !== ritId) } : s
-    );
-    onShipmentsChange(next);
-    if (editingRitId === ritId) resetRitForm();
-    onNotify('success', 'Catatan rit bongkar berhasil dihapus.');
+    setPendingDelete({
+      title: 'Konfirmasi Hapus Rit Bongkar',
+      description: `Apakah Anda yakin ingin menghapus catatan bongkar Rit #${ritIndex + 1} dari pengiriman "${activeShipment.namaKapalAtauAngkutan}"?`,
+      details: [
+        { label: 'Kendaraan', value: rit.namaKendaraan },
+        { label: 'Sopir', value: rit.namaSopir },
+        { label: 'Volume', value: `${formatLogistikNumber(rit.volume)} ${activeShipment.satuan}` },
+        ...(activeShipment.material === 'SEMEN' && rit.targetType
+          ? [
+              {
+                label: 'Tujuan',
+                value: formatSemenTargetLabel(rit),
+              },
+            ]
+          : []),
+      ],
+      confirmLabel: 'Ya, Hapus Rit',
+      onConfirm: () => {
+        const next = shipments.map((s) =>
+          s.id === activeShipment.id ? { ...s, rits: s.rits.filter((r) => r.id !== rit.id) } : s
+        );
+        onShipmentsChange(next);
+        if (editingRitId === rit.id) resetRitForm();
+        onNotify('success', 'Catatan rit bongkar berhasil dihapus.');
+      },
+    });
   };
 
   const handleToggleShipmentStatus = () => {
@@ -345,14 +384,30 @@ export const ProsesBongkarPanel: React.FC<ProsesBongkarPanelProps> = ({
     );
   };
 
-  const handleDeleteShipment = (id: string) => {
-    const next = shipments.filter((s) => s.id !== id);
-    onShipmentsChange(next);
-    if (activeShipment?.id === id) {
-      onSelectShipment(next[0]?.id || '');
-      resetRitForm();
-    }
-    onNotify('success', 'Data pengiriman bongkar berhasil dihapus.');
+  const requestDeleteShipment = (shipment: ProsesBongkarShipment) => {
+    const isSemen = shipment.material === 'SEMEN';
+    setPendingDelete({
+      title: 'Konfirmasi Hapus Pengiriman Bongkar',
+      description: isSemen
+        ? 'Apakah Anda yakin ingin menghapus pengiriman bongkar semen ini beserta seluruh catatan 6 tangkinya?'
+        : `Apakah Anda yakin ingin menghapus pengiriman bongkar ini beserta ${shipment.rits.length} catatan rit di dalamnya?`,
+      details: [
+        { label: 'Material', value: getLogistikMaterialLabel(shipment.material) },
+        { label: 'Kapal / Angkutan', value: shipment.namaKapalAtauAngkutan },
+        { label: 'Suplier', value: shipment.namaSupplier },
+        { label: 'Total Muatan', value: `${formatLogistikNumber(shipment.totalVolume)} ${shipment.satuan}` },
+      ],
+      confirmLabel: 'Ya, Hapus Pengiriman',
+      onConfirm: () => {
+        const next = shipments.filter((s) => s.id !== shipment.id);
+        onShipmentsChange(next);
+        if (activeShipment?.id === shipment.id) {
+          onSelectShipment(next[0]?.id || '');
+          resetRitForm();
+        }
+        onNotify('success', 'Data pengiriman bongkar berhasil dihapus.');
+      },
+    });
   };
 
   const handlePrintActiveShipment = () => {
@@ -777,7 +832,11 @@ export const ProsesBongkarPanel: React.FC<ProsesBongkarPanelProps> = ({
             })}
           </div>
 
-          {activeShipment && (
+          {activeShipment && (() => {
+            const isAlreadySent =
+              Boolean(activeShipment.sentToPemasukanId) ||
+              Boolean(sentBongkarIds?.has(activeShipment.id));
+            return (
             <div className="space-y-4">
               {/* Header Info + Action Buttons */}
               <div className="rounded-xl bg-[#0b1222] border border-slate-800 p-4 flex flex-wrap items-center justify-between gap-3">
@@ -793,7 +852,7 @@ export const ProsesBongkarPanel: React.FC<ProsesBongkarPanelProps> = ({
                     >
                       {getLogistikMaterialLabel(activeShipment.material)}
                     </span>
-                    {activeShipment.sentToPemasukanId && (
+                    {isAlreadySent && (
                       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-400/50 text-[10px] font-bold text-emerald-200">
                         <CheckCircle2 className="w-3 h-3" /> Sudah masuk ke Pemasukan Hari Ini
                       </span>
@@ -818,19 +877,45 @@ export const ProsesBongkarPanel: React.FC<ProsesBongkarPanelProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() =>
+                    disabled={isAlreadySent}
+                    title={
+                      isAlreadySent
+                        ? 'Sudah dikirim ke Pemasukan Hari Ini (tidak dapat dikirim ulang)'
+                        : 'Kirim hasil bongkar ke Pemasukan Hari Ini'
+                    }
+                    onClick={() => {
+                      if (isAlreadySent) {
+                        onNotify(
+                          'error',
+                          'Data bongkar ini sudah pernah dikirim ke Pemasukan Hari Ini dan tidak dapat dikirim ulang.'
+                        );
+                        return;
+                      }
                       onSendToPemasukan(
                         activeShipment,
                         stats.unloaded > 0 ? stats.unloaded : activeShipment.totalVolume,
                         activeShipment.material === 'SEMEN'
                           ? ensureSixTankSessions(activeShipment).map((s) => Number(s.volumeKg) || 0)
                           : undefined
-                      )
-                    }
-                    className="h-9 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 border border-emerald-400/60 text-white text-xs font-black uppercase inline-flex items-center gap-1.5 cursor-pointer"
+                      );
+                    }}
+                    className={`h-9 px-3 rounded-lg border text-xs font-black uppercase inline-flex items-center gap-1.5 transition-colors ${
+                      isAlreadySent
+                        ? 'bg-emerald-950/50 border-emerald-500/40 text-emerald-300/80 cursor-not-allowed'
+                        : 'bg-emerald-600 hover:bg-emerald-500 border-emerald-400/60 text-white cursor-pointer'
+                    }`}
                   >
-                    <ArrowRightCircle className="w-3.5 h-3.5" />
-                    Kirim ke Pemasukan
+                    {isAlreadySent ? (
+                      <>
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        Sudah Terkirim
+                      </>
+                    ) : (
+                      <>
+                        <ArrowRightCircle className="w-3.5 h-3.5" />
+                        Kirim ke Pemasukan
+                      </>
+                    )}
                   </button>
                   <button
                     type="button"
@@ -841,7 +926,7 @@ export const ProsesBongkarPanel: React.FC<ProsesBongkarPanelProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => handleDeleteShipment(activeShipment.id)}
+                    onClick={() => requestDeleteShipment(activeShipment)}
                     title="Hapus pengiriman bongkar"
                     className="h-9 px-2.5 rounded-lg bg-rose-950/70 hover:bg-rose-800/80 border border-rose-500/50 text-rose-200 cursor-pointer"
                   >
@@ -879,7 +964,7 @@ export const ProsesBongkarPanel: React.FC<ProsesBongkarPanelProps> = ({
                     {stats.pct.toFixed(1)}%{' '}
                     <span className="text-xs text-slate-400">
                       {activeShipment.material === 'SEMEN'
-                        ? `(${stats.doneTanks}/6 tangki)`
+                        ? `(${stats.doneTanks}/${stats.totalActiveTanks} tangki)`
                         : `(${activeShipment.rits.length} rit)`}
                     </span>
                   </div>
@@ -1178,7 +1263,7 @@ export const ProsesBongkarPanel: React.FC<ProsesBongkarPanelProps> = ({
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => handleDeleteRit(r.id)}
+                                  onClick={() => requestDeleteRit(r, idx)}
                                   title="Hapus"
                                   className="p-1.5 rounded bg-rose-950/70 hover:bg-rose-800/80 border border-rose-500/50 text-rose-200 cursor-pointer"
                                 >
@@ -1196,9 +1281,15 @@ export const ProsesBongkarPanel: React.FC<ProsesBongkarPanelProps> = ({
                 </>
               )}
             </div>
-          )}
+            );
+          })()}
         </>
       )}
+
+      <LogistikDeleteConfirmModal
+        target={pendingDelete}
+        onCancel={() => setPendingDelete(null)}
+      />
     </div>
   );
 };

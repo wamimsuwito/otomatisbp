@@ -30,6 +30,7 @@ import {
   formatTimeHHmmFromMs,
   generateLogistikId,
   getCommandStatusLabel,
+  getLoadedTankSessions,
   getTankStatusLabel,
 } from '../../lib/logistikMaterialStore';
 import {
@@ -61,7 +62,8 @@ export function buildSemenTankSummaryPrintHtml(
   shipment: ProsesBongkarShipment,
   nowMs: number = Date.now()
 ): string {
-  const sessions = ensureSixTankSessions(shipment);
+  const allSessions = ensureSixTankSessions(shipment);
+  const sessions = getLoadedTankSessions(allSessions);
   let totalKg = 0;
   let totalPauseMs = 0;
   let totalEffectiveMs = 0;
@@ -105,7 +107,7 @@ export function buildSemenTankSummaryPrintHtml(
     .join('');
 
   return `<div class="extra-box">
-    <div class="extra-title">Rangkuman Akhir Bongkar Semen 6 Tangki (1 Tangki = 1 Tujuan) — Satuan kg</div>
+    <div class="extra-title">Rangkuman Akhir Bongkar Semen (${sessions.length} Tangki Bermuatan) — Satuan kg</div>
     <table style="width:100%;border-collapse:collapse;">
       <thead>
         <tr>
@@ -125,7 +127,7 @@ export function buildSemenTankSummaryPrintHtml(
       <tbody>
         ${rowsHtml}
         <tr style="background:#e2e8f0;font-weight:800;">
-          <td colspan="3" style="text-align:right;">TOTAL KESELURUHAN 6 TANGKI</td>
+          <td colspan="3" style="text-align:right;">TOTAL KESELURUHAN (${sessions.length} TANGKI)</td>
           <td style="text-align:right;font-family:monospace;">${escapeHtml(formatLogistikNumber(totalKg))} kg</td>
           <td colspan="4"></td>
           <td style="text-align:center;font-family:monospace;">${escapeHtml(formatMinutesRounded(totalPauseMs))}</td>
@@ -174,7 +176,12 @@ export const SemenTankUnloadingSection: React.FC<SemenTankUnloadingSectionProps>
   const [finishVolumeKg, setFinishVolumeKg] = useState('');
   const [finishNotes, setFinishNotes] = useState('');
 
+  const [showEmptyTanks, setShowEmptyTanks] = useState(false);
+
   const sessions = ensureSixTankSessions(shipment);
+  const loadedSessions = getLoadedTankSessions(sessions);
+  const emptyTankCount = sessions.length - loadedSessions.length;
+  const visibleSessions = showEmptyTanks ? sessions : loadedSessions;
   const hasActiveTimer = sessions.some((s) => s.status === 'BERJALAN' || s.status === 'JEDA');
   const electronSupported = isMaterialSyncElectronSupported();
 
@@ -441,8 +448,8 @@ export const SemenTankUnloadingSection: React.FC<SemenTankUnloadingSectionProps>
     );
   };
 
-  // Ringkasan total seluruh 6 tangki
-  const summaryTotals = sessions.reduce(
+  // Ringkasan total tangki bermuatan
+  const summaryTotals = loadedSessions.reduce(
     (acc, s) => {
       const t = computeTankTiming(s, nowMs);
       acc.volumeKg += Number(s.volumeKg) || 0;
@@ -523,9 +530,38 @@ export const SemenTankUnloadingSection: React.FC<SemenTankUnloadingSectionProps>
         </div>
       </div>
 
-      {/* Grid 6 Tangki (1 Tangki = 1 Tujuan) */}
-      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
-        {sessions.map((s) => {
+      {/* Info filter tangki kosong */}
+      {emptyTankCount > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-lg bg-slate-900/80 border border-slate-700/80 text-[11px]">
+          <span className="text-slate-300">
+            Menampilkan <strong className="text-cyan-300">{loadedSessions.length} tangki bermuatan</strong>
+            {!showEmptyTanks && (
+              <>
+                {' '}• <span className="text-slate-400">{emptyTankCount} tangki kosong (0 kg) disembunyikan</span>
+              </>
+            )}
+          </span>
+          <button
+            type="button"
+            onClick={() => setShowEmptyTanks((prev) => !prev)}
+            className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 font-bold cursor-pointer"
+          >
+            {showEmptyTanks ? 'Sembunyikan Tangki Kosong' : `Tampilkan Semua (${sessions.length})`}
+          </button>
+        </div>
+      )}
+
+      {/* Grid Tangki Bermuatan (1 Tangki = 1 Tujuan) */}
+      <div
+        className={`grid gap-3.5 ${
+          visibleSessions.length === 1
+            ? 'grid-cols-1 max-w-xl'
+            : visibleSessions.length === 2
+            ? 'grid-cols-1 md:grid-cols-2'
+            : 'grid-cols-1 md:grid-cols-2 xl:grid-cols-3'
+        }`}
+      >
+        {visibleSessions.map((s) => {
           const timing = computeTankTiming(s, nowMs);
           const hasDest = Boolean(s.targetType && s.targetNomor);
           const destLabel = hasDest
@@ -729,11 +765,13 @@ export const SemenTankUnloadingSection: React.FC<SemenTankUnloadingSectionProps>
           <div className="flex items-center gap-2">
             <Layers className="w-4 h-4 text-cyan-400" />
             <h4 className="text-xs font-black uppercase tracking-wider text-white">
-              Rangkuman Akhir Seluruh Tangki (Tangki 1–6)
+              Rangkuman Akhir Tangki Bermuatan ({loadedSessions.length} Tangki)
             </h4>
           </div>
           <div className="flex flex-wrap items-center gap-2 font-mono text-[11px]">
-            <span className="text-emerald-300 font-bold">Selesai: {summaryTotals.doneCount}/6</span>
+            <span className="text-emerald-300 font-bold">
+              Selesai: {summaryTotals.doneCount}/{loadedSessions.length}
+            </span>
             {summaryTotals.runningCount > 0 && (
               <span className="text-cyan-300">Berjalan: {summaryTotals.runningCount}</span>
             )}
@@ -761,7 +799,7 @@ export const SemenTankUnloadingSection: React.FC<SemenTankUnloadingSectionProps>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/80">
-              {sessions.map((s) => {
+              {visibleSessions.map((s) => {
                 const t = computeTankTiming(s, nowMs);
                 const dest =
                   s.targetType && s.targetNomor
@@ -834,7 +872,7 @@ export const SemenTankUnloadingSection: React.FC<SemenTankUnloadingSectionProps>
             <tfoot>
               <tr className="bg-slate-900 border-t border-slate-700 font-mono text-xs font-black">
                 <td colSpan={3} className="px-3 py-2.5 text-right text-slate-300 uppercase">
-                  Total Keseluruhan 6 Tangki
+                  Total Keseluruhan ({loadedSessions.length} Tangki Bermuatan)
                 </td>
                 <td className="px-3 py-2.5 text-right text-white">
                   {formatLogistikNumber(summaryTotals.volumeKg)} kg

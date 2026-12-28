@@ -202,6 +202,10 @@ export async function publishCementUnloadCommand(
     };
   }
   try {
+    const tankInit = shipment.tankInitialKg || [0, 0, 0, 0, 0, 0];
+    const loadedTankNumbers = tankInit
+      .map((kg, idx) => ((Number(kg) || 0) > 0 ? idx + 1 : 0))
+      .filter((n) => n >= 1 && n <= 6);
     return await bridge.materialSyncPublishUnloadCommand({
       id: shipment.id,
       branchSlug: shipment.branchSlug,
@@ -213,7 +217,9 @@ export async function publishCementUnloadCommand(
       namaKaptenAtauSopir: shipment.namaKaptenAtauSopir,
       date: shipment.date,
       totalVolumeKg: shipment.totalVolume,
-      tankInitialKg: shipment.tankInitialKg || [0, 0, 0, 0, 0, 0],
+      tankInitialKg: tankInit,
+      loadedTankNumbers,
+      activeTankCount: loadedTankNumbers.length > 0 ? loadedTankNumbers.length : 6,
       commandStatus: shipment.commandStatus || 'TERKIRIM',
       commandSentAt: shipment.commandSentAt || new Date().toISOString(),
       sentBy,

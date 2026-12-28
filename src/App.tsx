@@ -74,6 +74,9 @@ import {
   buildPlantCloudSnapshot,
   pushPlantCloudSnapshot,
   fetchBranchDailyReportsFromCloud,
+  fetchCompletedCementUnloadsFromCloud,
+  markCementUnloadAppliedOnCloud,
+  DEFAULT_SILO_CAPACITY_KG,
   formatShortBpLabel,
   getWibDateString,
   LiveMirrorPayload,
@@ -9473,6 +9476,7 @@ export default function App() {
       siloWeights: Array.isArray(cur.siloWeights)
         ? cur.siloWeights.slice(0, 8).map((w) => Math.max(0, Math.round(Number(w) || 0)))
         : [],
+      siloCapacitiesKg: readHmiSiloCapacitiesKg(8),
       airPressure: Math.round((Number(cur.airPressure) || 0) * 10) / 10,
       ampere: cur.ampere !== null && Number.isFinite(cur.ampere) ? Math.round(cur.ampere * 10) / 10 : null,
       mixerDoorPercent: Math.round(Number(cur.mixerDoorPercent) || 0),
@@ -9556,6 +9560,7 @@ export default function App() {
         currentMixingVolumeM3: cur.activeVolume,
         activeOperatorName: cur.activeOperatorName,
         siloWeights: cur.siloWeights,
+        siloCapacitiesKg: readHmiSiloCapacitiesKg(8),
         jumlahSilo: cur.jumlahSilo,
         // Sertakan liveMirrorPayload jika saklar Live Mirroring ATAU Remote Command Center ON
         ...(includeLiveMirror ? { liveMirrorPayload: buildCurrentLiveMirrorPayload() } : {})
@@ -9644,6 +9649,243 @@ export default function App() {
       clearTimeout(initialTimer);
       clearInterval(interval);
       window.removeEventListener('plant_identity_updated', onIdentityUpdated);
+    };
+  }, []);
+
+  // ============================================================================
+  // AUTO-REFILL SILO HMI DARI ANDROID "PETUGAS BONGKAR SEMEN" (IDEMPOTEN)
+  // ============================================================================
+  const APPLIED_CEMENT_UNLOAD_KEY = 'hmi_applied_cement_unload_ids_v1';
+  interface CementRefillNotificationItem {
+    id: string;
+    siloNumber: number;
+    addedKg: number;
+    newStockKg: number;
+    capacityKg: number;
+    isOverCapacity: boolean;
+    tankNumber: number;
+    workerName: string;
+    finishedTime: string;
+    createdAt: number;
+  }
+
+  const readHmiSiloCapacitiesKg = (count: number = 8): number[] => {
+    const safeCount = Math.max(1, Math.min(8, Math.round(Number(count) || 8)));
+    try {
+      const raw = localStorage.getItem('silo_capacities_kg');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          return Array.from({ length: safeCount }, (_, idx) => {
+            const val = Number(parsed[idx]);
+            return Number.isFinite(val) && val >= 1000 ? Math.round(val) : DEFAULT_SILO_CAPACITY_KG;
+          });
+        }
+      }
+    } catch {
+      // Gunakan default 120.000 kg (120 ton) per silo
+    }
+    return Array.from({ length: safeCount }, () => DEFAULT_SILO_CAPACITY_KG);
+  };
+
+  const [cementRefillNotifications, setCementRefillNotifications] = useState<CementRefillNotificationItem[]>([]);
+  const cementRefillPollBusyRef = useRef(false);
+
+  const dismissCementRefillNotification = (id: string) => {
+    setCementRefillNotifications((prev) => prev.filter((item) => item.id !== id));
+  };
+
+  const clearCementRefillNotifications = () => {
+    setCementRefillNotifications([]);
+  };
+
+  const playCementRefillChime = () => {
+    try {
+      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      const now = ctx.currentTime;
+      [659.25, 880].forEach((freq, i) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, now + i * 0.14);
+        gain.gain.setValueAtTime(0.0001, now + i * 0.14);
+        gain.gain.exponentialRampToValueAtTime(0.12, now + i * 0.14 + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + i * 0.14 + 0.28);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now + i * 0.14);
+        osc.stop(now + i * 0.14 + 0.3);
+      });
+      window.setTimeout(() => {
+        void ctx.close().catch(() => {});
+      }, 900);
+    } catch {
+      // Audio opsional, abaikan jika perangkat tidak mendukung / diblokir autoplay
+    }
+  };
+
+  useEffect(() => {
+    if (IS_DEMO_MODE) return;
+    if (typeof window === 'undefined') return;
+    const viewParam = new URLSearchParams(window.location.search).get('view');
+    if (viewParam) return; // Hanya Window 1 (Main HMI) yang menarik & mengisi silo otomatis
+
+    const formatWibClock = (millis: number): string => {
+      const d = new Date(millis > 0 ? millis : Date.now());
+      try {
+        return new Intl.DateTimeFormat('id-ID', {
+          timeZone: 'Asia/Jakarta',
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: false,
+        })
+          .format(d)
+          .replace('.', ':');
+      } catch {
+        const h = String(d.getHours()).padStart(2, '0');
+        const m = String(d.getMinutes()).padStart(2, '0');
+        return `${h}:${m}`;
+      }
+    };
+
+    const loadAppliedIds = (): string[] => {
+      try {
+        const raw = localStorage.getItem(APPLIED_CEMENT_UNLOAD_KEY);
+        if (!raw) return [];
+        const parsed = JSON.parse(raw);
+        return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string' && x.length > 0) : [];
+      } catch {
+        return [];
+      }
+    };
+
+    const saveAppliedIds = (ids: string[]) => {
+      try {
+        const trimmed = ids.slice(-500);
+        localStorage.setItem(APPLIED_CEMENT_UNLOAD_KEY, JSON.stringify(trimmed));
+      } catch {
+        // Ignore storage errors
+      }
+    };
+
+    const parseTargetSiloNumber = (raw: string): number => {
+      const text = String(raw || '').trim();
+      if (!text) return NaN;
+      const siloMatch = text.match(/silo\s*#?\s*(\d+)/i);
+      if (siloMatch?.[1]) return parseInt(siloMatch[1], 10);
+      const allDigits = text.match(/\d+/g);
+      if (allDigits && allDigits.length > 0) {
+        return parseInt(allDigits[allDigits.length - 1], 10);
+      }
+      return NaN;
+    };
+
+    const pollCompletedUnloads = async () => {
+      if (cementRefillPollBusyRef.current) return;
+      if (!(window as any).electronAPI?.cloudSyncFetchCompletedCementUnloads) return;
+      cementRefillPollBusyRef.current = true;
+      try {
+        const cur = cloudSyncLatestInputsRef.current;
+        const bpLabel = formatShortBpLabel(cur.batchingPlantCode);
+        const res = await fetchCompletedCementUnloadsFromCloud({
+          branchName: cur.plantName,
+          bpLabel,
+          bpCodeFull: cur.batchingPlantCode,
+        });
+        if (!res.ok) {
+          if (res.error) console.warn('[HMI Auto-Refill] gagal tarik data:', res.error);
+          return;
+        }
+        if (!Array.isArray(res.items) || res.items.length === 0) return;
+
+        const appliedList = loadAppliedIds();
+        const appliedSet = new Set(appliedList);
+        const maxSiloCount = Math.max(1, Math.min(8, Number(jumlahSiloRef.current) || 6));
+        const capacities = readHmiSiloCapacitiesKg(8);
+
+        const freshItems = res.items
+          .filter((item) => {
+            if (!item || !item.id) return false;
+            if (appliedSet.has(item.id)) return false;
+            if (item.hmiAppliedAtMillis && item.hmiAppliedAtMillis > 0) return false;
+            const addedKg = Math.round(Number(item.volumeKg) || 0);
+            if (addedKg <= 0) return false;
+            const siloNum = parseTargetSiloNumber(item.targetNomor);
+            return Number.isFinite(siloNum) && siloNum >= 1 && siloNum <= maxSiloCount;
+          })
+          .sort((a, b) => (a.finishedAtMillis || a.updatedAtMillis) - (b.finishedAtMillis || b.updatedAtMillis));
+
+        if (freshItems.length === 0) return;
+
+        // Catat lebih dulu ke localStorage agar strictly idempoten (anti-dobel)
+        const newIds = freshItems.map((it) => it.id);
+        saveAppliedIds([...appliedList, ...newIds]);
+
+        // Hitung stok baru berdasarkan ref terbaru agar notifikasi & state konsisten
+        const nextWeights = [...siloWeightsRef.current];
+        const newNotifs: CementRefillNotificationItem[] = [];
+        const nowMs = Date.now();
+        const appliedByOperator = String(cur.activeOperatorName || 'HMI').trim().slice(0, 60);
+
+        for (const item of freshItems) {
+          const siloNum = parseTargetSiloNumber(item.targetNomor);
+          const idx = siloNum - 1;
+          while (nextWeights.length <= idx) {
+            nextWeights.push(0);
+          }
+          const addedKg = Math.round(Number(item.volumeKg) || 0);
+          const prevStock = Math.max(0, Math.round(Number(nextWeights[idx]) || 0));
+          const updatedStock = prevStock + addedKg;
+          nextWeights[idx] = updatedStock;
+
+          const capKg = capacities[idx] || DEFAULT_SILO_CAPACITY_KG;
+          newNotifs.push({
+            id: item.id,
+            siloNumber: siloNum,
+            addedKg,
+            newStockKg: updatedStock,
+            capacityKg: capKg,
+            isOverCapacity: updatedStock > capKg,
+            tankNumber: item.tankNumber,
+            workerName: String(item.workerName || 'Petugas Bongkar').trim(),
+            finishedTime: formatWibClock(item.finishedAtMillis || item.updatedAtMillis || nowMs),
+            createdAt: nowMs,
+          });
+
+          if (item.docId) {
+            void markCementUnloadAppliedOnCloud({
+              docId: item.docId,
+              appliedByBp: cur.batchingPlantCode || bpLabel,
+              appliedByOperator,
+              appliedAtMillis: nowMs,
+            });
+          }
+        }
+
+        siloWeightsRef.current = nextWeights;
+        setSiloWeights(nextWeights);
+        setCementRefillNotifications((prev) => [...newNotifs.reverse(), ...prev].slice(0, 6));
+        playCementRefillChime();
+        window.setTimeout(() => triggerCloudMonitoringPush.current(), 250);
+      } catch (err) {
+        console.warn('[HMI Auto-Refill] error:', err);
+      } finally {
+        cementRefillPollBusyRef.current = false;
+      }
+    };
+
+    const initialDelay = window.setTimeout(() => {
+      void pollCompletedUnloads();
+    }, 3000);
+    const pollInterval = window.setInterval(() => {
+      void pollCompletedUnloads();
+    }, 10000);
+
+    return () => {
+      window.clearTimeout(initialDelay);
+      window.clearInterval(pollInterval);
     };
   }, []);
 
@@ -25128,6 +25370,101 @@ export default function App() {
             onAccept={handleAcceptTicketingOrder}
             onReject={handleRejectTicketingOrder}
           />
+        )}
+
+        {/* Notifikasi Otomatis Pengisian Silo Semen dari Android Petugas Bongkar */}
+        {cementRefillNotifications.length > 0 && (
+          <div
+            className="fixed top-14 right-3 z-[1080] flex flex-col gap-2 w-[340px] max-w-[calc(100vw-1.5rem)] pointer-events-auto"
+            role="status"
+            aria-live="polite"
+          >
+            {cementRefillNotifications.length > 1 && (
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={clearCementRefillNotifications}
+                  className="px-2.5 py-1 rounded bg-slate-900/95 border border-slate-600 text-[10px] font-mono font-bold uppercase text-slate-200 hover:bg-slate-800 hover:text-white cursor-pointer shadow-md"
+                >
+                  Tutup Semua ({cementRefillNotifications.length})
+                </button>
+              </div>
+            )}
+            {cementRefillNotifications.map((notif) => (
+              <div
+                key={notif.id}
+                className={`rounded-lg border-2 p-3 shadow-[0_12px_36px_rgba(0,0,0,0.65)] backdrop-blur-sm text-left ${
+                  notif.isOverCapacity
+                    ? 'bg-[#2a1205]/95 border-amber-400 text-amber-50'
+                    : 'bg-[#062119]/95 border-emerald-400 text-emerald-50'
+                }`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span
+                      className={`inline-flex items-center justify-center w-7 h-7 rounded-md shrink-0 ${
+                        notif.isOverCapacity ? 'bg-amber-500/25 text-amber-300' : 'bg-emerald-500/25 text-emerald-300'
+                      }`}
+                    >
+                      <Bell className="w-4 h-4" />
+                    </span>
+                    <div className="min-w-0">
+                      <div
+                        className={`text-[10.5px] font-black uppercase tracking-wider leading-tight ${
+                          notif.isOverCapacity ? 'text-amber-300' : 'text-emerald-300'
+                        }`}
+                      >
+                        Pengisian Semen Silo #{notif.siloNumber}
+                      </div>
+                      <div className="text-[10px] font-mono text-slate-300">
+                        Asal Tangki {notif.tankNumber} • Selesai {notif.finishedTime} WIB
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => dismissCementRefillNotification(notif.id)}
+                    aria-label="Tutup notifikasi pengisian semen"
+                    className="p-1 rounded hover:bg-white/10 text-slate-300 hover:text-white cursor-pointer shrink-0"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="mt-2 pt-2 border-t border-white/15 grid grid-cols-2 gap-x-2 gap-y-1 text-[11px] font-mono">
+                  <div className="text-slate-300">Masuk:</div>
+                  <div className="text-right font-black text-emerald-300">
+                    +{notif.addedKg.toLocaleString('id-ID')} kg
+                  </div>
+                  <div className="text-slate-300">Stok Baru:</div>
+                  <div
+                    className={`text-right font-bold ${
+                      notif.isOverCapacity ? 'text-amber-300' : 'text-white'
+                    }`}
+                  >
+                    {notif.newStockKg.toLocaleString('id-ID')} kg
+                  </div>
+                  <div className="text-slate-300">Kapasitas:</div>
+                  <div className="text-right text-slate-200">
+                    {notif.capacityKg.toLocaleString('id-ID')} kg
+                  </div>
+                  <div className="text-slate-300 flex items-center gap-1">
+                    <User className="w-3 h-3" />
+                    <span>Pengisi:</span>
+                  </div>
+                  <div className="text-right font-bold text-white truncate" title={notif.workerName}>
+                    {notif.workerName}
+                  </div>
+                </div>
+
+                {notif.isOverCapacity && (
+                  <div className="mt-2 px-2 py-1 rounded bg-amber-500/20 border border-amber-400/60 text-[10px] font-mono font-bold text-amber-200">
+                    PERINGATAN: Stok melebihi kapasitas silo ({notif.capacityKg.toLocaleString('id-ID')} kg). Harap verifikasi fisik silo.
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
         )}
 
         {/* Pengaturan Vibrator Hopper Aggregate (System 1 & System 2) */}

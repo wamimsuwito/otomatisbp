@@ -6,6 +6,7 @@
 
 export const DEFAULT_FIREBASE_PROJECT_ID = "farika-batching-plant-3adc0";
 export const DEFAULT_FIREBASE_DATABASE_ID = "(default)";
+export const DEFAULT_SILO_CAPACITY_KG = 120000;
 
 export const LIVE_MIRRORING_CONFIG_KEY = "live_mirroring_config_v1";
 export const LIVE_MIRRORING_CONFIG_EVENT = "live_mirroring_config_updated";
@@ -74,6 +75,7 @@ export interface LiveMirrorPayload {
   activeSiloSemen: string;
   jumlahSilo: number;
   siloWeights: number[];
+  siloCapacitiesKg?: number[];
   airPressure: number;
   ampere: number | null;
   mixerDoorPercent: number;
@@ -286,6 +288,7 @@ export function buildPlantCloudSnapshot(params: {
   currentMixingVolumeM3?: number;
   activeOperatorName?: string;
   siloWeights?: number[];
+  siloCapacitiesKg?: number[];
   jumlahSilo?: number;
   liveMirrorPayload?: LiveMirrorPayload;
 }): PlantCloudSnapshot {
@@ -378,11 +381,18 @@ export function buildPlantCloudSnapshot(params: {
     }
 
     const fmtClock = (mins: number) => `${String(Math.floor(mins / 60)).padStart(2, "0")}.${String(mins % 60).padStart(2, "0")}`;
-    const silos = Array.from({ length: siloCount }, (_, idx) => ({
-      siloNumber: idx + 1,
-      label: `silo ${idx + 1}`,
-      stockKg: Math.max(0, Math.round(Number(siloWeights?.[idx]) || 0)),
-    }));
+    const silos = Array.from({ length: siloCount }, (_, idx) => {
+      const cap = Math.max(
+        1000,
+        Math.round(Number(params.siloCapacitiesKg?.[idx]) || DEFAULT_SILO_CAPACITY_KG)
+      );
+      return {
+        siloNumber: idx + 1,
+        label: `silo ${idx + 1}`,
+        stockKg: Math.max(0, Math.round(Number(siloWeights?.[idx]) || 0)),
+        capacityKg: cap,
+      };
+    });
     dailyReportJson = JSON.stringify({
       startTime: minStart !== null ? fmtClock(minStart) : null,
       endTime: maxEnd !== null ? fmtClock(maxEnd) : null,
@@ -547,4 +557,48 @@ export async function fetchAllLivePlantsFromCloud(): Promise<{
     };
   }
   return api.cloudSyncFetchAllLivePlants();
+}
+
+export interface HmiCompletedCementUnloadItem {
+  docId: string;
+  id: string;
+  commandId: string;
+  branchSlug: string;
+  branchName: string;
+  tankNumber: number;
+  status: string;
+  volumeKg: number;
+  targetType: string;
+  targetBp: string;
+  targetNomor: string;
+  workerName: string;
+  startedAtMillis: number;
+  finishedAtMillis: number;
+  updatedAtMillis: number;
+  hmiAppliedAtMillis: number;
+}
+
+export async function fetchCompletedCementUnloadsFromCloud(params: {
+  branchName: string;
+  bpLabel: string;
+  bpCodeFull: string;
+}): Promise<{ ok: boolean; items: HmiCompletedCementUnloadItem[]; error?: string }> {
+  const api = getElectronCloudApi();
+  if (!api || typeof api.cloudSyncFetchCompletedCementUnloads !== "function") {
+    return { ok: false, items: [], error: "Non-Electron runtime" };
+  }
+  return api.cloudSyncFetchCompletedCementUnloads(params);
+}
+
+export async function markCementUnloadAppliedOnCloud(params: {
+  docId: string;
+  appliedByBp: string;
+  appliedByOperator: string;
+  appliedAtMillis: number;
+}): Promise<{ ok: boolean; error?: string }> {
+  const api = getElectronCloudApi();
+  if (!api || typeof api.cloudSyncMarkCementUnloadApplied !== "function") {
+    return { ok: false, error: "Non-Electron runtime" };
+  }
+  return api.cloudSyncMarkCementUnloadApplied(params);
 }

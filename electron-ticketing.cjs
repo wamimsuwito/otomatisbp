@@ -2041,6 +2041,10 @@ function upsertCementUnloadCommand(rawCmd) {
     Array.isArray(rawCmd.tankInitialKg) && rawCmd.tankInitialKg.length === 6
       ? rawCmd.tankInitialKg.map((v) => Math.max(0, Number(v) || 0))
       : [0, 0, 0, 0, 0, 0];
+  const loadedTankNumbers =
+    Array.isArray(rawCmd.loadedTankNumbers) && rawCmd.loadedTankNumbers.length > 0
+      ? rawCmd.loadedTankNumbers.map((n) => Math.round(Number(n))).filter((n) => n >= 1 && n <= 6)
+      : tankInitialKg.map((v, i) => (v > 0 ? i + 1 : 0)).filter((n) => n >= 1 && n <= 6);
   const cmd = {
     id,
     branchSlug,
@@ -2054,6 +2058,9 @@ function upsertCementUnloadCommand(rawCmd) {
     totalVolumeKg: Math.max(0, Number(rawCmd.totalVolumeKg ?? rawCmd.totalVolume) || 0),
     tankInitialKgJson: JSON.stringify(tankInitialKg),
     tankInitialKg,
+    loadedTankNumbersJson: JSON.stringify(loadedTankNumbers),
+    loadedTankNumbers,
+    activeTankCount: loadedTankNumbers.length > 0 ? loadedTankNumbers.length : 6,
     commandStatus: String(rawCmd.commandStatus || 'TERKIRIM').toUpperCase(),
     commandSentAt: String(rawCmd.commandSentAt || new Date().toISOString()),
     sentBy: String(rawCmd.sentBy || rawCmd.commandSentBy || ''),
@@ -2165,6 +2172,8 @@ async function pushCementUnloadCommandToFirestore(cmd) {
       date: cmd.date || '',
       totalVolumeKg: Number(cmd.totalVolumeKg) || 0,
       tankInitialKgJson: cmd.tankInitialKgJson || '[]',
+      loadedTankNumbersJson: cmd.loadedTankNumbersJson || '[]',
+      activeTankCount: Number(cmd.activeTankCount) || 6,
       commandStatus: cmd.commandStatus || 'TERKIRIM',
       commandSentAt: cmd.commandSentAt || new Date().toISOString(),
       sentBy: cmd.sentBy || '',

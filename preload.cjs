@@ -84,6 +84,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   cloudSyncFetchBranchDailyReports: (branchName, productionDate) =>
     ipcRenderer.invoke('cloudSync:fetch-branch-daily-reports', { branchName, productionDate }),
   cloudSyncFetchAllLivePlants: () => ipcRenderer.invoke('cloudSync:fetch-all-live-plants'),
+  cloudSyncFetchCompletedCementUnloads: (params) =>
+    ipcRenderer.invoke('cloudSync:fetch-completed-cement-unloads', params),
+  cloudSyncMarkCementUnloadApplied: (payload) =>
+    ipcRenderer.invoke('cloudSync:mark-cement-unload-applied', payload),
   onCloudSyncStatusUpdated: (callback) => subscribeChannel('cloudSync:status-updated', callback),
 
   // Cloud Remote Control Bridge (FRP Command Center Kantor Pusat <-> HMI Cabang)

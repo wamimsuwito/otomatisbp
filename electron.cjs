@@ -3946,6 +3946,232 @@ function setupCloudSyncIpcHandlers() {
   });
 
   // ============================================================================
+  // AUTO-REFILL SILO HMI DARI ANDROID "PETUGAS BONGKAR SEMEN"
+  // ============================================================================
+  function hmiNormalizeBranchSlug(raw) {
+    const cleaned = String(raw || '')
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '');
+    return (cleaned || 'DEFAULT').slice(0, 32);
+  }
+
+  function hmiNormalizeAlphaNum(raw) {
+    return String(raw || '')
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9]+/g, '');
+  }
+
+  function hmiReadFsString(field) {
+    if (!field || typeof field !== 'object') return '';
+    if (field.stringValue !== undefined) return String(field.stringValue).trim();
+    if (field.integerValue !== undefined) return String(field.integerValue).trim();
+    if (field.doubleValue !== undefined) return String(field.doubleValue).trim();
+    return '';
+  }
+
+  function hmiReadFsNumber(field) {
+    if (!field || typeof field !== 'object') return 0;
+    if (field.doubleValue !== undefined) {
+      const n = Number(field.doubleValue);
+      return Number.isFinite(n) ? n : 0;
+    }
+    if (field.integerValue !== undefined) {
+      const n = Number(field.integerValue);
+      return Number.isFinite(n) ? n : 0;
+    }
+    if (field.stringValue !== undefined) {
+      const raw = String(field.stringValue).trim().replace(/\s+/g, '');
+      // Tangani format angka Indonesia "35.000" atau "35000,5" maupun standar "35000"
+      const normalized = /^\d{1,3}(\.\d{3})+(,\d+)?$/.test(raw)
+        ? raw.replace(/\./g, '').replace(',', '.')
+        : raw.replace(',', '.');
+      const n = Number(normalized);
+      return Number.isFinite(n) ? n : 0;
+    }
+    return 0;
+  }
+
+  function hmiBranchMatches(docBranchSlug, docBranchName, myBranchName) {
+    const myKey = hmiNormalizeAlphaNum(myBranchName);
+    if (!myKey) return false;
+    const docSlugKey = hmiNormalizeAlphaNum(docBranchSlug);
+    const docNameKey = hmiNormalizeAlphaNum(docBranchName);
+    const candidates = [docSlugKey, docNameKey].filter(Boolean);
+    if (candidates.length === 0) return false;
+    for (const c of candidates) {
+      if (c === myKey) return true;
+      if (c.length >= 4 && myKey.length >= 4 && (c.includes(myKey) || myKey.includes(c))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function hmiTargetBpMatches(rawTargetBp, myBpLabel, myBpCodeFull) {
+    const targetKey = hmiNormalizeAlphaNum(rawTargetBp);
+    if (!targetKey) return false;
+    const labelKey = hmiNormalizeAlphaNum(myBpLabel);
+    const codeKey = hmiNormalizeAlphaNum(myBpCodeFull);
+    if (targetKey === labelKey || targetKey === codeKey) return true;
+    if (codeKey && codeKey.endsWith(targetKey)) return true;
+    if (labelKey && targetKey.endsWith(labelKey)) return true;
+    // Cocokkan nomor BP (mis. "BAUNG BP#1" atau "BP 1" cocok dengan "BNG-BP#1", tapi bukan "BP#2")
+    const targetBpNum = targetKey.match(/BP0*(\d+)$/)?.[1] || null;
+    const myBpNum = (labelKey.match(/BP0*(\d+)$/) || codeKey.match(/BP0*(\d+)$/))?.[1] || null;
+    if (targetBpNum && myBpNum && targetBpNum === myBpNum) return true;
+    return false;
+  }
+
+  function hmiIsBpTargetType(rawTargetType) {
+    const clean = String(rawTargetType || '').trim().toUpperCase();
+    if (!clean) return false;
+    if (clean.includes('BUFFER') || clean.includes('KAPSUL')) return false;
+    return clean === 'BP' || clean.includes('BP') || clean.includes('BATCHING');
+  }
+
+  ipcMain.handle('cloudSync:fetch-completed-cement-unloads', async (_event, payload = {}) => {
+    if (!cloudSyncState.enabled || !cloudSyncState.credentials) {
+      return { ok: false, items: [], error: 'Cloud sync belum aktif.' };
+    }
+    try {
+      const accessToken = await getGoogleOAuthAccessToken();
+      const safeProject = encodeURIComponent(cloudSyncState.projectId);
+      const safeDatabase = encodeURIComponent(cloudSyncState.databaseId);
+      const reqPath = `/v1/projects/${safeProject}/databases/${safeDatabase}/documents:runQuery`;
+      const myBranchName = String(payload.branchName || '').trim();
+      const myBranchSlug = hmiNormalizeBranchSlug(myBranchName);
+      const myBpLabel = String(payload.bpLabel || '').trim();
+      const myBpCodeFull = String(payload.bpCodeFull || '').trim();
+
+      // Query satu field (status == 'SELESAI') agar tidak pernah gagal karena composite index
+      // maupun perbedaan penulisan branchSlug (mis. "BAUNG" vs "BAUNG_OKI")
+      const queryBody = JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId: 'cement_unload_tank_sessions' }],
+          where: {
+            fieldFilter: {
+              field: { fieldPath: 'status' },
+              op: 'EQUAL',
+              value: { stringValue: 'SELESAI' },
+            },
+          },
+          limit: 200,
+        },
+      });
+
+      const { data } = await httpsJsonRequest({
+        hostname: FIRESTORE_API_HOST,
+        path: reqPath,
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+          'Content-Length': Buffer.byteLength(queryBody),
+        },
+        body: queryBody,
+        timeoutMs: 12000,
+      });
+
+      const items = [];
+      let totalDocs = 0;
+      if (Array.isArray(data)) {
+        for (const row of data) {
+          const doc = row?.document;
+          if (!doc || !doc.fields) continue;
+          totalDocs += 1;
+          const f = doc.fields;
+
+          const docBranchSlug = hmiReadFsString(f.branchSlug).toUpperCase();
+          const docBranchName = hmiReadFsString(f.branchName);
+          if (!hmiBranchMatches(docBranchSlug, docBranchName, myBranchName)) continue;
+
+          const targetType = hmiReadFsString(f.targetType).toUpperCase();
+          if (!hmiIsBpTargetType(targetType)) continue;
+
+          const rawTargetBp = hmiReadFsString(f.targetBp).toUpperCase();
+          if (!hmiTargetBpMatches(rawTargetBp, myBpLabel, myBpCodeFull)) continue;
+
+          const nameParts = String(doc.name || '').split('/');
+          const docId = nameParts[nameParts.length - 1] || '';
+          const id = hmiReadFsString(f.id) || docId;
+          const volumeKg = hmiReadFsNumber(f.volumeKg);
+          const tankNumber = Math.round(hmiReadFsNumber(f.tankNumber));
+          if (!id || volumeKg <= 0 || tankNumber < 1 || tankNumber > 6) continue;
+
+          items.push({
+            docId,
+            id,
+            commandId: hmiReadFsString(f.commandId),
+            branchSlug: docBranchSlug || myBranchSlug,
+            branchName: docBranchName || myBranchName,
+            tankNumber,
+            status: 'SELESAI',
+            volumeKg,
+            targetType: 'BP',
+            targetBp: rawTargetBp,
+            targetNomor: hmiReadFsString(f.targetNomor),
+            workerName: hmiReadFsString(f.workerName) || 'Petugas Bongkar',
+            startedAtMillis: hmiReadFsNumber(f.startedAtMillis),
+            finishedAtMillis: hmiReadFsNumber(f.finishedAtMillis),
+            updatedAtMillis: hmiReadFsNumber(f.updatedAtMillis),
+            hmiAppliedAtMillis: hmiReadFsNumber(f.hmiAppliedAtMillis),
+          });
+        }
+      }
+      return { ok: true, items, totalDocs };
+    } catch (err) {
+      const errMsg = err?.message || String(err);
+      if (/401|403|invalid_grant/i.test(errMsg)) {
+        cloudSyncState.tokenCache = { accessToken: null, expiresAt: 0 };
+      }
+      console.warn('[HMI Auto-Refill] fetch error:', errMsg);
+      return { ok: false, items: [], error: errMsg };
+    }
+  });
+
+  ipcMain.handle('cloudSync:mark-cement-unload-applied', async (_event, payload = {}) => {
+    if (!cloudSyncState.enabled || !cloudSyncState.credentials) {
+      return { ok: false, error: 'Cloud sync belum aktif.' };
+    }
+    try {
+      const docId = String(payload.docId || '').trim();
+      if (!docId) return { ok: false, error: 'docId kosong.' };
+      const accessToken = await getGoogleOAuthAccessToken();
+      const safeProject = encodeURIComponent(cloudSyncState.projectId);
+      const safeDatabase = encodeURIComponent(cloudSyncState.databaseId);
+      const safeDocId = encodeURIComponent(docId);
+      const reqPath =
+        `/v1/projects/${safeProject}/databases/${safeDatabase}/documents/cement_unload_tank_sessions/${safeDocId}` +
+        `?updateMask.fieldPaths=hmiAppliedAtMillis&updateMask.fieldPaths=hmiAppliedByBp&updateMask.fieldPaths=hmiAppliedByOperator`;
+      const bodyStr = JSON.stringify({
+        fields: {
+          hmiAppliedAtMillis: { integerValue: String(Number(payload.appliedAtMillis) || Date.now()) },
+          hmiAppliedByBp: { stringValue: String(payload.appliedByBp || '').trim().slice(0, 60) },
+          hmiAppliedByOperator: { stringValue: String(payload.appliedByOperator || '').trim().slice(0, 60) },
+        },
+      });
+      await httpsJsonRequest({
+        hostname: FIRESTORE_API_HOST,
+        path: reqPath,
+        method: 'PATCH',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+          'Content-Length': Buffer.byteLength(bodyStr),
+        },
+        body: bodyStr,
+        timeoutMs: 12000,
+      });
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) };
+    }
+  });
+
+  // ============================================================================
   // CLOUD REMOTE COMMAND BRIDGE (FRP Command Center Kantor Pusat <-> HMI Cabang)
   // ============================================================================
   function parseRemoteCommandDocument(doc) {

@@ -292,6 +292,17 @@ export function ensureSixTankSessions(shipment: ProsesBongkarShipment): SemenTan
   });
 }
 
+/**
+ * Mengembalikan hanya tangki yang memiliki muatan (> 0 kg) atau sudah pernah diproses.
+ * Jika keenam tangki sama-sama 0 kg dan MENUNGGU (belum diisi rincian awal), kembalikan semua 6 tangki.
+ */
+export function getLoadedTankSessions(
+  sessions: SemenTankUnloadRecord[]
+): SemenTankUnloadRecord[] {
+  const loaded = sessions.filter((s) => (Number(s.volumeKg) || 0) > 0 || s.status !== 'MENUNGGU');
+  return loaded.length > 0 ? loaded : sessions;
+}
+
 export function computeTankTiming(
   session: SemenTankUnloadRecord,
   nowMs: number = Date.now()
